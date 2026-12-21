@@ -90,7 +90,7 @@ export function useWorkspace(
   const channel = useRef<Channel | undefined>(undefined)
   const latest = useRef({ doc, device, live, receive, showWorkspace, notify })
   latest.current = { doc, device, live, receive, showWorkspace, notify }
-  const [preview, setPreview] = useState<Layer>()
+  const [preview, setPreview] = useState<{ doc: Doc; layer: Layer }>()
   const [loaded, setLoaded] = useState('')
   const [error, setError] = useState('')
   const draft = useCallback((layer?: Layer) => channel.current?.draft(layer), [])
@@ -116,25 +116,40 @@ export function useWorkspace(
     let current: Page = latest.current
     let confirmed: Page | undefined
     let rejected: Doc | undefined
-    let drawing = false
-    let queued: Layer | null | undefined
+    let drawing: Layer | undefined
+    let sent: Layer | undefined
+    let previewReady = false
     let sending = false
     let timer = 0
+    let renewal = 0
 
-    // Previews are disposable. Never enqueue all pointer samples behind a slow connection.
+    // Coalesce moves behind one request. Renew a stationary stroke before the relay's 4s expiry.
+    function schedulePreview() {
+      if (!previewReady || sending || timer || signal.aborted) return
+      clearTimeout(renewal)
+      if (drawing !== sent) timer = window.setTimeout(previewNext, drawing ? 32 : 0)
+      else if (drawing) renewal = window.setTimeout(previewNext, 1500)
+    }
+
     async function previewNext() {
       timer = 0
-      if (queued === undefined || !version || signal.aborted) return
-      const preview = queued
-      queued = undefined
+      if (!previewReady || (!drawing && !sent) || signal.aborted) return
+      sent = drawing
       sending = true
       try {
-        await request('workspace-preview', token, 'PUT', { version, client, preview }, undefined, signal)
+        await request(
+          'workspace-preview',
+          token,
+          'PUT',
+          { version, client, preview: sent ?? null },
+          undefined,
+          signal,
+        )
       } catch {
         // The committed document is sent independently and retried on failure.
       } finally {
         sending = false
-        if (queued !== undefined && !signal.aborted) timer = window.setTimeout(previewNext, 32)
+        schedulePreview()
       }
     }
 
@@ -142,14 +157,15 @@ export function useWorkspace(
       change(page) {
         if (same(page, current)) return
         if (host && joined && !current.live && page.live) latest.current.showWorkspace()
+        // A document PUT clears its preview atomically. Only cancellations need a separate null.
+        previewReady = false
+        drawing = undefined
         current = page
         if (confirmed || rejected) reading?.abort()
       },
       draft(layer) {
-        if (!layer && !drawing) return
-        drawing = !!layer
-        queued = layer ?? null
-        if (!sending && !timer) timer = window.setTimeout(previewNext, layer ? 32 : 0)
+        drawing = layer
+        schedulePreview()
       },
     }
 
@@ -181,6 +197,7 @@ export function useWorkspace(
       version = saved.version
       baseId = saved.baseId
       confirmed = page
+      sent = undefined
       rejected = undefined
       setPreview(undefined)
       setLoaded(token)
@@ -192,6 +209,8 @@ export function useWorkspace(
       if (host && !update.version) setLoaded(token)
       const layer = update.previewClient !== client ? (update.preview ?? undefined) : undefined
       if (update.version > version) {
+        previewReady = false
+        sent = undefined
         const base = update.baseId === baseId ? confirmed?.doc.base : update.base
         if (!base) throw Error('원본 화면을 다시 불러오는 중입니다.')
         await hydrate([base, ...update.layers.map((l) => l.asset), layer?.asset])
@@ -233,7 +252,7 @@ export function useWorkspace(
         if (signal.aborted) return
       }
       previewVersion = update.previewVersion
-      setPreview(layer)
+      setPreview(layer && confirmed ? { doc: confirmed.doc, layer } : undefined)
     }
 
     // A single writer and reader share the version cursor. Local input interrupts only an idle read.
@@ -248,6 +267,11 @@ export function useWorkspace(
           if (writing) {
             await write(page)
           } else {
+            // Resume only once all pending writes have settled, even if the pen hasn't moved.
+            if (!previewReady && !refresh && confirmed && same(page, confirmed)) {
+              previewReady = true
+              schedulePreview()
+            }
             const query = new URLSearchParams({
               version: String(version),
               baseId,
@@ -295,9 +319,15 @@ export function useWorkspace(
       lifetime.abort()
       reading?.abort()
       clearTimeout(timer)
+      clearTimeout(renewal)
       clearTimeout(retry)
     }
   }, [token, session.pairKey, host])
 
-  return { draft, preview, error, loading: link.initializing || (!!token && loaded !== token) }
+  return {
+    draft,
+    preview: preview?.doc === doc ? preview.layer : undefined,
+    error,
+    loading: link.initializing || (!!token && loaded !== token),
+  }
 }
