@@ -6,6 +6,7 @@ import { extname, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { createControl, RequestError } from './control.mjs'
 import { createTeam } from './team.mjs'
+import { createWorkspace } from './workspace.mjs'
 import { createDisplay } from './display.mjs'
 
 const t3 = 'com.t3tools.t3code'
@@ -226,6 +227,7 @@ export function createHandler({
   displays,
 }) {
   const team = createTeam(isPng)
+  const workspace = createWorkspace(isPng)
   const control = createControl(controllers)
   const display = createDisplay(displays)
   const output = () => ({ ...(displays?.appWindow && { desktop: true }), output: display.info })
@@ -260,7 +262,7 @@ export function createHandler({
 
   function authorize(req, hostOnly = false) {
     const token = /^Bearer +([\w-]+)$/i.exec(req.headers.authorization)?.[1]
-    if (token === hostKey && local(req)) return
+    if (token === hostKey && local(req)) return { host: true }
     const participant = team.member(token)
     if (!guestKey || (token !== guestKey && !participant))
       throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
@@ -278,7 +280,7 @@ export function createHandler({
       ].includes(req.method + ' ' + req.url.split('?', 1)[0])
     )
       throw new RequestError(403, '참여자는 화면 보기, 캡처와 내 레이어 편집만 가능합니다.')
-    return participant
+    return { host: false, participant }
   }
 
   function clearFrame() {
@@ -296,7 +298,7 @@ export function createHandler({
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
     if (route === 'GET /api/session') return json(res, session(req))
-    const participant = authorize(
+    const { host, participant } = authorize(
       req,
       [
         'GET /api/invitations',
@@ -319,10 +321,13 @@ export function createHandler({
     const isTablet = guestKey && req.headers.authorization === 'Bearer ' + guestKey
     const query = new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1))
     const connection = guestKey
+    function checkConnection() {
+      if (!connection || connection !== guestKey) throw new RequestError(409, '기기 연결을 다시 확인하세요.')
+    }
     async function readShared(limit) {
       const data = await readJSON(req, limit)
       authorize(req)
-      if (!connection || connection !== guestKey) throw new RequestError(409, '기기 연결을 다시 확인하세요.')
+      checkConnection()
       return data
     }
     switch (route) {
@@ -355,6 +360,20 @@ export function createHandler({
         return json(res, team.layers(query.get('board'), query.get('owner')))
       case 'PUT /api/layers':
         return json(res, team.update(await readShared(16 * MiB), participant))
+      case 'GET /api/workspace': {
+        checkConnection()
+        const state = await workspace.read(query, host, res)
+        if (res.destroyed) return
+        authorize(req)
+        checkConnection()
+        if (!state) return res.writeHead(204).end()
+        return json(res, state)
+      }
+      case 'PUT /api/workspace':
+        return json(res, workspace.update(await readShared(64 * MiB), host))
+      case 'PUT /api/workspace-preview':
+        workspace.updatePreview(await readShared(8 * MiB))
+        return res.writeHead(204).end()
       case 'POST /api/text': {
         if (attaching) throw new RequestError(429, '이전 붙여넣기가 끝나면 다시 시도하세요.')
         attaching = true
@@ -501,6 +520,7 @@ export function createHandler({
           control.stop()
           void display.stop()
           team.reset()
+          workspace.reset()
           guestKey = settings.enabled ? newKey() : undefined
           if (guestKey) display.startApp()
         }
