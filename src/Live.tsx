@@ -44,9 +44,6 @@ function useFrame(link: Link) {
   const [error, setError] = useState('')
   const refresh = useRef(() => {})
   const token = link.session.token
-  const displayHeaders = link.projection.headers
-  const accepted = useRef(link.lastControl)
-  accepted.current = link.lastControl
   useEffect(() => {
     let etag: string | undefined
     let timer = 0,
@@ -63,16 +60,7 @@ function useFrame(link: Link) {
       reading = true
       let delay = 400
       try {
-        const res = await request(
-          'frame',
-          token,
-          'GET',
-          undefined,
-          etag,
-          ctl.signal,
-          undefined,
-          displayHeaders ? { ...displayHeaders(), 'X-Display-Control': accepted.current } : undefined,
-        )
+        const res = await request('frame', token, 'GET', undefined, etag, ctl.signal)
         const id = link.participant ? null : res.headers.get('X-Control-Id')
         if (id) delay = 95
         if (res.status !== 304) {
@@ -121,7 +109,7 @@ function useFrame(link: Link) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [token, displayHeaders])
+  }, [token, link.participant])
   useEffect(
     () => () => {
       if (frame) URL.revokeObjectURL(frame.src)

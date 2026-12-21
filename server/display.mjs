@@ -90,7 +90,6 @@ export function createDisplay({ listDisplays, openDisplay, idleMs = 8000 } = {})
   function clear(target, reserve) {
     clearTimeout(target.timer)
     target.source = reserve
-    target.etag = undefined
     target.serial++
     if (target.hasImage) void draw(target)
     target.hasImage = false
@@ -127,7 +126,7 @@ export function createDisplay({ listDisplays, openDisplay, idleMs = 8000 } = {})
         (target.lastSource === source && sequence <= target.lastSequence)
       )
         return false
-      if (mode === 'keep' && (!target.hasImage || target.etag)) return false
+      if (mode === 'keep' && !target.hasImage) return false
       target.lastSource = source
       target.lastSequence = sequence
       if (!image && mode !== 'keep') {
@@ -137,9 +136,8 @@ export function createDisplay({ listDisplays, openDisplay, idleMs = 8000 } = {})
       }
       target.source = source
       keep(target)
-      if (image && (!image.etag || image.etag !== target.etag)) {
+      if (image) {
         target.hasImage = true
-        target.etag = image.etag
         void draw(target, image.bytes)
       }
       return true

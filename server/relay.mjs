@@ -503,15 +503,9 @@ export function createHandler({
         clearFrame()
         return res.writeHead(204).end()
       case 'GET /api/frame': {
-        const mirror = isTablet ? display.ticket(req.headers) : undefined
         const source = control.info ? await control.frame() : frame
         authorize(req)
-        // Use the same frame as the tablet, including 304 responses. Never request another capture.
-        if (mirror) {
-          const confirmed =
-            !source?.info || source.info.viewOnly || req.headers['x-display-control'] === source.info.id
-          mirror('live', confirmed ? source : undefined)
-        }
+        // Only the tablet's composed workspace goes to the monitor, never the source alone.
         if (!source) return res.writeHead(204).end()
         if (source.info && !source.info.viewOnly && !participant) {
           res.setHeader('X-Control-Id', source.info.id)

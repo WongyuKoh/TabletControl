@@ -177,9 +177,9 @@ function DisplayPicker({
     >
       <fieldset className="display-settings" disabled={busy} aria-busy={busy}>
         <p>
-          조작 화면과 펜으로 편집하는 캔버스만 공유합니다.
+          태블릿의 TabletControl 화면을 조작 버튼과 편집 도구까지 표시합니다.
           <br />
-          다른 앱과 알림은 공유되지 않습니다.
+          설정 창, 연결 QR 코드, 다른 앱과 알림은 표시하지 않습니다.
         </p>
         {selected ? (
           <>

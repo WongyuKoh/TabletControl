@@ -36,12 +36,10 @@
   padding: 0 12px;
 }
 @media (max-width: 1299px) {
-  .top .projection span,
   .top .action.guide-button span {
     display: none;
   }
-  .top .action.guide-button,
-  .top .projection {
+  .top .action.guide-button {
     width: 38px;
     padding: 0;
   }
@@ -91,5 +89,48 @@
   }
   .live .live-title > span {
     display: none;
+  }
+}
+@media (max-width: 1440px) {
+  .top .projection span {
+    display: none;
+  }
+  .top .projection {
+    width: 38px;
+    padding: 0;
+  }
+}
+@media (max-width: 1220px) {
+  .top:has(.projection) .stylus span {
+    display: none;
+  }
+}
+@media (max-width: 850px) {
+  .top:has(.projection) .action.resume span {
+    display: none;
+  }
+  .top:has(.projection) .action.resume {
+    width: 36px;
+    padding: 0;
+  }
+  .top:has(.projection) .filename {
+    display: none;
+  }
+}
+@media (max-width: 610px) {
+  .top:has(.projection) .stylus {
+    display: none;
+  }
+}
+@media (max-width: 385px) {
+  .top:has(.projection) .icon,
+  .top:has(.projection) button.action:not(.output-settings) {
+    width: 28px;
+  }
+}
+@media (max-width: 340px) {
+  .top:has(.projection) {
+    gap: 0;
+    padding-inline: 3px;
   }
 }

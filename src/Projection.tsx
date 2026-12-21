@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MonitorPause, MonitorPlay } from 'lucide-react'
 import { Button } from './controls'
-import { surface } from './model'
+import { monitorFrame } from './monitorFrame'
 import type { Output } from './DisplaySettings'
 import './projection.css'
 
@@ -35,18 +35,17 @@ function sender(token: string, session: string) {
       return false
     }
   }
-  return { headers, send }
+  return { send }
 }
 
 export function useProjection(token: string, live: boolean, output?: Output) {
   const [paused, setPaused] = useState(false)
-  const canvas = useRef<HTMLCanvasElement | null>(null)
+  const root = useRef<HTMLDivElement>(null)
   const update = useRef<(() => void) | undefined>(undefined)
   const session = output?.session
   const channel = useMemo(() => (session && token ? sender(token, session) : undefined), [session, token])
   const active = paused ? undefined : channel
-  const paint = useCallback((node: HTMLCanvasElement) => {
-    canvas.current = node
+  const paint = useCallback(() => {
     update.current?.()
   }, [])
 
@@ -82,10 +81,11 @@ export function useProjection(token: string, live: boolean, output?: Output) {
   }, [channel, paused])
 
   useEffect(() => {
-    if (!active || live) return
+    const app = root.current
+    if (!active || !app) return
     const connection = active
     const stop = new AbortController()
-    const scratch = surface(1, 1)
+    const screen = monitorFrame(app, schedule)
     let retry = false,
       dirty = false,
       waiting = false,
@@ -98,30 +98,27 @@ export function useProjection(token: string, live: boolean, output?: Output) {
     }
     async function upload() {
       timer = 0
-      const node = canvas.current
-      if (!node || document.hidden || stop.signal.aborted) return
+      if (document.hidden || stop.signal.aborted) return
       waiting = true
       dirty = false
       last = performance.now()
       try {
-        const scale = Math.min(1, 1920 / Math.max(node.width, node.height))
-        const w = Math.max(1, Math.round(node.width * scale)),
-          h = Math.max(1, Math.round(node.height * scale))
-        if (scratch.width !== w) scratch.width = w
-        if (scratch.height !== h) scratch.height = h
-        const ctx = scratch.getContext('2d')!
-        ctx.fillStyle = '#fff'
-        ctx.fillRect(0, 0, w, h)
-        ctx.drawImage(node, 0, 0, w, h)
-        const blob = await new Promise<Blob | null>((resolve) => scratch.toBlob(resolve, 'image/jpeg', 0.9))
-        if (!document.hidden && !stop.signal.aborted)
+        // A new Mac target must be confirmed on this tablet before it can appear on the monitor.
+        if (app?.querySelector('.changed-preview')) {
+          retry = !(await connection.send('DELETE', undefined, stop.signal))
+          return
+        }
+        const blob = await screen.capture()
+        if (!document.hidden && !stop.signal.aborted && !app?.querySelector('.changed-preview'))
           retry = !blob || !(await connection.send('PUT', blob, stop.signal))
+      } catch {
+        retry = true
       } finally {
         waiting = false
         if (dirty) schedule()
       }
     }
-    // Idle canvases need only a heartbeat. A lost frame or a reconnected monitor gets a fresh drawing.
+    // An idle workspace only needs a heartbeat. Retry a failed frame on the next tick.
     async function keep() {
       if (waiting || document.hidden || timer) return
       if (retry || !(await connection.send('POST', undefined, stop.signal))) schedule()
@@ -131,6 +128,7 @@ export function useProjection(token: string, live: boolean, output?: Output) {
     document.addEventListener('visibilitychange', schedule)
     schedule()
     return () => {
+      screen.dispose()
       update.current = undefined
       stop.abort()
       clearTimeout(timer)
@@ -138,7 +136,7 @@ export function useProjection(token: string, live: boolean, output?: Output) {
       document.removeEventListener('visibilitychange', schedule)
     }
   }, [active, live])
-  return { paint, headers: active?.headers, output, paused, toggle: () => setPaused((v) => !v) }
+  return { root, paint, output, paused, toggle: () => setPaused((v) => !v) }
 }
 
 export function ProjectionButton({ projection }: { projection: ReturnType<typeof useProjection> }) {

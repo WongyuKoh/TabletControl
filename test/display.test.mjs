@@ -89,9 +89,9 @@ test('Mac과 연결한 메인 태블릿에서 모니터를 설정하고 태블�
     'If-None-Match': original.headers.get('etag'),
   })
   assert.equal(unchanged.status, 304)
-  assert.equal(win.show.mock.callCount(), 2)
+  assert.equal(win.show.mock.callCount(), 1)
   await call('frame', key, 'GET', undefined, headers(output, 5))
-  assert.equal(win.show.mock.callCount(), 2)
+  assert.equal(win.show.mock.callCount(), 1)
   assert.equal((await call('display-frame', key, 'DELETE', undefined, headers(output, 6))).status, 204)
   assert.equal(win.clear.mock.callCount(), 1)
   const next = await (await call('display', token, 'POST', { id: 1 })).json()

@@ -68,9 +68,8 @@ export async function request(
   etag?: string,
   signal?: AbortSignal,
   destination?: string,
-  displayHeaders?: HeadersInit,
 ) {
-  const headers = new Headers(displayHeaders)
+  const headers = new Headers()
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (destination) headers.set('X-Attachment-Target', destination)
   if (etag) headers.set('If-None-Match', etag)

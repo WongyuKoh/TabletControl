@@ -434,6 +434,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   })
   return (
     <div
+      ref={link.projection.root}
       className={'app ' + (wide ? 'wide ' : '') + (panel ? 'show-panel ' : '')}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
