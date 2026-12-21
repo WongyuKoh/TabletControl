@@ -9,6 +9,8 @@
   "scripts": {
     "build": "tsc --noEmit && vite build && node scripts/build-worker.mjs",
     "start": "npm run build && node server/start.mjs",
+    "desktop:build": "npm run build && node scripts/build-desktop.mjs",
+    "desktop:test": "npm run desktop:build && node --test desktop/server.test.mjs",
     "dev": "vite",
     "test": "node --test test/*.test.mjs",
     "test:ui": "npm run build && playwright test"
