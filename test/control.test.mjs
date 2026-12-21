@@ -1,0 +1,97 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {createRelay} from '../server/relay.mjs'
+import {createControl,parseEvent} from '../server/control.mjs'
+
+const tap={type:'tap',x:.12,y:.5}
+const spec={kind:'mac',windowId:13}
+function mockDriver(t) {
+ return { frame:t.mock.fn(async()=>Buffer.from('jpeg')),input:t.mock.fn(async()=>{}),close:t.mock.fn(async()=>{}) }
+}
+test('입력은 좌표, 허용 키, 짧은 단일 행 텍스트로 제한한다',()=>{
+ for(const event of [null,{}, {...tap,x:-1},{...tap,y:1.001},{...tap,y:NaN},{type:'text',text:'abc\n'},
+  {type:'text',text:'x'.repeat(513)},{type:'key',key:'Cmd+Q'},{type:'scroll',x:.4,y:.3,dx:0,dy:6000},
+  {type:'drag',x:0,y:0,toX:0,toY:0,duration:50000},{type:'back'}]){
+   assert.throws(()=>parseEvent(event,'mac'),{status:400})
+ }
+ assert.deepEqual(parseEvent({...tap,command:'ignored'},'web'),tap)
+ assert.deepEqual(parseEvent({type:'key',key:'Enter',modifiers:['cmd']},'mac'),{type:'key',key:'Enter'})
+ assert.deepEqual(parseEvent({type:'text',text:'한국어'},'mac'),{type:'text',text:'한국어'})
+})
+test('태블릿은 창을 조회하거나 조작 대상을 바꿀 수 없고, 전환 후 이전 대상의 입력은 거부한다',async t=>{
+ const driver=mockDriver(t)
+ const listWindows=t.mock.fn(async()=>[{id:13,app:'테스트',title:'창'}])
+ const server=createRelay({guestPort:1,lan:false,controllers:{listWindows,openMac:async()=>driver}})
+ server.listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(()=>server.close())
+ const api='http://127.0.0.1:'+server.address().port+'/api/'
+ const request=(route,token,body,method=body?'POST':'GET')=>fetch(api+route,{headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},method,body:JSON.stringify(body)})
+ const {token}=await(await request('session')).json()
+ const config={enabled:true,autoPaste:false}
+ const {pairKey:guest}=await(await request('session',token,config)).json()
+ assert.equal((await request('windows',guest)).status,403)
+ assert.equal(listWindows.mock.callCount(),0)
+ assert.equal((await request('windows',token)).status,200)
+ assert.equal((await request('control',guest,spec)).status,403)
+ const {id}=await(await request('control',token,spec)).json()
+ assert.ok(id)
+ for(const method of ['PUT','DELETE'])assert.equal((await request('control',guest,{id},method)).status,403)
+ const r=await request('frame',guest)
+ assert.equal(r.headers.get('x-control-id'),id)
+ assert.equal(r.headers.get('x-control-kind'),'mac')
+ assert.equal(await r.text(),'jpeg')
+ assert.equal((await request('input',guest,{id,event:tap})).status,204)
+ assert.equal((await request('control',token,{id},'DELETE')).status,204)
+ assert.equal(driver.close.mock.callCount(),1)
+ const next=await(await request('control',token,spec)).json()
+ assert.notEqual(next.id,id)
+ assert.equal((await request('input',guest,{id,event:tap})).status,409)
+ assert.equal(driver.input.mock.callCount(),1)
+ await request('session',token,{...config,enabled:false})
+ assert.equal((await request('input',guest,{id:next.id,event:tap})).status,401)
+ assert.equal(driver.close.mock.callCount(),2)
+})
+test('조작 준비 중 연결 해제로 늦게 열린 창은 즉시 폐기한다',async t=>{
+ const driver=mockDriver(t)
+ const pending=Promise.withResolvers()
+ const controls=createControl({openMac:()=>pending.promise})
+ const opening=controls.start(spec)
+ controls.stop()
+ pending.resolve(driver)
+ await assert.rejects(opening,{status:409})
+ assert.equal(driver.close.mock.callCount(),1)
+ assert.equal(controls.info,undefined)
+})
+test('조작 종료 뒤 늦게 도착한 화면과 대기 중인 입력을 폐기한다',async t=>{
+ const driver=mockDriver(t)
+ const pending=Promise.withResolvers()
+ const controls=createControl({openMac:async()=>driver})
+ const {id}=await controls.start(spec)
+ driver.frame.mock.mockImplementation(()=>pending.promise)
+ driver.input.mock.mockImplementation(()=>pending.promise)
+ const frame=controls.frame()
+ const sending=controls.input({id,event:tap})
+ const queued=controls.input({id,event:tap})
+ await Promise.resolve()
+ controls.stop()
+ pending.resolve(Buffer.from('jpeg'))
+ await sending
+ await assert.rejects(queued,{status:409})
+ await assert.rejects(frame,{status:409})
+ assert.equal(driver.input.mock.callCount(),1)
+})
+test('Mac 관리 화면에서 갱신하지 않으면 조작 세션이 만료된다',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']})
+ const driver=mockDriver(t)
+ const controls=createControl({openMac:async()=>driver,leaseMs:900})
+ const {id}=await controls.start(spec)
+ t.mock.timers.tick(800)
+ controls.renew(id)
+ t.mock.timers.tick(101)
+ assert.equal(controls.info.id,id)
+ t.mock.timers.tick(900)
+ assert.equal(driver.close.mock.callCount(),1)
+ await assert.rejects(controls.input({id,event:tap}),{status:409})
+})

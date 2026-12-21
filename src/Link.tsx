@@ -1,12 +1,16 @@
 import { useState, useEffect, useRef } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { MonitorUp, Camera, Unplug, Globe, Link2, Copy, Square, ChevronDown, Wifi } from 'lucide-react'
+import { MonitorUp, Camera, Unplug, Globe, Link2, Copy, Square, ChevronDown, Wifi, MousePointer2, RefreshCw, AppWindow } from 'lucide-react'
 import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
 import { Scanner } from './Scanner'
 import { surface } from './model'
 
+export type Target = { kind: 'web'|'mac', id:string, device:Device }
+type WindowOption = {id:number, title:string, app:string}
+type Choice = {kind:'web',url:string,device:Device}|{kind:'mac',windowId:number}
 interface Session {
+  control?: Target
   role: 'host' | 'guest'
   token: string
   urls: string[]
@@ -28,7 +32,7 @@ const empty: Session = {
 export const reason = (e: unknown) => (e instanceof Error ? e.message : '작업을 완료하지 못했습니다.')
 const fragment = new URLSearchParams(location.hash.slice(1)).get('key')
 if (fragment) history.replaceState(null, '', location.pathname)
-async function request(
+export async function request(
   path: string,
   token = '',
   method = 'GET',
@@ -73,6 +77,7 @@ export function useLink(notify: (s: string) => void) {
   const [sharing, setSharing] = useState(false)
   const [hasFrame, setHasFrame] = useState(false)
   const [live, setLive] = useState(false)
+  const [interactive,setInteractive] = useState(false)
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
@@ -112,6 +117,39 @@ export function useLink(notify: (s: string) => void) {
     window.addEventListener('pagehide', close)
     return () => window.removeEventListener('pagehide', close)
   }, [token])
+  const controlId=session.control?.id
+  useEffect(()=>{
+    if(!controlId||role!=='host')return
+    const heartbeat=async()=>{
+      try {await request('control',token,'PUT',{id:controlId})}
+      catch {
+        try {setSession(await getSession(''))}catch{setOnline(false)}
+      }
+    }
+    const timer=window.setInterval(heartbeat,25000)
+    function release(){
+      void fetch('/api/control',{
+        method:'DELETE',keepalive:true,body:JSON.stringify({id:controlId}),
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      }).catch(()=>{})
+    }
+    window.addEventListener('pagehide',release)
+    window.addEventListener('pageshow',heartbeat)
+    return ()=>{
+      window.removeEventListener('pagehide',release)
+      window.removeEventListener('pageshow',heartbeat)
+      clearInterval(timer)
+    }
+  },[token,controlId,role])
+  async function beginControl(spec:Choice){
+    const control:Target=await (await request('control',token,'POST',spec)).json()
+    setSession(prev=>({...prev,control}));setHasFrame(false)
+  }
+  async function endControl(){
+    if(!controlId)return
+    try{await request('control',token,'DELETE',{id:controlId})}
+    finally{setSession(await getSession(''));setInteractive(false)}
+  }
   async function stop() {
     const old = stream.current
     stream.current = null
@@ -125,7 +163,7 @@ export function useLink(notify: (s: string) => void) {
     if (!enabled && sharing) await stop()
     const next = await (await request('session', token, 'POST', { enabled, autoPaste })).json()
     setSession(next)
-    if (!enabled || !session.enabled) setHasFrame(false)
+    if (!enabled || !session.enabled){setHasFrame(false);setInteractive(false)}
   }
   async function share() {
     if (!navigator.mediaDevices?.getDisplayMedia)
@@ -196,10 +234,12 @@ export function useLink(notify: (s: string) => void) {
   function forget() {
     localStorage.removeItem('paired')
     setSession(empty)
+    setInteractive(false)
     setLive(false)
   }
   return {
     session,
+    interactive,setInteractive,beginControl,endControl,
     online,
     sharing,
     hasFrame,
@@ -215,8 +255,8 @@ export function useLink(notify: (s: string) => void) {
     host: role === 'host',
   }
 }
-type Link = ReturnType<typeof useLink>
-type Capture = (blob: Blob, name: string, device?: Device) => Promise<void>
+export type Link = ReturnType<typeof useLink>
+export type Capture = (blob: Blob, name: string, device?: Device) => Promise<void>
 export function Connection({
   link,
   close,
@@ -234,6 +274,15 @@ export function Connection({
   const [key, setKey] = useState('')
   const [scan, setScan] = useState(false)
   const [method, setMethod] = useState('0')
+  const [tab,setTab]=useState<'web'|'mac'>('web')
+  const [windows,setWindows]=useState<WindowOption[]>([])
+  const [windowId,setWindowId]=useState(0)
+  async function refreshWindows(){
+    const list:WindowOption[]=await (await request('windows',s.token)).json()
+    setWindows(list)
+    setWindowId(0)
+    if(!list.length)throw Error('선택할 수 있는 창이 없습니다. 앱을 열고 다시 불러오세요.')
+  }
   const [url, setUrl] = useState('http://localhost:3000')
   const [mode, setMode] = useState<Device>(device === 'original' ? 'web' : device)
   const [auto, setAuto] = useState(s.autoPaste || !s.enabled)
@@ -277,8 +326,7 @@ export function Connection({
         <fieldset disabled={busy}>
           {!s.enabled ? (
             <p>
-              태블릿에서 Mac 화면을 보고, 수정한 이미지를 Mac 클립보드로 보낼 수 있습니다. 신뢰하는 기기만
-              연결하세요.
+              QR 코드를 가진 기기는 직접 조작을 시작한 웹이나 앱에 입력하고, Mac 클립보드로 이미지를 보낼 수 있습니다. 신뢰하는 기기만 연결하세요.
             </p>
           ) : (
             <div className="pair">
@@ -346,58 +394,49 @@ export function Connection({
           ) : (
             <>
               <hr />
-              <div className="row">
-                <strong>{sharing ? '창 공유 중' : 'Mac 화면 가져오기'}</strong>
-                <Button
-                  className={sharing ? 'stop' : 'primary'}
-                  label={sharing ? '공유 중지' : '창 공유'}
-                  icon={sharing ? Square : MonitorUp}
-                  onClick={() => run(sharing ? link.stop : link.share)}
-                >
-                  {sharing ? '공유 중지' : '창 공유'}
-                </Button>
-              </div>
-              <p className="small">브라우저 탭, 데스크톱 앱 또는 에뮬레이터 창을 선택하세요.</p>
-              {!sharing && (
-                <details>
-                  <summary>localhost 웹을 기기 크기로 캡처</summary>
-                  <p className="small">별도 Chrome 창에서 로그인 정보 없이 한 번 캡처합니다.</p>
-                  <input
-                    aria-label="localhost 웹 주소"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                  />
-                  <div className="row">
-                    <select
-                      aria-label="캡처 기기"
-                      value={mode}
-                      onChange={(e) => setMode(e.target.value as Device)}
-                    >
-                      {Object.entries(devices)
-                        .filter(([k]) => k !== 'original')
-                        .map(([k, d]) => (
-                          <option key={k} value={k}>
-                            {d.title} · {d.width} × {d.height}
-                          </option>
-                        ))}
-                    </select>
-                    <Button
-                      label="웹 캡처"
-                      icon={Globe}
-                      className="primary"
-                      onClick={() =>
-                        run(async () => {
-                          const blob = await link.publish(url, mode)
-                          await capture(blob, '웹 캡처', mode)
-                          close()
-                        })
-                      }
-                    >
-                      {busy ? '불러오는 중' : '웹 캡처'}
-                    </Button>
+              {s.control ? <>
+                <div className="row">
+                  <strong>{s.control.kind==='web'?'웹':'앱 창'} 조작 중</strong>
+                  <Button label="조작 종료" className="stop" icon={Square} onClick={()=>run(link.endControl)}>조작 종료</Button>
+                </div>
+                <p className="small">{s.control.kind==='web'?'Mac의 이 탭을 열어 두세요. 편집하는 동안에도 페이지가 유지됩니다.':'선택한 앱 창을 Mac에서 맨 앞으로 가져오세요. 다른 창이 가리면 입력이 차단됩니다.'}</p>
+              </> : sharing ?
+                <div className="row"><strong>창 공유 중 · 보기 전용</strong>
+                <Button label="공유 중지" icon={Square} className="stop" onClick={()=>run(link.stop)}>공유 중지</Button></div>:
+                <>
+                  <strong>태블릿에서 직접 조작</strong>
+                  <div className="source-tabs">
+                  <Button label="웹" icon={Globe} active={tab==='web'} onClick={()=>{setTab('web');setError('')}}>웹</Button>
+                  <Button label="앱 · 데스크톱" icon={AppWindow} active={tab==='mac'} onClick={()=>{setTab('mac');setError('')}}>앱 · 데스크톱</Button>
                   </div>
-                </details>
-              )}
+                  {tab==='web'?<>
+                    <input aria-label="localhost 웹 주소" value={url} onChange={e=>setUrl(e.target.value)} type="url" placeholder="http://localhost:3000"/>
+                    <div className="row">
+                     <select aria-label="캡처 기기" value={mode} onChange={e=>setMode(e.target.value as Device)}>
+                       {Object.entries(devices).filter(([k])=>k!=='original').map(([k,d])=><option key={k} value={k}>{d.title} · {d.width} × {d.height}</option>)}
+                     </select>
+                     <Button label="웹 조작 시작" className="primary" icon={MousePointer2} onClick={()=>run(()=>link.beginControl({kind:'web',url,device:mode}))}>{busy?'불러오는 중':'웹 조작 시작'}</Button>
+                    </div>
+                    <p className="small">이 주소를 별도 Chrome 세션에서 엽니다. 기존 로그인 상태는 가져오지 않습니다.</p>
+                    <details>
+                      <summary>localhost 웹을 기기 크기로 캡처</summary>
+                      <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
+                      <Button label="웹 캡처" icon={Camera} onClick={()=>run(async()=>{const blob=await link.publish(url,mode);await capture(blob,'웹 캡처',mode);close()})}>웹 캡처</Button>
+                    </details>
+                  </>:<>
+                    <p className="small">Mac에서 실행한 앱이나 에뮬레이터 창을 고르세요. 화면 기록과 손쉬운 사용 권한이 필요합니다.</p>
+                    <div className="row">
+                      {windows.length>0&&<select aria-label="조작할 창" value={windowId} onChange={e=>setWindowId(Number(e.target.value))}>
+                        <option value={0}>창 선택</option>
+                        {windows.map(w=><option key={w.id} value={w.id}>{w.app}{w.title?' · '+w.title:''}</option>)}
+                      </select>}
+                      <Button label="창 목록 불러오기" icon={RefreshCw} onClick={()=>run(refreshWindows)}>{windows.length?'새로고침':busy?'창 확인 중':'창 목록 불러오기'}</Button>
+                    </div>
+                    {windows.length>0&&<Button label="앱 조작 시작" icon={MousePointer2} className="primary" disabled={!windowId} onClick={()=>run(()=>link.beginControl({kind:'mac',windowId}))}>앱 조작 시작</Button>}
+                  </>}
+                  <div className="row"><span>보기 전용</span>
+                  <Button label="창 공유" icon={MonitorUp} onClick={()=>run(link.share)}>창 공유</Button></div>
+                </>}
               <div className="row">
                 <Button
                   label="연결 해제"
@@ -407,7 +446,7 @@ export function Connection({
                 >
                   연결 해제
                 </Button>
-                {(sharing || link.hasFrame) && (
+                {(sharing || link.hasFrame || s.control) && (
                   <Button
                     label="공유 화면 보기"
                     icon={Camera}
@@ -416,7 +455,7 @@ export function Connection({
                       close()
                     }}
                   >
-                    공유 화면 보기
+                    {s.control?'조작 화면 열기':'공유 화면 보기'}
                   </Button>
                 )}
               </div>
@@ -502,78 +541,5 @@ export function Connection({
         <p>Wi-Fi의 일반 HTTP 주소는 암호화되지 않습니다. 개인 네트워크에서만 사용하세요.</p>
       </details>
     </Modal>
-  )
-}
-export function Live({ link, capture }: { link: Link; capture: Capture }) {
-  const [frame, setFrame] = useState<Blob>()
-  const [src, setSrc] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    if (!frame) {
-      setSrc('')
-      return
-    }
-    const url = URL.createObjectURL(frame)
-    setSrc(url)
-    return () => URL.revokeObjectURL(url)
-  }, [frame])
-  useEffect(() => {
-    let etag: string | undefined
-    const ctl = new AbortController()
-    let timer = 0
-    async function poll() {
-      try {
-        const res = await request('frame', link.session.token, 'GET', undefined, etag, ctl.signal)
-        if (res.status !== 304) {
-          etag = res.headers.get('etag') || undefined
-          const next = res.status === 204 ? undefined : await res.blob()
-          if (!ctl.signal.aborted) setFrame(next)
-        }
-        setError('')
-      } catch (e) {
-        setError(reason(e))
-        setFrame(undefined)
-        etag = undefined
-      }
-      if (!ctl.signal.aborted) timer = window.setTimeout(poll, 450)
-    }
-    void poll()
-    return () => {
-      ctl.abort()
-      clearTimeout(timer)
-    }
-  }, [link.session.token])
-  return (
-    <section className="live">
-      <header>
-        <strong>Mac 공유 화면</strong>
-        <button onClick={() => link.setLive(false)}>편집기로 돌아가기</button>
-      </header>
-      {src ? (
-        <img src={src} alt="Mac 공유 화면" />
-      ) : (
-        <p>{error || 'Mac에서 공유할 창을 선택하거나 웹을 캡처하세요.'}</p>
-      )}
-      <Button
-        label="화면 고정 후 편집"
-        className="primary"
-        icon={Camera}
-        disabled={!frame || busy}
-        onClick={async () => {
-          if (!frame) return
-          setBusy(true)
-          try {
-            await capture(frame, 'Mac 화면')
-            link.setLive(false)
-          } catch (e) {
-            setError(reason(e))
-            setBusy(false)
-          }
-        }}
-      >
-        화면 고정 후 편집
-      </Button>
-    </section>
   )
 }

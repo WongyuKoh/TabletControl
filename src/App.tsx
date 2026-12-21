@@ -13,6 +13,7 @@ import {
   PenLine,
   Check,
   Camera,
+  MousePointer2,
   FilePlus2,
   Lightbulb,
   Trash2,
@@ -37,7 +38,8 @@ import { type Device, example } from './example'
 import { Board } from './Board'
 import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
-import { Connection, Live, reason, useLink } from './Link'
+import { Connection, reason, useLink } from './Link'
+import {Live} from './Live'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -358,7 +360,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           e.target.value = ''
         }}
       />
-      <header className="top">
+      <header className="top" inert={link.live}>
         <button className="brand" aria-label="파일 메뉴" onClick={() => setDialog('file')}>
           <img src="/icon.svg" alt="" />
           <span>TabletControl</span>
@@ -394,7 +396,8 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         >
           <span>펜 전용</span>
         </Button>
-        {link.session.enabled && (
+        {link.session.enabled && (link.interactive||link.session.control?
+          <Button label="다시 조작" className="resume" icon={MousePointer2} onClick={()=>link.setLive(true)}><span>다시 조작</span></Button>:
           <Button label="공유 화면" icon={Camera} onClick={() => link.setLive(true)} />
         )}
         <Button
@@ -404,7 +407,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           onClick={() => setDialog('connect')}
         >
           <span>
-            {link.sharing
+            {link.session.control?'조작 관리':link.sharing
               ? '공유 중'
               : link.session.enabled
                 ? link.host
@@ -436,7 +439,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           }}
         />
       </header>
-      <div className="body">
+      <div className="body" inert={link.live}>
         <Toolbar {...{ tool, choose }} />
         <Board
           {...{
@@ -563,7 +566,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       {dialog === 'help' && (
         <Modal title="사용 방법" close={close}>
           <p>
-            ① Mac에서 태블릿을 연결하고 창을 공유하세요. 태블릿에서 화면을 고정하면 편집을 시작할 수 있습니다.
+            ① Mac에서 웹 또는 앱 조작을 시작하세요. 태블릿에서 직접 조작하다가 펜 버튼으로 화면을 고정하고, 다시 조작을 눌러 돌아갑니다.
           </p>
           <p>
             ② ‘영역 옮기기’로 버튼을 감싼 뒤 드래그하세요. 빈자리는 왼쪽 위 픽셀 색으로 채웁니다. 펜과 도형은

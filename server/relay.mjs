@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
+import {createControl,RequestError} from './control.mjs'
 
 const MiB = 1024 * 1024
 const contentPolicy = [
@@ -35,13 +36,6 @@ const staticTypes = new Map(
     '.woff2': 'font/woff2',
   }),
 )
-
-class RequestError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
 
 function json(res, body, status = 200) {
   const data = JSON.stringify(body)
@@ -180,6 +174,12 @@ async function readImage(req, limit, ...types) {
   return image
 }
 
+async function readJSON(req) {
+  const {bytes}=await readBody(req,8192,'application/json')
+  try { return JSON.parse(bytes.toString()) }
+  catch { throw new RequestError(400,'요청 내용을 확인해 주세요.') }
+}
+
 async function readSettings(req) {
   const { bytes } = await readBody(req, 1024, 'application/json')
   const invalid = new RequestError(400, '공유 및 자동 붙여넣기 설정을 확인해 주세요.')
@@ -204,7 +204,8 @@ export function createRelay(options) {
   return createServer(createHandler(options))
 }
 
-export function createHandler({ dist, paste, preview, guestPort, origin, lan = true }) {
+export function createHandler({ dist, paste, preview, guestPort, origin, lan = true, controllers = {} }) {
+  const control=createControl(controllers)
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
@@ -223,6 +224,7 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
       token: hostKey,
       urls: lan ? lanUrls(guestPort || req.socket.localPort, guestKey) : [],
       ...(guestPort ? { guestPort, origin: origin || '', pairKey: guestKey } : {}),
+      ...(control.info ? {control:control.info} : {}),
       enabled: Boolean(guestKey),
       autoPaste,
     }
@@ -252,10 +254,34 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
     if (route === 'GET /api/session') return json(res, session(req))
     authorize(
       req,
-      ['POST /api/preview', 'POST /api/session', 'PUT /api/frame', 'DELETE /api/frame'].includes(route),
+      ['GET /api/windows','POST /api/control','PUT /api/control','DELETE /api/control','POST /api/preview', 'POST /api/session', 'PUT /api/frame', 'DELETE /api/frame'].includes(route),
     )
 
     switch (route) {
+      case 'GET /api/windows':
+        return json(res,await control.windows())
+      case 'POST /api/control': {
+        const key=guestKey
+        const spec=await readJSON(req)
+        if(!key || key!==guestKey) throw new RequestError(409,'기기 연결을 먼저 시작하세요.')
+        const opening=control.start(spec,[req.socket.localPort,guestPort])
+        const info=await opening
+        clearFrame()
+        return json(res,info)
+      }
+      case 'PUT /api/control':
+      case 'DELETE /api/control': {
+        const data=await readJSON(req)
+        control.renew(data?.id)
+        if(req.method==='DELETE')control.stop()
+        return res.writeHead(204).end()
+      }
+      case 'POST /api/input': {
+        const data=await readJSON(req)
+        authorize(req)
+        await control.input(data)
+        return res.writeHead(204).end()
+      }
       case 'POST /api/preview': {
         if (rendering) throw new RequestError(429, '이미 화면을 불러오고 있습니다.')
         rendering = true
@@ -279,6 +305,7 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
         autoPaste = settings.autoPaste
         if (!settings.enabled || !guestKey) {
           clearFrame()
+          control.stop()
           guestKey = settings.enabled ? newKey() : undefined
         }
         return json(res, session(req))
@@ -286,6 +313,7 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
       case 'GET /api/status':
         return json(res, { sharing: Boolean(guestKey), autoPaste })
       case 'PUT /api/frame': {
+        if(control.info||control.pending) throw new RequestError(409,'먼저 직접 조작을 종료하세요.')
         const revision = ++nextRevision
         const image = await readImage(req, 15 * MiB, 'image/jpeg', 'image/png')
         // 업로드 도중 화면이 지워졌거나 더 최신 화면이 도착했다면 되살리지 않는다.
@@ -298,13 +326,20 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
         clearFrame()
         return res.writeHead(204).end()
       case 'GET /api/frame': {
-        if (!frame) return res.writeHead(204).end()
-        res.setHeader('ETag', frame.etag)
+        const source=control.info?await control.frame():frame
+        authorize(req)
+        if (!source) return res.writeHead(204).end()
+        if(source.info) {
+          res.setHeader('X-Control-Id',source.info.id)
+          res.setHeader('X-Control-Kind',source.info.kind)
+          res.setHeader('X-Control-Device',source.info.device)
+        }
+        res.setHeader('ETag', source.etag)
         const tags = req.headers['if-none-match']?.split(',').map((tag) => tag.trim().replace(/^W\//, ''))
-        if (tags?.includes(frame.etag) || tags?.includes('*')) return res.writeHead(304).end()
+        if (tags?.includes(source.etag) || tags?.includes('*')) return res.writeHead(304).end()
         return res
-          .writeHead(200, { 'Content-Type': frame.type, 'Content-Length': frame.bytes.length })
-          .end(frame.bytes)
+          .writeHead(200, { 'Content-Type': source.type, 'Content-Length': source.bytes.length })
+          .end(source.bytes)
       }
       case 'POST /api/attach': {
         if (attaching || performance.now() < nextAttach) {
