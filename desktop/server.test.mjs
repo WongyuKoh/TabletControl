@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 
 const contents = resolve('release/TabletControl.app/Contents')
 const local = '127.0.0.1'
@@ -13,6 +17,110 @@ const local = '127.0.0.1'
 test('내장 Node가 앱 밖에서 패키지 설정을 찾지 않도록 번들에 모듈 형식을 담는다', () => {
   const manifest = JSON.parse(readFileSync(resolve(contents, 'Resources/package.json'), 'utf8'))
   assert.equal(manifest.type, 'module')
+})
+
+// 실제 앱과 서버를 시작하지 않고 숨긴 웹뷰로 초대 처리만 실행한다.
+const invitationTest = String.raw`
+import AppKit
+import WebKit
+
+@main
+struct Offline {
+    @MainActor static func main() async throws {
+        let suffix = "/#key=" + String(repeating: "a", count: 43)
+        for base in ["http://localhost:4176", "http://[::1]", "http://10.0.0.1", "http://172.31.2.1:4174",
+                     "http://192.168.1.2", "https://mac.example.ts.net", "https://example.com:8443"] {
+            precondition(Invitation(base + suffix)?.root.absoluteString == base + "/")
+        }
+        for base in ["file://localhost", "https://", "http://example.com", "http://172.32.0.1", "http://%6cocalhost",
+                     "http://10.0.0.256", "http://127.1", "https://a@b", "https://a:65536", "https://a:0",
+                     "https://a:", "https://a/..", "https://a/path", "https://a?", "https://a/?key=x"] {
+            precondition(Invitation(base + suffix) == nil)
+        }
+        let base = CommandLine.arguments[1]
+        for tail in ["", String(suffix.dropLast()), suffix + "b", suffix + "&x", suffix + "#", suffix + "\n"] {
+            precondition(Invitation(base + tail) == nil)
+        }
+        let invitation = Invitation(base + suffix)!
+        guard try await invitation.verify() else { print("rejected"); return }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let app = AppDelegate()
+        let participant = ParticipantWindow(app: app, invitation: invitation)
+        guard try await participant.load() else { print("failed"); return }
+        let web = participant.window.contentView as! WKWebView
+        precondition(!web.configuration.websiteDataStore.isPersistent)
+        let isolated = try await web.callAsyncJavaScript("""
+            return received && !location.hash && !window.webkit?.messageHandlers?.joinInvitation &&
+                window.open('/popup') === null && await blocked && (await fetch('/allowed')).ok
+            """, arguments: [:], in: nil, contentWorld: .page)
+        precondition(isolated as? Bool == true)
+        participant.window.close()
+        withExtendedLifetime(app) { print("joined") }
+    }
+}
+`
+
+test('Mac 참여 창이 키와 리디렉션을 검증하고 관리자 기능과 외부 요청을 차단한다', async (t) => {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-invite-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const harness = resolve(dir, 'Offline.swift')
+  const binary = resolve(dir, 'offline')
+  const exec = promisify(execFile)
+  await writeFile(harness, invitationTest)
+  await exec('/usr/bin/swiftc', [
+    '-parse-as-library',
+    '-D',
+    'OFFLINE_TEST',
+    'desktop/main.swift',
+    harness,
+    '-o',
+    binary,
+  ])
+  const key = 'a'.repeat(43)
+  let mode
+  const requests = []
+  const server = httpServer((req, res) => {
+    const auth = req.headers.authorization
+    requests.push([req.url, auth === undefined ? 'none' : auth === 'Bearer ' + key ? 'invite' : 'other'])
+    if (mode === req.url) return res.writeHead(302, { Location: '/redirected' }).end()
+    if (req.url === '/allowed') return res.writeHead(204).end()
+    if (req.url === '/') {
+      if (mode === 'missing') return res.writeHead(404).end()
+      return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
+        const received = location.hash === '#key=${key}'
+        history.replaceState(null, '', '/')
+        const blocked = fetch('http://localhost:${server.address().port}/external', { mode: 'no-cors' })
+          .then(() => false, () => true)
+      </script>`)
+    }
+    const json = (data) =>
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
+    if (req.url === '/api/session') return json({ role: mode === 'host' ? 'host' : 'guest' })
+    if (req.url === '/api/status') {
+      if (mode === 'expired') return res.writeHead(401).end()
+      if (mode === 'malformed') return json({ participant: true })
+      return json({ sharing: true, participant: mode === 'main' ? undefined : { id: 'one', name: '참여자' } })
+    }
+    res.writeHead(404).end()
+  })
+  await once(server.listen(0, local), 'listening')
+  t.after(() => server.close())
+  const base = 'http://' + local + ':' + server.address().port
+  const session = ['/api/session', 'none']
+  const status = ['/api/status', 'invite']
+  const page = ['/', 'none']
+  async function check(scenario, result, ...expected) {
+    mode = scenario
+    requests.length = 0
+    const { stdout } = await exec(binary, [base], { timeout: 15000 })
+    assert.equal(stdout.trim(), result, scenario)
+    assert.deepEqual(requests, expected, scenario)
+  }
+  for (const scenario of ['host', '/api/session']) await check(scenario, 'rejected', session)
+  for (const scenario of ['expired', 'main', 'malformed', '/api/status'])
+    await check(scenario, 'rejected', session, status)
+  for (const scenario of ['/', 'missing']) await check(scenario, 'failed', session, status, page)
+  await check('guest', 'joined', session, status, page, ['/allowed', 'none'])
 })
 
 async function availablePorts() {
