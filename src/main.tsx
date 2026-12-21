@@ -3,7 +3,7 @@ import '@fontsource-variable/manrope/index.css'
 import './style.css'
 import { App } from './App'
 import { nativeTablet, returnToScanner, tabletStartup } from './Link'
-import { restore } from './model'
+import { restoreWork } from './work'
 import { type Device, devices, example } from './example'
 
 const root = createRoot(document.getElementById('root')!)
@@ -33,12 +33,12 @@ async function boot() {
       : innerWidth / innerHeight < 0.92
         ? 'tablet'
         : 'web'
-  let warn: string | undefined
-  const doc =
-    (await restore(tablet?.workKey).catch(() => {
-      warn = '저장된 작업을 복구할 수 없어 예시 화면을 열었습니다.'
-    })) ?? (await example(device))
-  root.render(<App initial={{ doc, device }} warn={warn} tablet={tablet} />)
+  const work = await restoreWork(device, tablet?.workKey).catch(() => ({
+    warn: '저장된 작업을 복구할 수 없어 예시 화면을 열었습니다.',
+    initial: undefined,
+  }))
+  const initial = work?.initial ?? { current: { doc: await example(device), device }, back: [], forward: [] }
+  root.render(<App initial={initial} warn={work?.warn} tablet={tablet} />)
 }
 boot().catch(() =>
   root.render(

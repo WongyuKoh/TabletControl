@@ -18,6 +18,7 @@ let events: Record<string, any>[], webState: { clicks: number; text: string; scr
 let frameUnavailable = false
 let macClipboard: { change: string; text?: string }
 let deliveries: Array<{ autoPaste: boolean; target?: { id: string; name: string } }>
+let attachment: Buffer
 let shutdown: (() => Promise<void>) | undefined
 
 test.beforeEach(async ({ page, request }) => {
@@ -61,7 +62,8 @@ test.beforeEach(async ({ page, request }) => {
       { id: 'dev.example.paint', name: '다른 도구' },
       { id: 'dev.example.wide', name: '디자인 프로그램 이름이 아주 긴 앱' },
     ],
-    paste: async (_png: Buffer, options: (typeof deliveries)[number]) => {
+    paste: async (png: Buffer, options: (typeof deliveries)[number]) => {
+      attachment = png
       deliveries.push(options)
       return { status: 'copied', message: '수정본 받음' }
     },
@@ -219,6 +221,120 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(page, '기기 연결').click()
   await button(page, '조작 종료').click()
   await t.close()
+})
+
+test('부분 첨부는 확대 화면에서 역방향으로 선택한 수정본 픽셀만 T3 Code로 보낸다', async ({ context }) => {
+  const t = await context.newPage()
+  await t.setViewportSize({ width: 768, height: 1024 })
+  await t.goto(client)
+  const canvas = t.locator('.art canvas')
+  await expect(canvas).toHaveAttribute('width', '1440')
+  await canvas.tap()
+  await expect(t.locator('.layer')).toHaveCount(4)
+  await button(t, '확대').tap()
+  await button(t, '부분 첨부').tap()
+  const confirm = button(t, '선택 영역을 T3 Code에 첨부')
+  await expect(confirm).toBeDisabled()
+  await expect(button(t, 'T3 Code에 첨부')).toBeHidden()
+  await canvas.tap()
+  await expect(confirm).toBeDisabled()
+  const r = (await canvas.boundingBox())!
+  await t.mouse.move(r.x + r.width * 0.65, r.y + r.height * 0.7)
+  await t.mouse.down()
+  await t.mouse.move(r.x + r.width * 0.25, r.y + r.height * 0.4, { steps: 4 })
+  await expect(confirm).toBeDisabled()
+  await t.mouse.up()
+  const area = (await t.locator('.crop-area').boundingBox())!
+  const x = Math.round(((area.x - r.x) * 1440) / r.width)
+  const y = Math.round(((area.y - r.y) * 900) / r.height)
+  expect(Math.abs(x - 360)).toBeLessThan(3)
+  expect(Math.abs(y - 360)).toBeLessThan(3)
+  expect(deliveries).toHaveLength(0)
+  const posted = t.waitForRequest('**/api/attach')
+  await confirm.tap()
+  expect((await posted).headers()['x-attachment-target']).toBe('com.t3tools.t3code')
+  await expect(t.getByText('수정본 받음')).toBeVisible()
+  expect(deliveries).toEqual([{ autoPaste: true }])
+  expect(Math.abs(attachment.readUInt32BE(16) - 576)).toBeLessThan(3)
+  expect(Math.abs(attachment.readUInt32BE(20) - 270)).toBeLessThan(3)
+  const matches = await canvas.evaluate(
+    async (c: HTMLCanvasElement, { png, x, y }) => {
+      const image = new Image()
+      image.src = 'data:image/png;base64,' + png
+      await image.decode()
+      const out = document.createElement('canvas')
+      out.width = image.width
+      out.height = image.height
+      const ctx = out.getContext('2d')!
+      ctx.drawImage(image, 0, 0)
+      const actual = ctx.getImageData(0, 0, image.width, image.height).data
+      const expected = c.getContext('2d')!.getImageData(x, y, image.width, image.height).data
+      return actual.every((byte, i) => byte === expected[i])
+    },
+    { png: attachment.toString('base64'), x, y },
+  )
+  expect(matches).toBe(true)
+  await expect(button(t, 'T3 Code에 첨부')).toBeVisible()
+  await expect(t.locator('.layer')).toHaveCount(4)
+  await button(t, '실행 취소').tap()
+  await expect(t.locator('.layer')).toHaveCount(3)
+  await t.close()
+})
+
+test('부분 첨부를 취소하고 전체 화면을 첨부해도 선택 범위가 남지 않는다', async ({ page }) => {
+  await button(page, '닫기').click()
+  const canvas = page.locator('.art canvas')
+  for (const escape of [false, true]) {
+    await button(page, '부분 첨부').click()
+    await expect(button(page, '선택 영역을 T3 Code에 첨부')).toBeDisabled()
+    const r = (await canvas.boundingBox())!
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(r.x - 10, r.y - 10)
+    await page.mouse.up()
+    await expect(page.locator('.crop-hint')).toContainText('720 × 450 px')
+    if (escape) await page.keyboard.press('Escape')
+    else await button(page, '부분 선택 취소').click()
+    await expect(page.locator('.crop-area')).toHaveCount(0)
+  }
+  expect(deliveries).toHaveLength(0)
+  await expect(button(page, '실행 취소')).toBeDisabled()
+  await button(page, 'T3 Code에 첨부').click()
+  await expect(page.getByText('수정본 받음')).toBeVisible()
+  expect([attachment.readUInt32BE(16), attachment.readUInt32BE(20)]).toEqual([1440, 900])
+})
+
+test('부분 복사는 손가락으로 다시 선택한 영역만 복사하고 실패하면 재시도할 수 있다 @cdp', async ({
+  page,
+}) => {
+  await page.getByRole('switch', { name: '자동 붙여넣기' }).click()
+  await button(page, '닫기').click()
+  await button(page, '부분 복사').tap()
+  const confirm = button(page, '선택 영역을 Mac에 복사')
+  const r = (await page.locator('.art canvas').boundingBox())!
+  const cd = await page.context().newCDPSession(page)
+  async function select(fraction: number) {
+    const point = (at: number) => ({ x: r.x + r.width * at, y: r.y + r.height * at })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0.2)] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(0.2 + fraction)] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await select(0.6)
+  await expect(confirm).toBeEnabled()
+  await select(0.25)
+  await page.route(
+    '**/api/attach',
+    (route) => route.fulfill({ status: 503, json: { message: '복사 실패' } }),
+    { times: 1 },
+  )
+  await confirm.tap()
+  await expect(page.getByText('복사 실패')).toBeVisible()
+  await expect(page.locator('.crop-area')).toBeVisible()
+  await confirm.tap()
+  await expect(page.getByText('수정본 받음')).toBeVisible()
+  expect(deliveries).toEqual([{ autoPaste: false }])
+  expect(Math.abs(attachment.readUInt32BE(16) - 360)).toBeLessThan(3)
+  expect(Math.abs(attachment.readUInt32BE(20) - 225)).toBeLessThan(3)
 })
 
 test('Mac에서 받을 앱을 지정하고 태블릿에서 확인한 뒤 클립보드 전용으로 변경', async ({ page, context }) => {

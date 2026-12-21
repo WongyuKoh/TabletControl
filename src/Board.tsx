@@ -12,12 +12,16 @@ import {
   RotateCw,
   Maximize2,
   SquareStack,
+  Trash2,
+  X,
 } from 'lucide-react'
 import { type Device, devices } from './example'
 import type { Live } from './Live'
 import { Button } from './controls'
+import { activeId, addMark, transformLayer } from './layers'
 import {
   clamp,
+  eraseLayers,
   hit,
   pixel,
   render,
@@ -30,6 +34,7 @@ import {
   type LayerStack,
   type Tool,
   type Ink,
+  type EraserMode,
   type Pt,
   type Layer,
   type Rect,
@@ -39,6 +44,9 @@ const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor
 type Props = {
   live?: Live
   switching?: boolean
+  crop?: { area?: Rect; select: (area?: Rect) => void }
+  region: { area?: Rect; select: (area?: Rect) => void; remove: () => void; disabled: boolean }
+  removeSelected: () => void
   onPaint: (node: HTMLCanvasElement) => void
   onPreview: (layer?: Layer) => void
   remotePreview?: Layer
@@ -51,11 +59,15 @@ type Props = {
   device: Device
   onDevice: (d: Device) => void
   ink: Ink
+  eraserInk: Ink
+  eraserMode: EraserMode
+  setPenErasing: (active: boolean) => void
   penOnly: boolean
   copyMode: boolean
   tolerance: number
   selected?: Layer
-  select: (id?: string) => void
+  select: (id: string) => void
+  canDraw: () => boolean
   pick: (color: string) => void
   addText: (p: Pt) => void
   original: boolean
@@ -65,13 +77,14 @@ type Props = {
 }
 type Gesture = {
   id: number
-  mode: Tool | 'rotate' | 'scale' | 'drag'
+  mode: Tool | 'rotate' | 'scale' | 'drag' | 'crop' | 'moveRegion'
   start: Pt
   origin: Pt
   points: Pt[]
-  segments?: Layer[]
+  layers?: Layer[]
   eraserButton?: number
   item?: Layer
+  targetId?: string
   initial: View
 }
 type View = { x: number; y: number; z: number }
@@ -102,6 +115,9 @@ export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: 
 export function Board({
   live,
   switching,
+  crop,
+  region,
+  removeSelected,
   onPaint,
   onPreview,
   remotePreview,
@@ -112,6 +128,9 @@ export function Board({
   tool,
   choose,
   ink,
+  eraserInk,
+  eraserMode,
+  setPenErasing,
   penOnly,
   copyMode,
   tolerance,
@@ -119,6 +138,7 @@ export function Board({
   onDevice,
   selected,
   select,
+  canDraw,
   pick,
   addText,
   original,
@@ -133,6 +153,7 @@ export function Board({
   const [bounds, setBounds] = useState({ width: 1, height: 1 })
   const [marquee, setMarquee] = useState<Rect>()
   const [preview, setPreview] = useState<Layer>()
+  const [pendingLayers, setPendingLayers] = useState<Layer[]>()
   const draft = useRef<Layer | undefined>(undefined)
   const gesture = useRef<Gesture | undefined>(undefined)
   const hovering = useRef<number | undefined>(undefined)
@@ -152,12 +173,21 @@ export function Board({
     frameH = frameW / aspect
   const zoom = Math.min(frameW / width, frameH / height)
   const active = preview?.kind === 'eraser' && preview.id !== selected?.id ? selected : (preview ?? selected)
-  const selectedVisible = active && !active.hidden && !active.locked && tool === 'select' && !original
+  const activeTool = crop ? 'crop' : tool
+  const selectedVisible =
+    active &&
+    active.items?.length !== 0 &&
+    !active.hidden &&
+    !active.locked &&
+    activeTool === 'select' &&
+    !original
   useLayoutEffect(() => {
+    // The side panels disappear during a crop. Fit the canvas before the first pointer event.
+    setBounds(stage.current!.getBoundingClientRect())
     const observer = new ResizeObserver(([entry]) => setBounds(entry.contentRect))
     observer.observe(stage.current!)
     return () => observer.disconnect()
-  }, [])
+  }, [!!crop])
   useEffect(() => {
     if (live) {
       setSpace(false)
@@ -171,6 +201,7 @@ export function Board({
     }
     function blur() {
       setSpace(false)
+      resetPointers()
     }
     window.addEventListener('keyup', key)
     window.addEventListener('keydown', key)
@@ -182,10 +213,18 @@ export function Board({
     }
   }, [!!live])
   function cancel() {
+    hovering.current = undefined
+    setPenErasing(false)
     gesture.current = undefined
     draft.current = undefined
+    setPendingLayers(undefined)
     setMarquee(undefined)
     setPreview(undefined)
+  }
+  function resetPointers() {
+    cancel()
+    touches.current.clear()
+    pinch.current = undefined
   }
   const previousDevice = useRef(device)
   useLayoutEffect(() => {
@@ -193,28 +232,31 @@ export function Board({
     if (previousDevice.current !== device) setView(reset)
     previousDevice.current = device
   }, [device, !!live?.waiting])
-  useLayoutEffect(() => {
-    cancel()
-    touches.current.clear()
-    pinch.current = undefined
-  }, [tool, doc, original, !!live, device])
+  useLayoutEffect(resetPointers, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
   useLayoutEffect(() => {
     onPreview(preview)
   }, [preview, onPreview])
   useLayoutEffect(() => {
     if (!canvas.current) return
     const drawing = preview ?? remotePreview
-    const layers = drawing
-      ? doc.layers.some((l) => l.id === drawing.id)
-        ? doc.layers.map((l) => (l.id === drawing.id ? drawing : l))
-        : [...doc.layers, ...(gesture.current?.segments ?? []), drawing]
-      : doc.layers
+    const baseLayers = pendingLayers ?? doc.layers
+    let layers = baseLayers
+    if (drawing) {
+      if (drawing.targetLayerId) layers = addMark(baseLayers, drawing, drawing.targetLayerId)
+      else if (baseLayers.some((l) => l.id === drawing.id))
+        layers = baseLayers.map((l) => (l.id === drawing.id ? drawing : l))
+      else layers = addMark(baseLayers, drawing)
+    }
     render(canvas.current!, { ...doc, layers }, original, groups)
     onPaint(canvas.current!)
-  }, [doc, preview, remotePreview, original, onPaint, groups, !!live])
+  }, [doc, pendingLayers, preview, remotePreview, original, onPaint, groups, !!live])
   function local(x: number, y: number, pressure: number): Pt {
     const r = canvas.current!.getBoundingClientRect()
     return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]
+  }
+  function cropBox(start: Pt, end: Pt) {
+    const edge = ([x, y]: Pt): Pt => [clamp(Math.round(x), 0, width), clamp(Math.round(y), 0, height), 0.5]
+    return box(edge(start), edge(end))
   }
   function stagePoint(e: { clientX: number; clientY: number }): Pt {
     const r = stage.current!.getBoundingClientRect()
@@ -229,35 +271,36 @@ export function Board({
     })
   }
   function begin(e: PE) {
-    const pen = !live && e.pointerType === 'pen'
-    const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e))
+    const pen = !live && !crop && e.pointerType === 'pen'
+    const fromHover = hovering.current === e.pointerId && e.button !== 2
+    const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e) || fromHover)
     if (e.button !== 0 && e.button !== 1 && !erasing) return
-    if (switching || (e.target as Element).closest('button, .viewbar, .waiting, input')) return
+    if (switching || (e.target as Element).closest('button, .region-actions, .viewbar, .waiting, input'))
+      return
     if (live && e.button !== 1 && (e.target as Element).closest('.screen')) return
     if (pen) {
       hovering.current = undefined
       if (erasing && e.button !== 5 && !penContact(e)) {
         hovering.current = e.pointerId
+        setPenErasing(!original && !space)
         return
       }
     }
     const stageEl = stage.current!
     const origin = stagePoint(e)
     if (e.pointerType === 'touch') {
+      // A new primary touch starts a fresh sequence even if Android dropped the previous up.
+      if (e.isPrimary && touches.current.size) resetPointers()
       if (gesture.current && touches.current.size === 0) return
       touches.current.set(e.pointerId, origin)
-      stageEl.setPointerCapture(e.pointerId)
       if (touches.current.size > 1) {
+        stageEl.setPointerCapture(e.pointerId)
         cancel()
         const [p, q] = touches.current.values()
         pinch.current = { len: distance(p, q) || 1, center: midpoint(p, q), initial: view }
         return
       }
-    } else if (e.pointerType === 'pen') {
-      touches.current.clear()
-      pinch.current = undefined
-      cancel()
-    }
+    } else if (e.pointerType === 'pen') resetPointers()
     stageEl.setPointerCapture(e.pointerId)
     if (live) {
       gesture.current = { mode: 'hand', id: e.pointerId, start: origin, origin, points: [], initial: view }
@@ -270,39 +313,61 @@ export function Board({
         ? 'hand'
         : erasing
           ? 'eraser'
-          : tool
+          : activeTool
     let item: Layer | undefined
-    if (mode === 'select') {
+    if (mode === 'crop') {
+      crop?.select()
+    } else if (mode === 'select') {
       const handle = (e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle
       item = handle ? selected : [...doc.layers].reverse().find((l) => hit(l, start))
-      select(item?.id)
       if (!item) return
+      select(item.id)
       mode = handle === 'rotate' ? 'rotate' : handle === 'scale' ? 'scale' : 'drag'
     } else if (mode !== 'hand' && (x < 0 || y < 0 || x >= width || y >= height)) return
+    if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) mode = 'moveRegion'
     if (mode === 'picker') return pick(pixel(canvas.current!, x, y))
+    if (
+      !item &&
+      mode !== 'hand' &&
+      mode !== 'crop' &&
+      mode !== 'region' &&
+      mode !== 'moveRegion' &&
+      !(mode === 'eraser' && eraserMode === 'layer') &&
+      !canDraw()
+    )
+      return
     if (mode === 'text') return addText(start)
     if (mode === 'bucket') {
       const fill = flood(canvas.current!, start, ink, tolerance)
-      if (fill) commit({ ...doc, layers: [...doc.layers, fill] }, fill.id)
+      if (fill) commit({ ...doc, layers: addMark(doc.layers, fill, selected?.id) }, selected?.id ?? fill.id)
       return
     }
-    gesture.current = { mode, id: e.pointerId, start, origin, points: [start], initial: view, item }
+    const targetId = selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined)
+    gesture.current = { mode, id: e.pointerId, start, origin, points: [], initial: view, item, targetId }
     // Some pens report the button only on pointerdown, leaving just the tip bit on moves.
-    if (erasing && !eraserHeld(e)) gesture.current.eraserButton = e.button
+    if (erasing && !eraserHeld(e)) gesture.current.eraserButton = fromHover ? 2 : e.button
     if (freehand(mode)) update(e)
   }
   function move(e: PE) {
-    if (!live && e.pointerType === 'pen') {
-      // With the barrel held, touching down and lifting the tip both arrive as pointermove.
-      if (hovering.current === e.pointerId) {
-        if (penContact(e) && eraserHeld(e)) begin(e)
+    if (!live && !crop && e.pointerType === 'pen') {
+      const g = gesture.current
+      // A held barrel can turn tip-down into a move, even without a prior event on the stage.
+      if (!g || g.id !== e.pointerId) {
+        if (penContact(e)) {
+          if (eraserHeld(e) || hovering.current === e.pointerId) begin(e)
+        } else if (eraserHeld(e) || hovering.current === e.pointerId) {
+          hovering.current = eraserHeld(e) ? e.pointerId : undefined
+          setPenErasing(eraserHeld(e) && !original && !space)
+        }
         return
       }
-      const g = gesture.current
-      if (g?.id === e.pointerId && (freehand(g.mode) || g.mode === 'hand') && !penContact(e)) {
+      if ((freehand(g.mode) || g.mode === 'hand') && !penContact(e)) {
         commitDraft(g)
         cancel()
-        if (e.buttons & 2) hovering.current = e.pointerId
+        if (e.buttons & 2) {
+          hovering.current = e.pointerId
+          setPenErasing(!original && !space)
+        }
         return
       }
     }
@@ -320,14 +385,23 @@ export function Board({
     }
     const g = gesture.current
     if (!g || g.id !== e.pointerId) return
-    const { mode, start, origin, initial, item } = g
+    const { mode, start, origin, initial } = g
     const screen = stagePoint(e)
     if (mode === 'hand') {
       setView({ ...initial, x: initial.x + screen[0] - origin[0], y: initial.y + screen[1] - origin[1] })
       return
     }
     const end = local(e.clientX, e.clientY, e.pressure || 0.5)
-    let next: Layer
+    let next: Layer | undefined
+    // Merely drawing a box (or tapping inside it) must not create image layers.
+    if (mode === 'moveRegion' && !g.item) {
+      if (!region.area || distance(start, end) * zoom <= 2) return
+      const parts = extract(canvas.current!, region.area, copyMode ? 'copy' : 'move')
+      g.layers = [...doc.layers, ...parts]
+      g.item = parts.at(-1)
+      setPendingLayers(g.layers)
+    }
+    const { item } = g
     if (item) {
       const center: Pt = [item.x + item.w / 2, item.y + item.h / 2, 0.5]
       if (mode === 'rotate') {
@@ -339,7 +413,11 @@ export function Board({
           h = Math.max(2, item.h * factor)
         next = { ...item, w, h, x: center[0] - w / 2, y: center[1] - h / 2 }
       } else next = { ...item, x: item.x + end[0] - start[0], y: item.y + end[1] - start[1] }
-    } else if (mode === 'region' || mode === 'mosaic') {
+      next = transformLayer(item, next)
+    } else if (mode === 'crop' || mode === 'region') {
+      setMarquee(cropBox(start, end))
+      return
+    } else if (mode === 'mosaic') {
       setMarquee(box(start, end))
       return
     } else if (mode === 'ellipse' || mode === 'rect') {
@@ -349,7 +427,8 @@ export function Board({
     } else if (mode === 'arrow' || mode === 'line') next = stroke(mode, [start, end], ink)
     else if (freehand(mode)) {
       let brush = mode
-      const segment = () => stroke(brush, g.points, brush === 'eraser' ? { ...ink, opacity: 1 } : ink)
+      const byLayer = () => brush === 'eraser' && eraserMode === 'layer'
+      const segment = () => stroke(brush, g.points, brush === 'eraser' ? eraserInk : ink)
       const samples = e.nativeEvent.getCoalescedEvents?.()
       for (const p of samples?.length ? samples : [e.nativeEvent]) {
         if (e.pointerType === 'pen' && e.type === 'pointermove') {
@@ -363,47 +442,74 @@ export function Board({
             return
           }
           if (current !== brush) {
-            // Keep each segment editable, but commit or cancel the whole contact together.
-            g.segments ??= []
-            g.segments.push(segment())
+            // All additions and deletions in one contact share a single undo step.
+            if (!byLayer() && g.points.length) {
+              const mark = segment()
+              g.layers = addMark(g.layers ?? doc.layers, mark, g.targetId)
+              if (!g.targetId && g.layers.includes(mark)) g.targetId = mark.id
+            }
             brush = current
             g.points = []
           }
         }
         const pt = local(p.clientX, p.clientY, p.pointerType === 'pen' ? p.pressure || 0.12 : 0.5)
-        if (!g.points.length || distance(g.points[g.points.length - 1], pt) > 0.3) g.points.push(pt)
+        const last = g.points.at(-1)
+        if (last && distance(last, pt) <= 0.3) continue
+        if (byLayer() && groups.includes(null)) {
+          g.layers = eraseLayers(g.layers ?? doc.layers, last ?? pt, pt, eraserInk.size, doc.base)
+          if (!g.layers.some((l) => l.id === g.targetId)) g.targetId = undefined
+        }
+        g.points.push(pt)
       }
       g.mode = brush
-      next = segment()
+      if (e.pointerType === 'pen') setPenErasing(brush === 'eraser')
+      setPendingLayers(g.layers)
+      if (!byLayer() && g.points.length) next = segment()
     } else return
     draft.current = next
-    setPreview(next)
+    if (next && !item && g.targetId) {
+      // Send just the new mark during a normal stroke. After an S Pen tool
+      // switch the receiver also needs the earlier segments of this contact.
+      const target = g.layers?.find((l) => l.id === g.targetId)
+      setPreview(target ? addMark([target], next, target.id)[0] : { ...next, targetLayerId: g.targetId })
+    } else setPreview(next)
   }
   function commitDraft(g: Gesture) {
     const l = draft.current
-    if (!l) return
-    const layers = g.item
-      ? doc.layers.map((old) => (old.id === l.id ? l : old))
-      : [...doc.layers, ...(g.segments ?? []), l]
-    commit({ ...doc, layers }, tool === 'select' && !g.item ? selected?.id : l.id)
+    let layers = g.layers ?? doc.layers
+    if (l) layers = g.item ? layers.map((old) => (old.id === l.id ? l : old)) : addMark(layers, l, g.targetId)
+    if (
+      layers === doc.layers ||
+      (!l && layers.length === doc.layers.length && layers.every((item, i) => item === doc.layers[i]))
+    )
+      return
+    commit({ ...doc, layers }, activeId(layers, g.item?.id ?? g.targetId ?? l?.id))
   }
   function finish(e: PE) {
-    if (hovering.current === e.pointerId) hovering.current = undefined
+    if (hovering.current === e.pointerId) {
+      hovering.current = undefined
+      setPenErasing(false)
+    }
     touches.current.delete(e.pointerId)
     if (touches.current.size < 2) pinch.current = undefined
     const g = gesture.current
     if (!g || g.id !== e.pointerId) return
     if (e.type === 'pointerup' && g.mode !== 'hand' && !live) {
       const end = local(e.clientX, e.clientY, 0.5)
-      if (g.mode === 'region' || g.mode === 'mosaic') {
+      if (g.mode === 'crop' || g.mode === 'region') {
+        const r = cropBox(g.start, end)
+        const selection = g.mode === 'crop' ? crop : region
+        selection?.select(r.w > 3 && r.h > 3 ? r : undefined)
+      } else if (g.mode === 'mosaic') {
         const r = box(g.start, end)
         if (r.w > 3 && r.h > 3) {
-          const parts = extract(
-            canvas.current!,
-            r,
-            g.mode === 'mosaic' ? 'mosaic' : copyMode ? 'copy' : 'move',
-          )
-          commit({ ...doc, layers: [...doc.layers, ...parts] }, parts.at(-1)?.id)
+          const [patch] = extract(canvas.current!, r, 'mosaic')
+          commit({ ...doc, layers: addMark(doc.layers, patch, g.targetId) }, g.targetId ?? patch.id)
+        }
+      } else if (g.mode === 'moveRegion') {
+        if (distance(end, g.start) * zoom > 2) {
+          update(e)
+          commitDraft(g)
           choose('select')
         }
       } else {
@@ -414,6 +520,22 @@ export function Board({
     cancel()
   }
   const style = (r: Rect) => ({ width: r.w * zoom, height: r.h * zoom, left: r.x * zoom, top: r.y * zoom })
+  const selectedArea =
+    activeTool === 'region' && !original && !live && !marquee && !preview ? region.area : undefined
+  const area = marquee ?? crop?.area ?? selectedArea
+  function actionPosition(r: Rect, angle?: number) {
+    const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
+    const y = bounds.height / 2 + view.y + (chrome ? 16 : 0) + (r.y + r.h / 2 - height / 2) * zoom
+    const h = angle ? r.w * Math.abs(Math.sin(angle)) + r.h * Math.abs(Math.cos(angle)) : r.h
+    const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24)
+    const above = y - (h * zoom) / 2 - (angle == null ? 62 : 96)
+    // Float outside the clipped device frame, clear of the zoom controls even when panned.
+    const bottomLimit = bounds.height - 122
+    return {
+      left: clamp(center, 76, bounds.width - 76),
+      top: clamp(below <= bottomLimit ? below : above, 8, bottomLimit),
+    }
+  }
   return (
     <main
       className={'workspace' + (live ? ' live' : '')}
@@ -422,10 +544,15 @@ export function Board({
     >
       <div
         ref={stage}
-        className={'stage ' + (live || space || tool === 'hand' ? 'pan' : tool === 'select' ? 'move' : '')}
+        className={
+          'stage ' + (live || space || activeTool === 'hand' ? 'pan' : activeTool === 'select' ? 'move' : '')
+        }
         onPointerDown={begin}
         onPointerMove={move}
         onPointerUp={finish}
+        onPointerLeave={(e) => {
+          if (hovering.current === e.pointerId) finish(e)
+        }}
         onPointerCancel={finish}
         onLostPointerCapture={finish}
         onContextMenu={(e) => e.preventDefault()}
@@ -465,7 +592,14 @@ export function Board({
               ) : (
                 <div className="art" style={{ width: width * zoom, height: height * zoom }}>
                   <canvas aria-label="디자인 편집 화면" ref={canvas} />
-                  {marquee && <div className="marquee" style={style(marquee)} />}
+                  {area &&
+                    (crop ? (
+                      <div className="crop-mask">
+                        <div className="crop-area" style={style(area)} />
+                      </div>
+                    ) : (
+                      <div className="marquee" style={style(area)} />
+                    ))}
                   {selectedVisible && (
                     <div
                       className="selection"
@@ -486,6 +620,27 @@ export function Board({
                 </div>
               )}
             </div>
+          </div>
+        )}
+        {selectedArea && (
+          <div
+            className="region-actions"
+            role="group"
+            aria-label="선택 영역 작업"
+            style={actionPosition(selectedArea)}
+          >
+            <Button label="선택 영역 삭제" icon={Trash2} disabled={region.disabled} onClick={region.remove}>
+              삭제
+            </Button>
+            <b />
+            <Button label="선택 취소" icon={X} onClick={() => region.select()} />
+          </div>
+        )}
+        {selectedVisible && selected && !preview && !live && (
+          <div className="region-actions" style={actionPosition(selected, selected.angle)}>
+            <Button label="선택 레이어 삭제" icon={Trash2} onClick={removeSelected}>
+              레이어 삭제
+            </Button>
           </div>
         )}
       </div>

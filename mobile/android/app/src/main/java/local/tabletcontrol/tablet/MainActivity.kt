@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
                 return@launch showStart(R.string.unreachable)
             }
             if (!verified) return@launch showStart(R.string.unauthorized)
-            val view = WebView(this@MainActivity)
+            val view = PenWebView(this@MainActivity)
             web = view
             ui.editor.addView(view)
             ui.editor.isVisible = true

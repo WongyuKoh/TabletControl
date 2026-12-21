@@ -32,7 +32,19 @@ function sameLayers(a: Layer[], b: Layer[]): boolean {
   return a === b || (a.length === b.length && a.every((layer, i) => sameLayer(layer, b[i])))
 }
 
-function sameLayer(a: Layer, b: Layer) {
+// A reconnect supplies new objects even when this is the exact saved drawing.
+export function sameWork(a: Doc, b: Doc) {
+  return (
+    a.name === b.name &&
+    a.webControl === b.webControl &&
+    a.base.width === b.base.width &&
+    a.base.height === b.base.height &&
+    a.base.src === b.base.src &&
+    sameLayers(a.layers, b.layers)
+  )
+}
+
+export function sameLayer(a: Layer, b: Layer) {
   if (a === b) return true
   return (Object.keys({ ...a, ...b }) as (keyof Layer)[]).every((key) => {
     if (key === 'items') return sameLayers(a.items ?? [], b.items ?? [])

@@ -182,6 +182,37 @@ b {
 .top .connected {
   color: #80e3bd;
 }
+.top[hidden],
+.cropping :is(.toolbar, aside, .viewbar, .viewfooter > .action) {
+  display: none;
+}
+.cropping .zoom {
+  grid-column: 2;
+}
+.crop-bar > svg,
+.top .crop-start {
+  color: var(--lavender);
+}
+.crop-hint {
+  flex: 1;
+  margin-inline: 12px;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+}
+.crop-hint span {
+  margin-left: 16px;
+  color: var(--muted);
+}
+.top.crop-bar .action.crop-confirm {
+  width: auto;
+  padding-inline: 14px;
+}
+.top.crop-bar .action.crop-confirm span {
+  display: block;
+  max-width: min(32vw, 280px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .body {
   display: flex;
   flex: 1;
@@ -218,6 +249,39 @@ b {
 .toolbar svg {
   width: 21px;
   height: 21px;
+}
+.eraser-trigger {
+  position: relative;
+}
+.eraser-trigger::after {
+  content: '';
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  border: 3px solid transparent;
+  border-right-color: currentColor;
+  border-bottom-color: currentColor;
+}
+.eraser-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  transform: translateY(-50%);
+  width: 166px;
+  padding: 5px;
+  border: 1px solid #494a54;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 22px #08080c66;
+}
+.eraser-menu .action {
+  justify-content: flex-start;
+  width: 100%;
+  height: 44px;
+  font-size: 13px;
+}
+.eraser-menu svg + svg {
+  margin-left: auto;
 }
 .workspace {
   flex: 1;
@@ -348,6 +412,50 @@ b {
 .marquee {
   background: #a98eff35;
   border: 2px dashed #aa93ff;
+}
+.region-actions {
+  position: absolute;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  background: #292a31;
+  border: 1px solid #464751;
+  border-radius: 13px;
+  box-shadow: 0 3px 14px #09091255;
+  cursor: default;
+}
+.region-actions button {
+  min-width: 44px;
+  height: 44px;
+}
+.region-actions .action {
+  gap: 6px;
+  color: #ffaaa5;
+}
+.region-actions .action:not(:disabled):is(:active, :hover) {
+  background: #55383d;
+  color: #ffc7c2;
+}
+.region-actions svg {
+  width: 18px;
+  height: 18px;
+}
+.crop-mask {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.crop-area {
+  position: absolute;
+  outline: 2px dashed white;
+  outline-offset: -2px;
+  box-shadow:
+    0 0 0 100vmax #080811a8,
+    inset 0 0 0 2px var(--violet);
 }
 .selection i,
 .selection span {
@@ -691,8 +799,11 @@ h2,
   font-size: 12px;
   color: var(--muted);
 }
-.layers .section-title button {
+.layers .section-title button:first-of-type {
   margin-left: auto;
+}
+.mini.empty {
+  background: repeating-conic-gradient(#353642 0 25%, #22232d 0 50%) 0 0 / 10px 10px;
 }
 .layer-list {
   overflow-y: auto;
@@ -938,6 +1049,11 @@ dialog hr {
     outline-offset: 2px;
   }
 }
+@media (max-width: 1350px) {
+  .top:has(.crop-start) .brand span {
+    display: none;
+  }
+}
 @media (max-width: 1150px) {
   .brand span,
   .stylus span {
@@ -1008,6 +1124,36 @@ dialog hr {
     padding-block: 3px;
   }
 }
+@media (max-width: 1050px) {
+  .top:has(.crop-start) .filename,
+  .app .top:has(.crop-start) :is(.action.resume, .action.guide-button) span {
+    display: none;
+  }
+  .app .top:has(.crop-start) :is(.action.resume, .action.guide-button) {
+    width: 38px;
+    padding: 0;
+  }
+  .app .top:has(.crop-start) .action.resume svg {
+    display: block;
+  }
+}
+@media (min-width: 760px) and (max-width: 930px) {
+  .app .top button.crop-start {
+    width: auto;
+    padding-inline: 6px;
+  }
+  .app .top button.crop-start span {
+    display: inline;
+  }
+}
+@media (min-width: 760px) and (max-width: 810px) {
+  .top:has(.crop-start) {
+    gap: 3px;
+  }
+  .top:has(.projection) .crop-start svg {
+    display: none;
+  }
+}
 @media (max-width: 930px) {
   .top .action:not(.attach) span,
   .top b {
@@ -1049,6 +1195,15 @@ dialog hr {
   }
 }
 @media (max-width: 759px) {
+  .crop-hint span,
+  .crop-bar > strong,
+  .crop-bar > svg {
+    display: none;
+  }
+  .crop-hint {
+    margin-inline: 6px;
+    font-size: 13px;
+  }
   .body {
     position: relative;
   }
@@ -1071,6 +1226,11 @@ dialog hr {
   .app {
     height: 100svh;
     height: 100dvh;
+  }
+}
+@media (max-width: 650px) {
+  .top:has(.crop-start) .guide-button {
+    display: none;
   }
 }
 @media (max-width: 580px) {
@@ -1154,6 +1314,16 @@ dialog hr {
   }
   .web .titlebar span {
     width: 36%;
+  }
+}
+@media (max-width: 499px) {
+  .top:has(.crop-start) {
+    gap: 0;
+    padding-inline: 3px;
+  }
+  .top:has(.crop-start) button:not(.output-settings) {
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 @media (prefers-reduced-motion: no-preference) {

@@ -2,7 +2,7 @@ import { getStroke } from 'perfect-freehand'
 
 export const titles = {
   select: '선택 · 이동',
-  region: '영역 옮기기',
+  region: '영역 선택',
   hand: '화면 이동',
   pen: '펜',
   marker: '형광펜',
@@ -18,6 +18,7 @@ export const titles = {
   image: '이미지',
 }
 export type Tool = keyof typeof titles
+export type EraserMode = 'area' | 'layer'
 export type Pt = [number, number, number]
 export type Rect = { x: number; y: number; w: number; h: number }
 export type Ink = { color: string; size: number; opacity: number; fill: boolean; pressure: boolean }
@@ -31,6 +32,7 @@ export type Layer = Rect &
     name: string
     locked?: boolean
     hidden?: boolean
+    rectangular?: boolean
     points?: Pt[]
     text?: string
     asset?: Picture
@@ -181,7 +183,10 @@ function paint(ctx: Ctx, l: Layer) {
   ctx.lineCap = ctx.lineJoin = 'round'
   ctx.lineWidth = l.size
   ctx.beginPath()
-  if (l.asset) {
+  if (l.kind === 'eraser' && l.rectangular) {
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.fillRect(0, 0, w, h)
+  } else if (l.asset) {
     const image = pictures.get(l.asset)
     if (l.kind === 'mosaic') ctx.imageSmoothingEnabled = false
     if (image) ctx.drawImage(image, 0, 0, w, h)
@@ -219,6 +224,100 @@ function paint(ctx: Ctx, l: Layer) {
   }
   ctx.restore()
 }
+
+// Check the active layer alone, including any cuts already made in it.
+// A box drawn in empty space shouldn't consume an undo step or a sync slot.
+export function hasInk(item: Layer, area: Rect) {
+  if (item.hidden || item.items?.length === 0) return false
+  const tile = surface(Math.min(area.w, 512), Math.min(area.h, 512))
+  const ctx = tile.getContext('2d', { willReadFrequently: true })!
+  for (let y = 0; y < area.h; y += tile.height) {
+    for (let x = 0; x < area.w; x += tile.width) {
+      ctx.clearRect(0, 0, tile.width, tile.height)
+      ctx.save()
+      ctx.translate(-area.x - x, -area.y - y)
+      paint(ctx, item)
+      ctx.restore()
+      const pixels = ctx.getImageData(
+        0,
+        0,
+        Math.min(tile.width, area.w - x),
+        Math.min(tile.height, area.h - y),
+      ).data
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i]) return true
+    }
+  }
+  return false
+}
+
+export function coverBase(base: Picture, area: Rect) {
+  const sample = surface(1, 1)
+  sample.getContext('2d')!.drawImage(pictures.get(base)!, -area.x, -area.y)
+  return { ...layer('rect', area), fill: true, color: pixel(sample, 0, 0), name: '원본 가리기' }
+}
+
+// Test the painted pixels under the swept brush, including gaps in hollow shapes,
+// transparent images and cuts made by later area erasers. Keep the scratch surface
+// narrow even when two consecutive pen samples are far apart on a diagonal.
+let probe: Ctx | undefined
+export function eraseLayers(layers: Layer[], from: Pt, to: Pt, size: number, base: Picture) {
+  const dx = to[0] - from[0],
+    dy = to[1] - from[1]
+  const length = Math.hypot(dx, dy)
+  const radius = size / 2
+  const x = (from[0] + to[0]) / 2,
+    y = (from[1] + to[1]) / 2
+  const ctx = (probe ??= surface(1, 1).getContext('2d', { willReadFrequently: true })!)
+  const w = Math.ceil(length + size)
+  if (ctx.canvas.width < w) ctx.canvas.width = Math.ceil(w / 128) * 128
+  if (ctx.canvas.height < size) ctx.canvas.height = size
+  const masks: Layer[] = []
+  const removed = new Set<Layer>()
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const l = layers[i]
+    if (l.hidden || (l.locked && l.kind !== 'eraser')) continue
+    const cos = Math.abs(Math.cos(l.angle)),
+      sin = Math.abs(Math.sin(l.angle))
+    const border = l.kind === 'ellipse' || l.kind === 'rect' ? l.size : 0
+    const lw = l.w + (border * l.w) / l.originalW,
+      lh = l.h + (border * l.h) / l.originalH
+    if (
+      Math.abs(x - l.x - l.w / 2) * 2 > Math.abs(dx) + size + cos * lw + sin * lh ||
+      Math.abs(y - l.y - l.h / 2) * 2 > Math.abs(dy) + size + sin * lw + cos * lh
+    )
+      continue
+    if (l.kind === 'eraser') {
+      masks.push(l)
+      continue
+    }
+    ctx.clearRect(0, 0, w, size)
+    ctx.save()
+    ctx.translate(radius, radius)
+    ctx.rotate(-Math.atan2(dy, dx))
+    ctx.translate(-from[0], -from[1])
+    ctx.beginPath()
+    ctx.rect(0, 0, base.width, base.height)
+    ctx.clip()
+    paint(ctx, l)
+    for (const mask of masks) paint(ctx, mask)
+    ctx.restore()
+    // Clip once after compositing. Clipping both passes leaves a thin ring of ink.
+    ctx.globalCompositeOperation = 'destination-in'
+    ctx.beginPath()
+    ctx.roundRect(0, 0, length + size, size, radius)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
+    const bytes = ctx.getImageData(0, 0, w, size).data
+    for (let j = 3; j < bytes.length; j += 4) {
+      if (bytes[j]) {
+        removed.add(l)
+        break
+      }
+    }
+  }
+  return removed.size ? layers.filter((l) => !removed.has(l)) : layers
+}
+
 // null marks the local author's slot, including any stroke currently being drawn.
 export type LayerStack = Array<Layer[] | null>
 const scratchPads = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>()
@@ -266,11 +365,17 @@ export function render(c: HTMLCanvasElement, doc: Doc, original = false, groups:
   ctx.drawImage(pictures.get(base)!, 0, 0)
   ctx.globalCompositeOperation = 'source-over'
 }
-export function exportPng(doc: Doc, groups?: LayerStack) {
+export function exportPng(doc: Doc, groups?: LayerStack, area?: Rect) {
   const c = surface(doc.base.width, doc.base.height)
   render(c, doc, false, groups)
+  let output = c
+  if (area) {
+    const { x, y, w, h } = area
+    output = surface(w, h)
+    output.getContext('2d')!.drawImage(c, x, y, w, h, 0, 0, w, h)
+  }
   return new Promise<Blob>((resolve, reject) =>
-    c.toBlob((b) => (b ? resolve(b) : reject(Error('PNG를 만들 수 없습니다.'))), 'image/png'),
+    output.toBlob((b) => (b ? resolve(b) : reject(Error('PNG를 만들 수 없습니다.'))), 'image/png'),
   )
 }
 export function pixel(c: HTMLCanvasElement, x: number, y: number) {
@@ -354,7 +459,11 @@ export function flood(c: HTMLCanvasElement, pt: Pt, ink: Ink, tolerance: number)
 }
 export function hit(l: Layer, [x, y]: Pt): boolean {
   if (l.hidden || l.locked || l.kind === 'eraser') return false
-  if (l.items) return l.items.some((item) => hit(item, [x, y, 0.5]))
+  if (l.items) {
+    if (l.items.some((item) => item.rectangular))
+      return hasInk(l, { x: Math.floor(x), y: Math.floor(y), w: 1, h: 1 })
+    return l.items.some((item) => hit(item, [x, y, 0.5]))
+  }
   const dx = x - l.x - l.w / 2,
     dy = y - l.y - l.h / 2
   const u = (dx * Math.cos(l.angle) + dy * Math.sin(l.angle)) / l.w + 0.5
@@ -365,37 +474,13 @@ export function hit(l: Layer, [x, y]: Pt): boolean {
   }
   return true
 }
-function database() {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open('tabletcontrol-studio', 1)
-    open.onupgradeneeded = () => open.result.createObjectStore('work')
-    open.onsuccess = () => resolve(open.result)
-    open.onerror = () => reject(open.error)
-  })
-}
-export async function save(doc: Doc, syncedLayer?: string, workKey = 'current') {
-  const db = await database()
-  return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction('work', 'readwrite')
-    tx.objectStore('work').put({ ...doc, syncedLayer }, workKey)
-    tx.oncomplete = () => resolve()
-    tx.onabort = () => reject(tx.error)
-    db.close()
-  })
-}
 export function layerAssets(layers: Layer[]) {
   return layers.flatMap((l) => (l.items ?? [l]).flatMap((item) => item.asset ?? []))
 }
-export async function restore(workKey = 'current') {
-  const db = await database()
-  const doc = await new Promise<Doc | undefined>((resolve, reject) => {
-    const read = db.transaction('work').objectStore('work').get(workKey)
-    read.onsuccess = () => resolve(read.result)
-    read.onerror = () => reject(read.error)
-    db.close()
-  })
-  if (doc) await hydrate([doc.base, ...layerAssets(doc.layers)])
-  return doc
+// An image may exist only in a saved undo or redo step. Decode it on first use.
+export function preparePictures(doc: Doc) {
+  const missing = [...new Set([doc.base, ...layerAssets(doc.layers)])].filter((p) => !pictures.has(p))
+  if (missing.length) return hydrate(missing)
 }
 export async function hydrate(items: (Picture | undefined)[]) {
   await Promise.all(

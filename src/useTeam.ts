@@ -31,7 +31,7 @@ export function useTeam(
   link: Link,
   doc: Doc,
   device: Device,
-  enter: (doc: Doc, device: Device) => void,
+  enter: (doc: Doc, device: Device, resume?: boolean) => void,
   notify: (s: string) => void,
 ) {
   const token = link.session.enabled ? link.session.token : ''
@@ -193,7 +193,8 @@ export function useTeam(
     setHidden([])
     setOthers(new Map())
     setFailure('')
-    current.current.enter({ base, name: state.board.name, layers: mine.layers }, state.board.device)
+    const resume = current.current.doc.syncedLayer === state.board.id + '/' + state.self
+    current.current.enter({ base, name: state.board.name, layers: mine.layers }, state.board.device, resume)
     link.setLive(false)
   }
   async function loadBoard(state: Summary, signal?: AbortSignal, draft?: Doc) {

@@ -30,7 +30,17 @@ import {
   Plus,
   type LucideIcon,
 } from 'lucide-react'
-import { inkPath, titles, type Tool, type Layer, type Ink, type Doc, type Pt } from './model'
+import {
+  inkPath,
+  thumbnail,
+  titles,
+  type Tool,
+  type Layer,
+  type Ink,
+  type Doc,
+  type Pt,
+  type EraserMode,
+} from './model'
 import { Button, Slider, Switch } from './controls'
 
 const palette = ['#ff535e', '#ff913f', '#ffd249', '#58d68e', '#4ab9ff', '#9874ff', '#ffffff', '#141419']
@@ -59,39 +69,99 @@ const groups: Tool[][] = [
 ]
 const tips: Partial<Record<Tool, string>> = {
   select: '표시를 드래그해 이동하고 모서리에서 크기와 각도를 조절하세요.',
-  region: '옮길 영역을 드래그한 뒤 선택한 부분을 끌어 놓으세요.',
+  region:
+    '드래그해 영역을 고르세요. 휴지통을 누르면 선택한 레이어에서 상자 안만 지워집니다. 상자 안을 끌면 옮길 수 있습니다.',
   hand: '화면을 끌어 이동하거나 두 손가락으로 확대하세요.',
   picker: '화면을 눌러 사용할 색상을 가져오세요.',
   mosaic: '가릴 부분을 사각형으로 지정하세요.',
-  eraser: '원본은 그대로 두고 그 위에 추가한 내용을 지웁니다.',
+}
+const erasers = {
+  area: { name: '영역 삭제', icon: Eraser, tip: '선택한 레이어에서 지우개가 지나간 부분만 지웁니다.' },
+  layer: {
+    name: '레이어별 삭제',
+    icon: Layers,
+    tip: '닿은 레이어를 통째로 지웁니다. 잠그거나 숨긴 레이어는 유지됩니다.',
+  },
 }
 export function Toolbar({
   tool,
   choose,
   disabled,
+  eraserMode,
+  setEraserMode,
 }: {
   tool?: Tool
   choose: (t: Tool) => void
   disabled?: boolean
+  eraserMode: EraserMode
+  setEraserMode: (mode: EraserMode) => void
 }) {
+  const menu = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (tool !== 'eraser') menu.current?.hidePopover?.()
+  }, [tool])
   return (
-    <nav aria-label="편집 도구" className="toolbar">
-      {groups.map((g, i) => (
-        <div key={i}>
-          {g.map((t) => (
+    <>
+      <nav aria-label="편집 도구" className="toolbar">
+        {groups.map((g, i) => (
+          <div key={i}>
+            {g.map((t) => (
+              <Button
+                label={titles[t]}
+                icon={icons[t]}
+                key={t}
+                disabled={disabled}
+                className={t === 'eraser' ? 'eraser-trigger' : ''}
+                popoverTarget={t === 'eraser' ? 'eraser-menu' : undefined}
+                title={
+                  !tool
+                    ? '화면 고정 후 ' + titles[t]
+                    : t === 'eraser'
+                      ? '지우개 · ' + erasers[eraserMode].name
+                      : titles[t]
+                }
+                active={tool === t}
+                onClick={(e) => {
+                  if (t === 'eraser') {
+                    const r = e.currentTarget.getBoundingClientRect()
+                    menu.current!.style.left = r.right + 12 + 'px'
+                    menu.current!.style.top = Math.min(innerHeight - 56, r.top + r.height / 2) + 'px'
+                  }
+                  choose(t)
+                }}
+              />
+            ))}
+          </div>
+        ))}
+      </nav>
+      <div
+        id="eraser-menu"
+        ref={menu}
+        popover="auto"
+        role="group"
+        aria-label="지우개 방식"
+        className="eraser-menu"
+      >
+        {(['area', 'layer'] as const).map((mode) => {
+          const { name, icon } = erasers[mode]
+          return (
             <Button
-              label={titles[t]}
-              icon={icons[t]}
-              key={t}
-              disabled={disabled}
-              title={tool ? titles[t] : '화면 고정 후 ' + titles[t]}
-              active={tool === t}
-              onClick={() => choose(t)}
-            />
-          ))}
-        </div>
-      ))}
-    </nav>
+              key={mode}
+              label={name}
+              icon={icon}
+              active={mode === eraserMode}
+              onClick={() => {
+                setEraserMode(mode)
+                menu.current!.hidePopover()
+              }}
+            >
+              {name}
+              {mode === eraserMode && <Check size={16} aria-hidden />}
+            </Button>
+          )
+        })}
+      </div>
+    </>
   )
 }
 function Preview({ ink, tool }: { ink: Ink; tool: Tool }) {
@@ -148,6 +218,14 @@ export function StrokeIcon({ item }: { item: Layer }) {
     </svg>
   )
 }
+function LayerPreview({ item }: { item: Layer }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    if (ref.current) thumbnail(ref.current, item)
+  }, [item])
+  if (item.items?.length === 0) return <span className="mini empty" aria-hidden />
+  return <canvas ref={ref} className="mini" width={114} height={90} aria-hidden />
+}
 function PaletteControl({ color, setColor }: { color: string; setColor: (c: string) => void }) {
   return (
     <div className="colors">
@@ -192,6 +270,7 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
 type Props = {
   people: React.ReactNode
   tool: Tool
+  eraserMode: EraserMode
   ink: Ink
   change: (i: Partial<Ink>) => void
   doc: Doc
@@ -203,7 +282,8 @@ type Props = {
   remove: (layer: Layer) => void
   clear: () => void
   add: () => void
-  edit: () => void
+  addImage: () => void
+  edit: (item: Layer) => void
   copyMode: boolean
   setCopyMode: (v: boolean) => void
   tolerance: number
@@ -212,6 +292,7 @@ type Props = {
 export function Inspector({
   people,
   tool,
+  eraserMode,
   ink,
   change,
   doc,
@@ -223,6 +304,7 @@ export function Inspector({
   remove,
   clear,
   add,
+  addImage,
   edit,
   copyMode,
   setCopyMode,
@@ -236,29 +318,52 @@ export function Inspector({
   const colors = !['hand', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
   const size = (colors && !['picker', 'bucket'].includes(tool)) || tool === 'eraser'
   const max = tool === 'text' ? 200 : tool === 'eraser' ? 160 : 80
+  const items = tool === 'select' && l ? (l.items ?? [l]) : []
+  const texts = items.filter((item) => item.kind === 'text')
+  const inks = items.filter((item) => !item.asset && item.kind !== 'eraser')
+  const color = inks.every((item) => item.color === inks[0].color) ? inks[0]?.color : undefined
+  const list = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    list.current?.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' })
+  }, [l?.id, index])
   return (
     <aside>
       <section className="properties">
         <div className="section-title">
           <Icon size={18} />
-          <h2>{titles[tool]}</h2>
+          <h2>
+            {titles[tool]}
+            {tool === 'eraser' && ' · ' + erasers[eraserMode].name}
+          </h2>
         </div>
         {brush && <Preview ink={ink} tool={tool} />}
         {tips[tool] && <p className="tip">{tips[tool]}</p>}
-        {tool === 'region' && <Switch label="원래 위치에도 남기기" value={copyMode} onChange={setCopyMode} />}
-        {tool === 'select' && l && !l.locked && (
+        {tool === 'eraser' && <p className="tip">{erasers[eraserMode].tip}</p>}
+        {tool === 'region' && (
+          <>
+            {!doc.layers.length && <p className="tip">원본만 있을 때는 상자 왼쪽 위의 색으로 가립니다.</p>}
+            {(l?.locked || l?.hidden || l?.items?.length === 0 || l?.kind === 'eraser') && (
+              <p className="tip">비어 있거나 잠겨 있거나 숨겨진 레이어에서는 지울 수 없습니다.</p>
+            )}
+            <Switch label="원래 위치에도 남기기" value={copyMode} onChange={setCopyMode} />
+          </>
+        )}
+        {tool === 'select' && l && !l.locked && l.items?.length !== 0 && (
           <>
             <div className="dimensions">
               {Math.round(l.w)} × {Math.round(l.h)} px<span>{Math.round((l.angle * 180) / Math.PI)}°</span>
             </div>
-            {l.kind === 'text' && (
-              <Button label="텍스트 수정" icon={PenLine} onClick={edit}>
-                텍스트 수정
+            {texts.map((item) => (
+              <Button
+                key={item.id}
+                label={texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
+                icon={PenLine}
+                onClick={() => edit(item)}
+              >
+                {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
               </Button>
-            )}
-            {!l.asset && l.kind !== 'eraser' && (
-              <PaletteControl color={l.color} setColor={(color) => patch({ color })} />
-            )}
+            ))}
+            {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
             <Slider
               label="불투명도"
               value={Math.round(l.opacity * 100)}
@@ -303,9 +408,10 @@ export function Inspector({
           <Layers size={18} />
           <h2>레이어</h2>
           <small>{doc.layers.length + 1}</small>
-          <Button label="이미지 레이어 추가" icon={Plus} onClick={add} />
+          <Button label="이미지 레이어 추가" icon={ImagePlus} onClick={addImage} />
+          <Button label="레이어 추가" icon={Plus} onClick={add} />
         </div>
-        <div className="layer-list">
+        <div className="layer-list" ref={list}>
           {people}
           {[...doc.layers].reverse().map((item) => {
             const Mini = item.kind === 'drawing' ? Layers : icons[item.kind]
@@ -314,8 +420,16 @@ export function Inspector({
                 key={item.id}
                 className={'layer ' + (l === item ? 'chosen' : '') + (item.hidden ? ' hidden' : '')}
               >
-                <button className="layer-name" title={item.name} onClick={() => select(item)}>
-                  {item.asset ? (
+                <button
+                  className="layer-name"
+                  title={item.name}
+                  aria-label={item.name + ' 선택'}
+                  aria-pressed={l === item}
+                  onClick={() => select(item)}
+                >
+                  {item.items ? (
+                    <LayerPreview item={item} />
+                  ) : item.asset ? (
                     <img alt="" src={item.asset.src} />
                   ) : (
                     <span className="mini" style={{ color: item.color }}>

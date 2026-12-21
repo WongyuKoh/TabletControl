@@ -298,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         backing: .buffered, defer: false)
     private var ready = false
     private var closing = false
+    private var waitingForSave = false
     private var fullScreen = false
     private var recentRequests: [String] = []
     private var downloads: [WKDownload: (file: URL, name: String)] = [:]
@@ -466,6 +467,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func windowWillEnterFullScreen(_ notification: Notification) { fullScreen = true }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreen = false }
     func windowDidExitFullScreen(_ notification: Notification) { fullScreen = false }
+    // Keep the editor alive until its last IndexedDB transaction has settled,
+    // whether the user closes the main window or presses Command-Q.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window, !closing, ready else { return true }
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ready, !closing, let web = window.contentView as? WKWebView, web.url == editor else {
+            return .terminateNow
+        }
+        if waitingForSave { return .terminateLater }
+        waitingForSave = true
+        let finish = { @MainActor [weak self] in
+            guard let self, self.waitingForSave else { return }
+            self.waitingForSave = false
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        // Start before AppKit enters its modal termination loop. The main
+        // dispatch queue may already be handling the request to quit.
+        web.callAsyncJavaScript("await window.tabletControlFlush?.(); return true",
+                                in: nil, in: .page, completionHandler: { _ in finish() })
+        // A terminated web process or a blocked database must not trap the user.
+        let timeout = Timer(timeInterval: 4, repeats: false) { _ in
+            MainActor.assumeIsolated { finish() }
+        }
+        RunLoop.main.add(timeout, forMode: .common)
+        return .terminateLater
+    }
+
     func windowWillClose(_ notification: Notification) {
         closing = true
         if let web = window.contentView as? WKWebView {

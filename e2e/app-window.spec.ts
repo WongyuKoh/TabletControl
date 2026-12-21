@@ -49,7 +49,11 @@ for (const desktop of [true, false]) {
           : undefined,
       })
       tabletServer.on('request', handler)
-      const macServer = createServer(handler)
+      let delayWorkspace: Promise<void> | undefined
+      const macServer = createServer(async (req, res) => {
+        if (delayWorkspace && req.method === 'GET' && req.url === '/api/workspace') await delayWorkspace
+        return handler(req, res)
+      })
       try {
         const host = 'http://127.0.0.1:' + (await listen(macServer))
         await page.goto(host)
@@ -94,12 +98,14 @@ for (const desktop of [true, false]) {
         await expect.poll(() => center(page)).toEqual([255, 83, 94, 255])
         await expect(layers(page)).toHaveCount(2)
         await tablet.mouse.up()
-        await expect(layers(page)).toHaveCount(3)
+        await expect(page.locator('.layer-name canvas')).toHaveCount(1)
+        await expect(layers(page)).toHaveCount(2)
         await button(page, '실행 취소').click()
         await expect(layers(tablet)).toHaveCount(2)
         await expect.poll(() => center(tablet)).toEqual([255, 255, 255, 255])
         await button(page, '다시 실행').click()
-        await expect(layers(tablet)).toHaveCount(3)
+        await expect.poll(() => center(tablet)).toEqual([255, 83, 94, 255])
+        await expect(layers(tablet)).toHaveCount(2)
         await button(tablet, '태블릿').click()
         await expect(button(page, '태블릿')).toHaveAttribute('aria-pressed', 'true')
         if (desktop) {
@@ -112,40 +118,51 @@ for (const desktop of [true, false]) {
           await expect(settings.getByText('기본 모니터').locator('..')).toContainText('앱 위치')
           await button(page, '닫기').click()
         }
-        await Promise.all([canvas(tablet).tap(), canvas(page).click()])
-        await expect(layers(tablet)).toHaveCount(5)
-        await expect(layers(page)).toHaveCount(5)
+        // Both clients append to the same layer. Neither stroke may be dropped.
+        const mark = async (client: Page, x: number) => {
+          const r = (await canvas(client).boundingBox())!
+          await client.mouse.move(r.x + r.width * x, r.y + r.height * 0.2)
+          await client.mouse.down()
+          await client.mouse.move(r.x + r.width * x, r.y + r.height * 0.4)
+        }
+        await Promise.all([mark(tablet, 0.25), mark(page, 0.75)])
+        await Promise.all([tablet.mouse.up(), page.mouse.up()])
+        const strokes = (client: Page) =>
+          canvas(client).evaluate((c: HTMLCanvasElement) =>
+            [0.25, 0.75].map(
+              (x) => c.getContext('2d')!.getImageData(c.width * x, c.height * 0.3, 1, 1).data[1],
+            ),
+          )
+        for (const client of [page, tablet]) {
+          await expect.poll(() => strokes(client)).toEqual([83, 83])
+          await expect(layers(client)).toHaveCount(2)
+        }
+        await button(tablet, '레이어 추가').tap()
+        await expect(layers(page)).toHaveCount(3)
         await tablet.reload()
-        await expect(layers(tablet)).toHaveCount(5)
+        await expect(layers(tablet)).toHaveCount(3)
+        await expect.poll(() => strokes(tablet)).toEqual([83, 83])
         await layers(tablet)
           .nth(1)
           .getByRole('button', { name: /^삭제 · / })
           .tap()
-        await expect(layers(page)).toHaveCount(4)
+        await expect(layers(page)).toHaveCount(2)
         await button(page, '전체 삭제').click()
         await button(page, '모두 지우기').click()
         await expect(layers(tablet)).toHaveCount(1)
         await expect(button(tablet, '전체 삭제')).toBeDisabled()
         await button(tablet, '실행 취소').tap()
-        await expect(layers(page)).toHaveCount(4)
+        await expect(layers(page)).toHaveCount(2)
         // A reopening host must wait for the shared document before it can edit its saved copy.
         let resume!: () => void
-        const pause = new Promise<void>((resolve) => (resume = resolve))
-        await page.route(
-          '**/api/workspace',
-          async (route) => {
-            await pause
-            await route.continue()
-          },
-          { times: 1 },
-        )
+        delayWorkspace = new Promise<void>((resolve) => (resume = resolve))
         await page.reload()
         await expect(page.locator('.workspace-loading')).toBeVisible()
         await expect(page.locator('.art')).toHaveCount(1)
         await expect(page.locator('.art').locator('xpath=ancestor::*[@inert]')).toHaveCount(1)
         resume()
         await expect(page.locator('.workspace-loading')).toHaveCount(0)
-        await expect(layers(page)).toHaveCount(4)
+        await expect(layers(page)).toHaveCount(2)
         await button(tablet, '파일 메뉴').click()
         await button(tablet, '빈 화면 만들기').click()
         await expect(layers(page)).toHaveCount(1)

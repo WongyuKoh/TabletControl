@@ -1,10 +1,12 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import {
   Undo2,
   Redo2,
   ChevronDown,
   Download,
   Paperclip,
+  Crop,
+  X,
   Copy,
   BookOpen,
   ImagePlus,
@@ -14,6 +16,7 @@ import {
   Monitor,
   PanelRight,
   PenLine,
+  Pointer,
   Check,
   Camera,
   MousePointer2,
@@ -26,21 +29,28 @@ import {
 } from 'lucide-react'
 import {
   type Tool,
+  type EraserMode,
   type Doc,
   type Layer,
   type Ink,
   type Pt,
+  type Rect,
   defaults,
   loadFile,
   label,
   layer,
-  save,
+  preparePictures,
   exportPng,
+  hasInk,
+  coverBase,
   uid,
   surface,
   picture,
 } from './model'
 import { type Device, example } from './example'
+import { activeId, addMark, newLayer, transformLayer, withItems } from './layers'
+import { historyTitle, nextStep, record, selectLayer, travel, type History } from './history'
+import { useAutosave } from './work'
 import { Board } from './Board'
 import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
@@ -52,7 +62,7 @@ import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
-import { useWorkspace, workspaceLimit } from './useWorkspace'
+import { sameLayer, sameWork, useWorkspace, workspaceLimit } from './useWorkspace'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -60,14 +70,16 @@ const presets: Partial<Record<Tool, Partial<Ink>>> = {
   text: { size: 42 },
   arrow: { size: 7 },
 }
-type Page = { doc: Doc; device: Device }
-type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service'
-type History = { back: Page[]; current: Page; forward: Page[] }
+function selectionFor(doc: Doc, preferred?: string) {
+  return doc.pristine && !preferred ? undefined : activeId(doc.layers, preferred)
+}
+type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service' | 'crop'
 
-export function App({ initial, warn, tablet }: { initial: Page; warn?: string; tablet?: TabletStartup }) {
-  const [history, setHistory] = useState<History>({ back: [], current: initial, forward: [] })
-  const { back, current, forward } = history
-  const { doc, device } = current
+export function App({ initial, warn, tablet }: { initial: History; warn?: string; tablet?: TabletStartup }) {
+  const [history, setHistory] = useState(initial)
+  const { doc, device, selection } = history.current
+  const undo = nextStep(history, false)
+  const redo = nextStep(history, true)
   const [message, setMessage] = useState(warn || '')
   const toast = useRef(0)
   function notify(text: string) {
@@ -102,15 +114,31 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
     setGuideOpen(true)
   }
   const [dialog, setDialog] = useState<Dialog>()
+  const [cropArea, setCropArea] = useState<Rect>()
+  const [region, setRegion] = useState<Rect>()
+  const cropping = dialog === 'crop'
+  const cropLabel = link.copyOnly ? '부분 복사' : '부분 첨부'
   const [tool, setTool] = useState<Tool>('pen')
+  const [eraserMode, setEraserMode] = useState<EraserMode>(() =>
+    localStorage.getItem('eraserMode') === 'layer' ? 'layer' : 'area',
+  )
+  const [penErasing, setPenErasing] = useState(false)
   const [palette, setPalette] = useState(presets)
   const ink = { ...defaults, ...palette[tool] }
-  const [selection, select] = useState<string>()
   const selected = doc.layers.find((l) => l.id === selection)
+  function select(id: string) {
+    if (id === selection && !history.immediate) return
+    lastPatch.current.key = ''
+    dirty.current = true
+    setHistory((h) => selectLayer(h, id))
+  }
   const [penOnly, setPenOnly] = useState(() => localStorage.getItem('penOnly') === '1')
   const [copyMode, setCopyMode] = useState(false)
   const [tolerance, setTolerance] = useState(22)
   const [original, setOriginal] = useState(false)
+  useLayoutEffect(() => {
+    setRegion(undefined)
+  }, [tool, doc, selection, device, cropping, original, link.live])
   const [wide, setWide] = useState(false)
   const [panel, setPanel] = useState(() => innerWidth >= 760)
   const panelVisible = panel && !wide
@@ -131,16 +159,27 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
   const [target, setTarget] = useState<{ point: Pt; old?: Layer }>({ point: [0, 0, 0.5] })
   const file = useRef<HTMLInputElement>(null)
   const adding = useRef(false)
-  const [saved, setSaved] = useState(true)
   const dirty = useRef(false)
   const team = useTeam(
     link,
     doc,
     device,
-    (next, frame) => {
+    (next, frame, resume) => {
       dirty.current = true
-      setHistory({ back: [], current: { doc: next, device: frame }, forward: [] })
-      select(undefined)
+      lastPatch.current.key = ''
+      setHistory((prev) => {
+        if (resume && sameWork(prev.current.doc, next))
+          return { ...prev, current: { doc: next, device: frame, selection: prev.current.selection } }
+        const current = {
+          doc: next,
+          device: frame,
+          selection:
+            next.layers === doc.layers
+              ? selection
+              : selectionFor(next, next.base === doc.base ? selection : undefined),
+        }
+        return { back: [], current, forward: [] }
+      })
       setOriginal(false)
       setTool('pen')
     },
@@ -154,12 +193,18 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       link.setLive(page.live)
       if (page.doc === doc && page.device === device) return
       if (link.host || !initial) dirty.current = true
-      setHistory((prev) => ({
-        back: initial ? [] : [...prev.back, prev.current].slice(-70),
-        current: { doc: page.doc, device: page.device },
-        forward: [],
-      }))
-      select((id) => (page.doc.layers.some((l) => l.id === id) ? id : undefined))
+      lastPatch.current.key = ''
+      setHistory((prev) => {
+        const current = {
+          doc: page.doc,
+          device: page.device,
+          selection: selectionFor(page.doc, prev.current.selection),
+        }
+        if (!initial) return record(prev, current, { remoteEqual: sameLayer })
+        return sameWork(prev.current.doc, page.doc)
+          ? { ...prev, current }
+          : { back: [], current, forward: [] }
+      })
       setOriginal(false)
     },
     () => setDialog((open) => (open === 'connect' ? undefined : open)),
@@ -177,37 +222,60 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
   useEffect(() => {
     localStorage.setItem('device', device)
   }, [device])
+  const saveState = useAutosave(history, dirty.current, team.syncedLayer, tablet?.workKey)
+  const saveError =
+    saveState === 'failed'
+      ? '자동 저장에 실패했습니다. PNG로 저장하세요.'
+      : saveState === 'document'
+        ? '그림은 저장했지만 실행 취소 기록을 저장하지 못했습니다.'
+        : undefined
   useEffect(() => {
-    if (!dirty.current) return
-    setSaved(false)
-    const timer = setTimeout(() => {
-      save(doc, team.syncedLayer, tablet?.workKey)
-        .then(() => setSaved(true))
-        .catch(() => notify('자동 저장에 실패했습니다. PNG로 저장하세요.'))
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [doc, team.syncedLayer])
-  useEffect(() => {
-    const handler = () => {
-      if (document.visibilityState === 'hidden' && dirty.current)
-        void save(doc, team.syncedLayer, tablet?.workKey).catch(() => {})
-    }
-    document.addEventListener('visibilitychange', handler)
-    return () => document.removeEventListener('visibilitychange', handler)
-  }, [doc, team.syncedLayer])
+    if (saveError) notify(saveError)
+  }, [saveError])
   function commit(next: Doc, id?: string, frame = device, merge = false) {
-    if (link.session.enabled && !link.participant && next.layers.length > doc.layers.length) {
+    if ((team.active || (link.session.enabled && !link.participant)) && next.layers !== doc.layers) {
       const limit = workspaceLimit(next.layers)
       if (limit) return notify(limit)
     }
+    lastPatch.current.key = ''
     dirty.current = true
-    setHistory((prev) => ({
-      back: merge ? prev.back : [...prev.back, prev.current].slice(-70),
-      current: { doc: { ...next, pristine: false, syncedLayer: undefined }, device: frame },
-      forward: [],
-    }))
-    select(id)
+    const current = {
+      doc: { ...next, pristine: false, syncedLayer: undefined },
+      device: frame,
+      selection: id,
+    }
+    setHistory((prev) => record(prev, current, { merge }))
     setOriginal(false)
+  }
+  function addLayer() {
+    const empty = newLayer(doc.layers)
+    commit({ ...doc, layers: [...doc.layers, empty] }, empty.id)
+    if (['select', 'hand', 'region', 'eraser', 'picker'].includes(tool)) choose('pen')
+  }
+  function canDraw() {
+    if (selected?.locked) notify('잠긴 레이어입니다. 잠금을 풀거나 다른 레이어를 선택하세요.')
+    else if (selected?.hidden) notify('숨긴 레이어입니다. 표시하거나 다른 레이어를 선택하세요.')
+    else if (selected?.kind === 'eraser')
+      notify('기존 지우개에는 그릴 수 없습니다. 다른 레이어를 선택하세요.')
+    else return true
+    return false
+  }
+  const regionDisabled =
+    !team.visible.includes(null) ||
+    (selected
+      ? !!selected.locked || !!selected.hidden || selected.kind === 'eraser' || selected.items?.length === 0
+      : doc.layers.length !== 0)
+  function deleteRegion() {
+    if (!region || tool !== 'region' || original || regionDisabled) return
+    if (selected) {
+      if (!hasInk(selected, region)) return notify('선택한 레이어의 이 영역에는 지울 내용이 없습니다.')
+      const cut = { ...layer('eraser', region), rectangular: true, name: '선택 영역 삭제' }
+      commit({ ...doc, layers: addMark(doc.layers, cut, selected.id) }, selected.id)
+    } else {
+      // A source image stays intact. As with moving a screen region, cover its old position.
+      const cover = coverBase(doc.base, region)
+      commit({ ...doc, layers: [...doc.layers, cover] }, cover.id)
+    }
   }
   function take(items: Layer[]) {
     const copies = items.map((l) => ({
@@ -247,16 +315,25 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       setBusy(false)
     }
   }
-  function moveHistory(redo: boolean) {
-    const dest = redo ? forward : back
-    if (!dest.length) return
+  async function moveHistory(forward: boolean) {
+    const step = forward ? redo : undo
+    if (!step) return
+    const next = travel(history, forward, step)
+    if (team.active || (link.session.enabled && !link.participant)) {
+      const limit = workspaceLimit(next.current.doc.layers)
+      if (limit) return notify(limit)
+    }
+    const loading = preparePictures(next.current.doc)
+    if (loading) {
+      try {
+        await loading
+      } catch {
+        return notify('이전에 저장한 이미지를 불러오지 못했습니다.')
+      }
+    }
+    lastPatch.current.key = ''
     dirty.current = true
-    setHistory({
-      back: redo ? [...back, current] : back.slice(0, -1),
-      current: dest.at(-1)!,
-      forward: redo ? dest.slice(0, -1) : [...forward, current],
-    })
-    select(undefined)
+    setHistory((prev) => (prev === history ? next : prev))
     setOriginal(false)
   }
   function close() {
@@ -272,15 +349,15 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
     const merge =
       key === lastPatch.current.key &&
       time - lastPatch.current.time < 420 &&
-      ('opacity' in change || 'color' in change) &&
-      !forward.length
+      Object.keys(change).length === 1 &&
+      ('opacity' in change || 'color' in change)
+    const updated = { ...l, ...change }
+    if (l.items && change.color && !change.items)
+      updated.items = l.items.map((item) =>
+        item.asset || item.kind === 'eraser' ? item : { ...item, color: updated.color },
+      )
+    commit({ ...doc, layers: doc.layers.map((v) => (v.id === l.id ? updated : v)) }, selection, device, merge)
     lastPatch.current = { key, time }
-    commit(
-      { ...doc, layers: doc.layers.map((v) => (v.id === l.id ? { ...l, ...change } : v)) },
-      l.id,
-      device,
-      merge,
-    )
   }
   function move(n: number) {
     if (!selected || selected.locked) return
@@ -292,7 +369,7 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
   }
   function duplicate(source = selected) {
     if (!source) return
-    const l = {
+    const l = transformLayer(source, {
       ...source,
       id: uid(),
       x: source.x + 24,
@@ -300,16 +377,14 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       locked: false,
       hidden: false,
       name: source.name + ' 복사',
-    }
+    })
     commit({ ...doc, layers: [...doc.layers, l] }, l.id)
     setTool('select')
   }
   function remove(item = selected) {
     if (!item || item.locked) return
-    commit(
-      { ...doc, layers: doc.layers.filter((l) => l.id !== item.id) },
-      selection === item.id ? undefined : selection,
-    )
+    const layers = doc.layers.filter((l) => l.id !== item.id)
+    commit({ ...doc, layers }, selection === item.id ? activeId(layers) : selection)
   }
   function openFile(add: boolean) {
     adding.current = add
@@ -320,7 +395,10 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
     if (t === 'image') return openFile(true)
     setOriginal(false)
     setTool(t)
-    if (t === 'region' && !panelVisible) notify('옮길 부분을 드래그해 선택한 뒤 끌어 놓으세요.')
+    if (t === 'region') {
+      const target = activeId(doc.layers, selection)
+      if (target) select(target)
+    }
   }
   async function capture(blob: Blob, name: string, d?: Device, source?: WebSource, nextTool: Tool = 'pen') {
     const base = await loadFile(blob)
@@ -409,38 +487,55 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       ? { size: old.size, opacity: old.opacity, pressure: old.pressure, fill: old.fill, color: old.color }
       : { ...defaults, ...palette.text }
     const l = label(text.trim(), x, y, style)
-    if (old)
-      patch(
-        {
-          ...l,
-          id: old.id,
-          angle: old.angle,
-          w: (l.w * old.w) / old.originalW,
-          h: (l.h * old.h) / old.originalH,
-        },
-        old,
-      )
-    else commit({ ...doc, layers: [...doc.layers, l] }, l.id)
+    if (old) {
+      const replacement = {
+        ...old,
+        ...l,
+        id: old.id,
+        angle: old.angle,
+        w: (l.w * old.w) / old.originalW,
+        h: (l.h * old.h) / old.originalH,
+      }
+      if (selected?.items) {
+        const items = selected.items.map((item) => (item.id === old.id ? replacement : item))
+        patch(withItems(selected, items))
+      } else patch(replacement, old)
+    } else commit({ ...doc, layers: addMark(doc.layers, l, selection) }, selection ?? l.id)
     choose('select')
     close()
   }
-  async function send(download = false) {
-    if (!download && link.participant) return
-    if (!download && (!link.session.token || (link.host && !link.session.enabled))) {
-      setDialog('connect')
-      return
-    }
+  function ensureAttachmentConnection() {
+    if (link.participant || original || busy) return false
+    if (link.session.token && link.session.enabled) return true
+    setDialog('connect')
+    return false
+  }
+  function startCrop() {
+    if (!ensureAttachmentConnection()) return
+    setMessage('')
+    setCropArea(undefined)
+    setDialog('crop')
+  }
+  useEffect(() => {
+    setDialog((current) => (current === 'crop' ? undefined : current))
+  }, [doc.base, link.session.token, link.session.enabled, link.live])
+  async function send(action: 'download' | 'attach' | 'crop') {
+    if (action === 'crop' && !cropArea) return
+    if (action !== 'download' && !ensureAttachmentConnection()) return
     setBusy(true)
     try {
-      const png = await exportPng(doc, team.visible)
-      if (download) {
+      const png = await exportPng(doc, team.visible, action === 'crop' ? cropArea : undefined)
+      if (action === 'download') {
         const url = URL.createObjectURL(png)
         const a = document.createElement('a')
         a.href = url
         a.download = doc.name.replace(/\.[^.]+$/, '') + '-수정안.png'
         a.click()
         window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-      } else notify((await link.attach(png)).message)
+      } else {
+        notify((await link.attach(png)).message)
+        if (action === 'crop') close()
+      }
     } catch (e) {
       notify(reason(e))
     } finally {
@@ -450,6 +545,7 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
   useEffect(() => {
     if (workspace.loading) return
     function keydown(e: KeyboardEvent) {
+      if (cropping && e.key === 'Escape' && !busy) close()
       if (
         displayOpen ||
         guideOpen ||
@@ -465,6 +561,10 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       const key = shortcutKey(e)
       if (e.metaKey || e.ctrlKey) {
         if (e.altKey) return
+        if (region && (key === 'x' || key === 'c')) {
+          e.preventDefault()
+          return notify('선택한 영역은 상자 안을 끌어 옮기거나 복사할 수 있습니다.')
+        }
         if ((key === 'c' || key === 'x') && !e.shiftKey && selected && !original) {
           e.preventDefault()
           if (key === 'x' && selected.locked) return notify('잠긴 레이어는 잘라낼 수 없습니다.')
@@ -482,14 +582,16 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
         e.preventDefault()
         if (key === 'z' || key === 'y') moveHistory(e.shiftKey || key === 'y')
         if (key === 'd') duplicate()
-        if (key === 's' && !original) void send(true)
+        if (key === 's' && !original) void send('download')
         if (key === 'o' && !team.active) openFile(false)
       } else if (key === 'escape') {
-        select(undefined)
+        if (region) return setRegion(undefined)
         setWide(false)
         setOriginal(false)
       } else if (key === 'backspace' || key === 'delete') {
         e.preventDefault()
+        if (original || e.repeat) return
+        if (tool === 'region') return deleteRegion()
         remove()
       } else if (key === 'f' && !e.repeat) {
         e.preventDefault()
@@ -540,7 +642,7 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
-        if (live || switching || workspace.loading) return
+        if (live || switching || workspace.loading || cropping) return
         const f = e.dataTransfer.files[0]
         if (f?.type.startsWith('image/')) void importPicture(f, false)
       }}
@@ -556,8 +658,39 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
           e.target.value = ''
         }}
       />
+      {cropping && (
+        <header className="top crop-bar">
+          <Crop size={20} aria-hidden />
+          <strong>{cropLabel}</strong>
+          <div className="crop-hint" role="status">
+            {cropArea ? (
+              <>
+                {cropArea.w} × {cropArea.h} px
+                <span>다시 드래그하면 범위가 바뀝니다.</span>
+              </>
+            ) : penOnly ? (
+              '펜으로 영역을 드래그하세요.'
+            ) : (
+              '영역을 드래그하세요.'
+            )}
+          </div>
+          <Button label="부분 선택 취소" icon={X} onClick={close} disabled={busy}>
+            <span>취소</span>
+          </Button>
+          <Button
+            label={'선택 영역을 ' + link.attachLabel}
+            className="primary crop-confirm"
+            icon={link.copyOnly ? Copy : Paperclip}
+            disabled={busy || !cropArea}
+            onClick={() => send('crop')}
+          >
+            <span>{busy ? '처리 중' : link.attachLabel}</span>
+          </Button>
+        </header>
+      )}
       <header
         className="top"
+        hidden={cropping}
         inert={switching || workspace.loading}
         aria-hidden={workspace.loading || undefined}
       >
@@ -585,34 +718,38 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
             <div className="history">
               <Button
                 label="실행 취소"
+                title={historyTitle('실행 취소', undo, selected)}
                 icon={Undo2}
-                disabled={!back.length}
+                disabled={!undo}
                 onClick={() => moveHistory(false)}
               />
               <Button
                 label="다시 실행"
+                title={historyTitle('다시 실행', redo, selected)}
                 icon={Redo2}
-                disabled={!forward.length}
+                disabled={!redo}
                 onClick={() => moveHistory(true)}
               />
             </div>
             <div className="spacer" />
             <Button
               label="펜 전용 모드"
-              icon={PenLine}
+              icon={penOnly ? PenLine : Pointer}
               active={penOnly}
+              title={penOnly ? '펜 전용 · 손가락 그리기 켜기' : '손가락 그리기 · 펜 전용으로 전환'}
               className="stylus"
               onClick={() => {
                 setPenOnly(!penOnly)
                 localStorage.setItem('penOnly', penOnly ? '0' : '1')
+                if (penOnly) choose(tool === 'marker' ? 'marker' : 'pen')
                 notify(
                   penOnly
-                    ? '손가락으로도 그릴 수 있습니다.'
+                    ? '한 손가락으로 그리세요. 두 손가락으로 확대하거나 이동하세요.'
                     : '펜으로만 그립니다. 손가락으로 화면을 이동하세요.',
                 )
               }}
             >
-              <span>펜 전용</span>
+              <span>{penOnly ? '펜 전용' : '손가락 그리기'}</span>
             </Button>
           </>
         )}
@@ -671,7 +808,12 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
               </span>
             </Button>
             <b />
-            <Button label="PNG 저장" icon={Download} disabled={busy || original} onClick={() => send(true)} />
+            <Button
+              label="PNG 저장"
+              icon={Download}
+              disabled={busy || original}
+              onClick={() => send('download')}
+            />
             {canWrite && (
               <Button
                 label="T3 Code 문구 작성"
@@ -685,15 +827,27 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
               />
             )}
             {!link.participant && (
-              <Button
-                label={link.attachLabel}
-                icon={link.copyOnly ? Copy : Paperclip}
-                className="primary attach"
-                disabled={busy || original}
-                onClick={() => send()}
-              >
-                <span>{busy ? '처리 중' : link.attachLabel}</span>
-              </Button>
+              <>
+                <Button
+                  label={cropLabel}
+                  className="crop-start"
+                  icon={Crop}
+                  disabled={busy || original}
+                  onClick={startCrop}
+                >
+                  <span>{cropLabel}</span>
+                </Button>
+                <Button
+                  label={link.attachLabel}
+                  title={'전체 화면을 ' + link.attachLabel}
+                  icon={link.copyOnly ? Copy : Paperclip}
+                  className="primary attach"
+                  disabled={busy || original}
+                  onClick={() => send('attach')}
+                >
+                  <span>{busy ? '처리 중' : link.attachLabel}</span>
+                </Button>
+              </>
             )}
           </>
         )}
@@ -708,17 +862,28 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
         />
       </header>
       <div
-        className="body"
-        inert={switching || workspace.loading}
+        className={cropping ? 'body cropping' : 'body'}
+        inert={switching || workspace.loading || (cropping && busy)}
         aria-hidden={workspace.loading || undefined}
       >
         <Toolbar
-          tool={live ? undefined : tool}
+          tool={live ? undefined : penErasing ? 'eraser' : tool}
+          eraserMode={eraserMode}
+          setEraserMode={(mode) => {
+            setEraserMode(mode)
+            localStorage.setItem('eraserMode', mode)
+          }}
           disabled={live && !live.canFreeze}
           choose={live ? (next) => void live.freeze(next) : choose}
         />
         <Board
           live={live}
+          eraserMode={eraserMode}
+          eraserInk={{ ...defaults, ...palette.eraser }}
+          setPenErasing={setPenErasing}
+          crop={cropping ? { area: cropArea, select: setCropArea } : undefined}
+          region={{ area: region, select: setRegion, remove: deleteRegion, disabled: regionDisabled }}
+          removeSelected={() => remove()}
           switching={switching}
           groups={team.visible}
           actions={
@@ -783,6 +948,7 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
             tolerance,
             selected,
             select,
+            canDraw,
             addText,
             original,
             setOriginal,
@@ -801,6 +967,7 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
           ) : (
             <Inspector
               people={team.active && <People team={team} take={take} />}
+              eraserMode={eraserMode}
               {...{
                 tool,
                 ink,
@@ -819,12 +986,11 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
               }}
               select={(l) => {
                 select(l.id)
-                choose('select')
+                setOriginal(false)
               }}
-              add={() => openFile(true)}
-              edit={() => {
-                if (selected) addText([selected.x, selected.y, 0.5], selected)
-              }}
+              add={addLayer}
+              addImage={() => openFile(true)}
+              edit={(item) => addText([item.x, item.y, 0.5], item)}
             />
           ))}
       </div>
@@ -982,8 +1148,10 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
             </Button>
           </div>
           <p>
-            {saved ? '이 브라우저에 마지막 작업 하나가 자동 저장됩니다.' : '저장 중입니다.'} 새 화면을 열기
-            전에 필요한 수정안은 PNG로 저장하세요.
+            {saveError ??
+              (saveState === 'saved'
+                ? '이 기기에 마지막 작업 하나가 자동 저장됩니다. 앱을 다시 열어도 레이어별 실행 취소와 다시 실행 기록이 남습니다.'
+                : '저장 중입니다.')}
           </p>
         </Modal>
       )}
@@ -1016,18 +1184,19 @@ export function App({ initial, warn, tablet }: { initial: Page; warn?: string; t
             화면 조작을 눌러 돌아갑니다.
           </p>
           <p>
-            ② ‘영역 옮기기’로 버튼을 감싼 뒤 드래그하세요. 빈자리는 왼쪽 위 픽셀 색으로 채웁니다. 펜과 도형은
-            각각 레이어에 추가됩니다.
+            ② 펜과 도형은 선택한 레이어에 계속 쌓입니다. 오른쪽 +로 새 레이어를 만들거나 이름을 눌러 옮겨
+            가세요. 실행 취소와 다시 실행은 선택한 레이어에만 적용됩니다. 레이어를 삭제한 직후에는 실행 취소로
+            복원할 수 있습니다.
           </p>
           <p>
-            ③ 펜 전용 모드에서는 손가락으로 화면을 움직입니다. 두 손가락으로 확대하고 원본 비교로 변경 전후를
-            확인하세요.
+            ③ 상단에서 손가락 그리기와 펜 전용을 전환하세요. 펜 전용일 때는 한 손가락으로 화면을 이동합니다.
+            두 손가락으로는 어느 모드에서나 확대하거나 이동할 수 있습니다.
           </p>
           <p>
             ④ Mac에서 이미지를 받을 앱의 입력창을 클릭한 뒤 태블릿에서 첨부하세요. 클립보드의 내용이 이미지로
             바뀝니다. 메시지는 직접 전송하세요.
           </p>
-          <p>F 패널 접기·펼치기 · V 선택 · M 영역 옮기기 · P 펜 · E 지우개 · T 텍스트</p>
+          <p>F 패널 접기·펼치기 · V 선택 · M 영역 선택 · P 펜 · E 지우개 · T 텍스트</p>
           <p>
             Ctrl 또는 ⌘를 누른 채로 C 복사 · X 잘라내기 · V 붙여넣기 · Z 실행 취소 · Shift+Z 다시 실행 · D
             복제 · S PNG 저장을 사용할 수 있습니다. 복사와 잘라내기는 선택한 레이어에 적용됩니다.

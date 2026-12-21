@@ -311,7 +311,10 @@ export function useLive(
     return () => window.removeEventListener('keydown', keydown)
   })
   function down(e: PE<HTMLImageElement>) {
-    if (!controls || !e.isPrimary || ![0, 2].includes(e.button)) return
+    // PenWebView maps the S Pen barrel to the eraser tip, including on a live screen.
+    const secondary =
+      e.button === 2 || (e.pointerType === 'pen' && (e.button === 5 || !!(e.buttons & (2 | 32))))
+    if (!controls || !e.isPrimary || (e.button !== 0 && !secondary)) return
     const r = bounds(e.currentTarget)
     const p = local(r, e)
     if (!p) return
@@ -322,7 +325,7 @@ export function useLive(
       start: p,
       previous: p,
       bounds: r,
-      action: e.button === 2 ? 'secondary' : mode,
+      action: secondary ? 'secondary' : mode,
       time: performance.now(),
       moved: false,
     }
