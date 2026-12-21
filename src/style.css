@@ -765,6 +765,12 @@ h2,
 .layer-tools svg {
   width: 18px;
 }
+.layer-tools .action {
+  color: #ff9b9f;
+  font-size: 13px;
+  padding-inline: 7px;
+  gap: 5px;
+}
 .toast {
   position: fixed;
   z-index: 6;

@@ -40,6 +40,8 @@ type Props = {
   live?: Live
   switching?: boolean
   onPaint: (node: HTMLCanvasElement) => void
+  onPreview: (layer?: Layer) => void
+  remotePreview?: Layer
   groups: LayerStack
   actions: React.ReactNode
   doc: Doc
@@ -101,6 +103,8 @@ export function Board({
   live,
   switching,
   onPaint,
+  onPreview,
+  remotePreview,
   groups,
   actions,
   doc,
@@ -195,15 +199,19 @@ export function Board({
     pinch.current = undefined
   }, [tool, doc, original, !!live, device])
   useLayoutEffect(() => {
+    onPreview(preview)
+  }, [preview, onPreview])
+  useLayoutEffect(() => {
     if (!canvas.current) return
-    const layers = preview
-      ? doc.layers.some((l) => l.id === preview.id)
-        ? doc.layers.map((l) => (l.id === preview.id ? preview : l))
-        : [...doc.layers, ...(gesture.current?.segments ?? []), preview]
+    const drawing = preview ?? remotePreview
+    const layers = drawing
+      ? doc.layers.some((l) => l.id === drawing.id)
+        ? doc.layers.map((l) => (l.id === drawing.id ? drawing : l))
+        : [...doc.layers, ...(gesture.current?.segments ?? []), drawing]
       : doc.layers
     render(canvas.current!, { ...doc, layers }, original, groups)
     onPaint(canvas.current!)
-  }, [doc, preview, original, onPaint, groups, !!live])
+  }, [doc, preview, remotePreview, original, onPaint, groups, !!live])
   function local(x: number, y: number, pressure: number): Pt {
     const r = canvas.current!.getBoundingClientRect()
     return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]

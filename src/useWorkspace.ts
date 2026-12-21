@@ -1,0 +1,303 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Device } from './example'
+import { request, reason, type Link } from './Link'
+import { hydrate, uid, type Doc, type Layer } from './model'
+
+type Page = { doc: Doc; device: Device; live: boolean }
+type Update = {
+  version: number
+  previewVersion: number
+  paired: boolean
+  preview: Layer | null
+  previewClient?: string
+  baseId: string
+  base?: Doc['base']
+  layers: Layer[]
+  name: string
+  webControl?: string
+  pristine?: boolean
+  sample?: boolean
+  device: Device
+  live: boolean
+}
+type Channel = {
+  change: (page: Page) => void
+  draft: (layer?: Layer) => void
+}
+const same = (a: Page, b: Page) => a.doc === b.doc && a.device === b.device && a.live === b.live
+
+// The server normalizes optional flags and property order. A live-mode change alone is not an undo step.
+function sameLayer(a: Layer, b: Layer) {
+  return (Object.keys(a) as (keyof Layer)[]).every((key) => {
+    if (key === 'asset') return a.asset?.src === b.asset?.src
+    if (key === 'points') return JSON.stringify(a.points) === JSON.stringify(b.points)
+    return a[key] === b[key] || (a[key] === false && b[key] === undefined)
+  })
+}
+
+export function workspaceLimit(layers: Layer[]) {
+  if (layers.length > 1000) return '동기화할 수 있는 레이어는 최대 1,000개입니다.'
+  let pixels = 0
+  let points = 0
+  for (const { asset, points: path } of layers) {
+    if (asset) pixels += asset.width * asset.height
+    if (path) points += path.length
+  }
+  if (pixels > 12000000) return '이미지 레이어가 너무 큽니다. 크기를 줄이거나 일부를 삭제하세요.'
+  if (points > 120000) return '펜 입력이 너무 많습니다. 일부 레이어를 삭제한 후 다시 그리세요.'
+}
+
+// Preserve concurrent additions and edits by layer ID, including deletes and local reordering.
+// A different source image has its own coordinate system, so never mix layers across captures.
+function merge(previous: Page, local: Page, remote: Page) {
+  if (same(previous, local)) return remote
+  if (local.doc.base !== previous.doc.base) return local
+  if (remote.doc.base !== previous.doc.base) return remote
+  const next = {
+    ...remote,
+    device: local.device !== previous.device ? local.device : remote.device,
+    live: local.live !== previous.live ? local.live : remote.live,
+  }
+  if (local.doc.layers === previous.doc.layers) return next
+  const before = new Map(previous.doc.layers.map((layer) => [layer.id, layer]))
+  const incoming = new Map(remote.doc.layers.map((layer) => [layer.id, layer]))
+  const mine = new Map(local.doc.layers.map((layer) => [layer.id, layer]))
+  const kept = previous.doc.layers.filter((layer) => mine.has(layer.id))
+  const reordered = local.doc.layers
+    .filter((layer) => before.has(layer.id))
+    .some((l, i) => kept[i]?.id !== l.id)
+  const order = reordered ? [...mine.keys(), ...incoming.keys()] : [...incoming.keys(), ...mine.keys()]
+  const layers: Layer[] = []
+  for (const id of new Set(order)) {
+    const layer = mine.get(id)
+    if (!layer && before.has(id)) continue
+    const chosen = layer && layer !== before.get(id) ? layer : incoming.get(id)
+    if (chosen) layers.push(chosen)
+  }
+  return { ...next, doc: { ...remote.doc, pristine: false, layers } }
+}
+
+export function useWorkspace(
+  link: Link,
+  doc: Doc,
+  device: Device,
+  receive: (page: Page, initial: boolean) => void,
+  showWorkspace: () => void,
+  notify: (message: string) => void,
+) {
+  const { host, live, session, participant } = link
+  const token = session.enabled && !participant ? session.token : ''
+  const channel = useRef<Channel | undefined>(undefined)
+  const latest = useRef({ doc, device, live, receive, showWorkspace, notify })
+  latest.current = { doc, device, live, receive, showWorkspace, notify }
+  const [preview, setPreview] = useState<Layer>()
+  const [loaded, setLoaded] = useState('')
+  const [error, setError] = useState('')
+  const draft = useCallback((layer?: Layer) => channel.current?.draft(layer), [])
+
+  useLayoutEffect(() => {
+    channel.current?.change({ doc, device, live })
+  }, [doc, device, live])
+
+  useEffect(() => {
+    setLoaded('')
+    setPreview(undefined)
+    setError('')
+    if (!token) return
+    const client = uid()
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    let reading: AbortController | undefined
+    let retry = 0
+    let baseId = ''
+    let version = 0
+    let previewVersion = 0
+    let joined = false
+    let current: Page = latest.current
+    let confirmed: Page | undefined
+    let rejected: Doc | undefined
+    let drawing = false
+    let queued: Layer | null | undefined
+    let sending = false
+    let timer = 0
+
+    // Previews are disposable. Never enqueue all pointer samples behind a slow connection.
+    async function previewNext() {
+      timer = 0
+      if (queued === undefined || !version || signal.aborted) return
+      const preview = queued
+      queued = undefined
+      sending = true
+      try {
+        await request('workspace-preview', token, 'PUT', { version, client, preview }, undefined, signal)
+      } catch {
+        // The committed document is sent independently and retried on failure.
+      } finally {
+        sending = false
+        if (queued !== undefined && !signal.aborted) timer = window.setTimeout(previewNext, 32)
+      }
+    }
+
+    channel.current = {
+      change(page) {
+        if (same(page, current)) return
+        if (host && joined && !current.live && page.live) latest.current.showWorkspace()
+        current = page
+        if (confirmed || rejected) reading?.abort()
+      },
+      draft(layer) {
+        if (!layer && !drawing) return
+        drawing = !!layer
+        queued = layer ?? null
+        if (!sending && !timer) timer = window.setTimeout(previewNext, layer ? 32 : 0)
+      },
+    }
+
+    async function write(page: Page) {
+      const { base, layers, name, webControl, pristine, sample } = page.doc
+      const limit = workspaceLimit(layers)
+      if (limit) throw Object.assign(Error(limit), { status: 400 })
+      const response = await request(
+        'workspace',
+        token,
+        'PUT',
+        {
+          version,
+          client,
+          device: page.device,
+          live: page.live,
+          name,
+          layers,
+          webControl,
+          pristine,
+          sample,
+          ...(base === confirmed?.doc.base ? { baseId } : { base }),
+        },
+        undefined,
+        signal,
+      )
+      const saved = await response.json()
+      if (signal.aborted) return
+      version = saved.version
+      baseId = saved.baseId
+      confirmed = page
+      rejected = undefined
+      setPreview(undefined)
+      setLoaded(token)
+    }
+
+    async function accept(update: Update) {
+      if (update.paired && host && (!joined || (!current.live && update.live))) latest.current.showWorkspace()
+      joined = update.paired
+      if (host && !update.version) setLoaded(token)
+      const layer = update.previewClient !== client ? (update.preview ?? undefined) : undefined
+      if (update.version > version) {
+        const base = update.baseId === baseId ? confirmed?.doc.base : update.base
+        if (!base) throw Error('원본 화면을 다시 불러오는 중입니다.')
+        await hydrate([base, ...update.layers.map((l) => l.asset), layer?.asset])
+        if (signal.aborted) return
+        // Finishing the local gesture can commit another change. Merge it against the same revision.
+        while (drawing && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 30))
+        if (signal.aborted) return
+        const { name, layers, webControl, sample, pristine, device, live } = update
+        const received = { base, name, layers, webControl, sample, pristine }
+        const previous = confirmed
+        const sameDoc =
+          previous &&
+          base === previous.doc.base &&
+          name === previous.doc.name &&
+          webControl === previous.doc.webControl &&
+          sample === previous.doc.sample &&
+          pristine === previous.doc.pristine &&
+          layers.length === previous.doc.layers.length &&
+          layers.every((l, i) => sameLayer(l, previous.doc.layers[i]))
+        const remote = { doc: sameDoc ? previous.doc : received, device, live }
+        const next = previous ? merge(previous, current, remote) : remote
+        if (
+          previous &&
+          previous.doc !== current.doc &&
+          next === remote &&
+          remote.doc.base !== previous.doc.base
+        )
+          latest.current.notify(
+            '다른 기기에서 새 화면을 열었습니다. 이전 작업은 실행 취소로 복원할 수 있습니다.',
+          )
+        baseId = update.baseId
+        version = update.version
+        confirmed = remote
+        current = next
+        latest.current.receive(next, !previous)
+        setLoaded(token)
+      } else if (layer?.asset) {
+        await hydrate([layer.asset])
+        if (signal.aborted) return
+      }
+      previewVersion = update.previewVersion
+      setPreview(layer)
+    }
+
+    // A single writer and reader share the version cursor. Local input interrupts only an idle read.
+    async function sync() {
+      let initial = true
+      let refresh = false
+      while (!signal.aborted) {
+        const page = current
+        const writing =
+          !initial && !refresh && page.doc !== rejected && (confirmed ? !same(page, confirmed) : host)
+        try {
+          if (writing) {
+            await write(page)
+          } else {
+            const query = new URLSearchParams({
+              version: String(version),
+              baseId,
+              previewVersion: String(previewVersion),
+              paired: joined ? '1' : '0',
+            })
+            reading = new AbortController()
+            const path = initial || refresh ? 'workspace' : 'workspace?' + query
+            const response = await request(path, token, 'GET', undefined, undefined, reading.signal)
+            const update: Update | undefined = response.status === 204 ? undefined : await response.json()
+            if (signal.aborted) return
+            reading = undefined
+            if (update) await accept(update)
+            initial = refresh = false
+          }
+          if (!signal.aborted && !rejected) setError('')
+        } catch (e) {
+          if (signal.aborted) return
+          if (reading?.signal.aborted) continue
+          if (writing && e instanceof Error && 'status' in e) {
+            if (e.status === 409) {
+              refresh = true
+              continue
+            }
+            if (e.status === 400 || e.status === 413) {
+              // Keep receiving changes. Only a different document can repair a rejected payload.
+              rejected = page.doc
+              setError(reason(e))
+              continue
+            }
+          }
+          setPreview(undefined)
+          setError(reason(e))
+          await new Promise((resolve) => {
+            retry = window.setTimeout(resolve, 1200)
+          })
+        } finally {
+          reading = undefined
+        }
+      }
+    }
+    void sync()
+    return () => {
+      channel.current = undefined
+      lifetime.abort()
+      reading?.abort()
+      clearTimeout(timer)
+      clearTimeout(retry)
+    }
+  }, [token, session.pairKey, host])
+
+  return { draft, preview, error, loading: link.initializing || (!!token && loaded !== token) }
+}

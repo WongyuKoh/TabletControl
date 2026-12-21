@@ -200,7 +200,8 @@ type Props = {
   patch: (i: Partial<Layer>, l?: Layer) => void
   move: (n: number) => void
   duplicate: () => void
-  remove: () => void
+  remove: (layer: Layer) => void
+  clear: () => void
   add: () => void
   edit: () => void
   copyMode: boolean
@@ -220,6 +221,7 @@ export function Inspector({
   move,
   duplicate,
   remove,
+  clear,
   add,
   edit,
   copyMode,
@@ -336,6 +338,12 @@ export function Inspector({
                   icon={item.hidden ? EyeOff : Eye}
                   onClick={() => patch({ hidden: !item.hidden }, item)}
                 />
+                <Button
+                  label={'삭제 · ' + item.name}
+                  icon={Trash2}
+                  disabled={item.locked}
+                  onClick={() => remove(item)}
+                />
               </div>
             )
           })}
@@ -364,7 +372,9 @@ export function Inspector({
             onClick={() => move(-1)}
           />
           <Button label="복제" icon={Copy} disabled={!l} onClick={duplicate} />
-          <Button label="삭제" icon={Trash2} disabled={!l || l.locked} onClick={remove} />
+          <Button label="전체 삭제" icon={Trash2} disabled={!doc.layers.length} onClick={clear}>
+            전체 삭제
+          </Button>
         </div>
       </section>
     </aside>

@@ -52,7 +52,7 @@ import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
-import { TabletView } from './TabletView'
+import { useWorkspace, workspaceLimit } from './useWorkspace'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -76,17 +76,6 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
   const link = useLink(notify)
-  const tabletSession = link.host && link.session.desktop ? link.session.output?.session : undefined
-  const [viewSession, setViewSession] = useState<string>()
-  const viewingTablet = !!tabletSession && viewSession === tabletSession && !link.live
-  function showTablet() {
-    link.setLive(false)
-    setViewSession(tabletSession)
-    setDialog((current) => (current === 'connect' ? undefined : current))
-  }
-  useEffect(() => {
-    if (link.live) setViewSession(undefined)
-  }, [link.live])
   const [displayRequested, setDisplayOpen] = useState(
     () => new URLSearchParams(location.search).get('settings') === 'display',
   )
@@ -96,11 +85,6 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   const displayControls = !link.participant && (
     <>
-      {tabletSession && (
-        <Button label="태블릿 화면 보기" icon={MonitorSmartphone} className="projection" onClick={showTablet}>
-          <span>태블릿 화면</span>
-        </Button>
-      )}
       <Button
         label="화면 설정"
         icon={Monitor}
@@ -162,6 +146,25 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     },
     notify,
   )
+  const workspace = useWorkspace(
+    link,
+    doc,
+    device,
+    (page, initial) => {
+      link.setLive(page.live)
+      if (page.doc === doc && page.device === device) return
+      if (link.host || !initial) dirty.current = true
+      setHistory((prev) => ({
+        back: initial ? [] : [...prev.back, prev.current].slice(-70),
+        current: { doc: page.doc, device: page.device },
+        forward: [],
+      }))
+      select((id) => (page.doc.layers.some((l) => l.id === id) ? id : undefined))
+      setOriginal(false)
+    },
+    () => setDialog((open) => (open === 'connect' ? undefined : open)),
+    notify,
+  )
   const live = useLive(link, team, guide, capture, notify)
   const [switching, setSwitching] = useState(false)
   // Keep one-shot URLs local to this tab, out of saved documents and shared boards.
@@ -193,6 +196,10 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     return () => document.removeEventListener('visibilitychange', handler)
   }, [doc, team.syncedLayer])
   function commit(next: Doc, id?: string, frame = device, merge = false) {
+    if (link.session.enabled && !link.participant && next.layers.length > doc.layers.length) {
+      const limit = workspaceLimit(next.layers)
+      if (limit) return notify(limit)
+    }
     dirty.current = true
     setHistory((prev) => ({
       back: merge ? prev.back : [...prev.back, prev.current].slice(-70),
@@ -297,9 +304,12 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     commit({ ...doc, layers: [...doc.layers, l] }, l.id)
     setTool('select')
   }
-  function remove() {
-    if (selected && !selected.locked)
-      commit({ ...doc, layers: doc.layers.filter((l) => l.id !== selected.id) })
+  function remove(item = selected) {
+    if (!item || item.locked) return
+    commit(
+      { ...doc, layers: doc.layers.filter((l) => l.id !== item.id) },
+      selection === item.id ? undefined : selection,
+    )
   }
   function openFile(add: boolean) {
     adding.current = add
@@ -438,7 +448,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
   }
   useEffect(() => {
-    if (viewingTablet) return
+    if (workspace.loading) return
     function keydown(e: KeyboardEvent) {
       if (
         displayOpen ||
@@ -530,7 +540,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
-        if (live || switching || viewingTablet) return
+        if (live || switching || workspace.loading) return
         const f = e.dataTransfer.files[0]
         if (f?.type.startsWith('image/')) void importPicture(f, false)
       }}
@@ -546,7 +556,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           e.target.value = ''
         }}
       />
-      <header className="top" inert={switching || viewingTablet} aria-hidden={viewingTablet || undefined}>
+      <header
+        className="top"
+        inert={switching || workspace.loading}
+        aria-hidden={workspace.loading || undefined}
+      >
         {live ? (
           <>
             <div className="brand">
@@ -608,6 +622,9 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           </Button>
         )}
         {displayControls}
+        {live && link.host && (
+          <Button label="기기 연결" icon={Wifi} className="connected" onClick={() => setDialog('connect')} />
+        )}
         {live ? (
           live.actions
         ) : (
@@ -690,7 +707,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           }}
         />
       </header>
-      <div className="body" inert={switching || viewingTablet} aria-hidden={viewingTablet || undefined}>
+      <div
+        className="body"
+        inert={switching || workspace.loading}
+        aria-hidden={workspace.loading || undefined}
+      >
         <Toolbar
           tool={live ? undefined : tool}
           disabled={live && !live.canFreeze}
@@ -747,6 +768,8 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             </>
           }
           onPaint={link.projection.paint}
+          onPreview={workspace.draft}
+          remotePreview={workspace.preview}
           {...{
             doc,
             commit,
@@ -788,6 +811,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
                 move,
                 duplicate: () => duplicate(),
                 remove,
+                clear: () => setDialog('clear'),
                 copyMode,
                 setCopyMode,
                 tolerance,
@@ -804,17 +828,20 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             />
           ))}
       </div>
-      {tabletSession && (
-        <TabletView
-          key={tabletSession}
-          token={link.session.token}
-          session={tabletSession}
-          visible={viewingTablet}
-          onReady={showTablet}
-          onEditor={() => setViewSession(undefined)}
-          onSettings={displaySettings}
-          onConnection={() => setDialog('connect')}
-        />
+      {workspace.loading && (
+        <div className="workspace-loading" role="status">
+          <p>{workspace.error || 'Mac에서 작업을 불러오는 중…'}</p>
+          {!link.initializing && !link.host && (
+            <Button label="연결 끊기" icon={Link2} onClick={link.forget}>
+              연결 끊기
+            </Button>
+          )}
+        </div>
+      )}
+      {workspace.error && !workspace.loading && !message && (
+        <div className="toast" role="alert">
+          동기화 지연 · {workspace.error}
+        </div>
       )}
       {message && (
         <button role="status" className="toast" onClick={() => setMessage('')}>
@@ -877,6 +904,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           token={link.session.token}
           host={link.host}
           desktop={link.session.desktop}
+          screenId={link.session.screenId}
           enabled={link.session.enabled}
           output={link.session.output}
           onChange={link.setOutput}
@@ -960,12 +988,18 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         </Modal>
       )}
       {dialog === 'clear' && (
-        <Modal title="모든 표시를 지울까요?" close={close}>
-          <p>원본 화면만 남깁니다. 실행 취소로 되돌릴 수 있습니다.</p>
+        <Modal title="레이어를 전체 삭제할까요?" close={close}>
+          <p>
+            {doc.layers.some((item) => item.locked) && '잠근 레이어를 포함해 '}
+            {team.active ? '내 레이어' : '편집 레이어'} {doc.layers.length}개를 삭제합니다.
+            {team.active ? ' 원본과 다른 참여자의 레이어는 유지됩니다.' : ' 원본 화면은 유지됩니다.'}
+            {' 실행 취소로 되돌릴 수 있습니다.'}
+          </p>
           <Button
             label="모두 지우기"
             icon={Trash2}
             className="primary"
+            disabled={!doc.layers.length}
             onClick={() => {
               commit({ ...doc, layers: [] })
               close()

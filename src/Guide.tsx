@@ -31,6 +31,10 @@ function TabletGuide({ port }: { port: number }) {
           코드를 스캔해 여세요. 스캔이 어려우면 Mac에서 <strong>주소 복사</strong>를 누르고 태블릿 브라우저의
           주소창에 붙여넣으세요.
         </li>
+        <li>
+          Mac 앱이나 웹에서 작업 중인 화면이 태블릿에 열립니다. 어느 쪽에서 그리거나 레이어를 수정해도 두
+          화면에 함께 반영됩니다. 숨긴 레이어도 전송되므로 메인 QR 코드는 본인만 사용하세요.
+        </li>
       </ol>
       <p className="tip">
         Wi-Fi의 HTTP 연결은 암호화되지 않습니다. QR 코드와 주소에는 연결 키가 있으니 다른 사람과 공유하지
@@ -109,7 +113,7 @@ function ScreenGuide() {
   return (
     <>
       <h3>Mac에서 공유할 화면 고르기</h3>
-      <p>Mac에서 연결을 시작한 뒤 TabletControl 탭을 열어 두세요.</p>
+      <p>Mac에서 연결을 시작한 뒤 TabletControl 창을 열어 두세요.</p>
       <ul>
         <li>
           <strong>웹</strong>에서 localhost 또는 HTTPS 주소와 기기 크기를 지정하고{' '}
@@ -169,30 +173,20 @@ function ScreenGuide() {
         </ol>
       </details>
       <details onToggle={revealSteps}>
-        <summary>Mac 모니터에 태블릿 작업 표시하기</summary>
-        <p>
-          모니터에는 태블릿의 TabletControl 작업 화면이 표시됩니다. 조작 버튼과 편집 도구, 레이어 목록도 함께
-          보입니다. 설정 창, 연결용 QR 코드, 태블릿의 다른 앱과 기기 알림은 보이지 않습니다.
-        </p>
+        <summary>Mac 앱 창 옮기기와 웹 화면 표시</summary>
         <p>
           <strong>화면 설정</strong>은 메인 태블릿과 Mac에서만 사용할 수 있습니다. 초대된 참여자에게는 버튼이
           보이지 않습니다.
         </p>
         <ol>
           <li>
-            Mac 앱에서는 메인 태블릿을 연결하면 기존 창에 태블릿 화면이 자동으로 나타납니다.
-            <strong> 편집기로 돌아가기</strong>로 Mac 작업을 이어가고 <strong>태블릿 화면 보기</strong>로 다시
-            볼 수 있습니다.
-          </li>
-          <li>
             Mac이나 메인 태블릿에서 <strong>화면 설정</strong>을 열고 모니터를 선택하세요. Mac 앱에서는
             <strong> 앱 창 이동</strong>으로 창을 옮깁니다. 웹에서는 <strong>모니터에 표시</strong>로 별도
             표시 창을 엽니다.
           </li>
           <li>
-            태블릿의 모니터 아이콘으로 표시를 일시 정지하거나 재개하세요. 마치려면 메인 태블릿이나 Mac에서
-            <strong> 화면 설정 → 표시 종료</strong>를 누르세요. Mac 앱에서 다시 보려면
-            <strong> 화면 설정 → 앱에 표시</strong>를 누르세요.
+            웹에서 연 표시 창은 태블릿의 모니터 아이콘으로 일시 정지하거나 재개할 수 있습니다.
+            <strong> 화면 설정 → 표시 종료</strong>로 창을 닫아도 편집은 계속 동기화됩니다.
           </li>
         </ol>
         <p>저장하거나 첨부하는 PNG의 내용과 해상도는 그대로입니다.</p>
@@ -215,6 +209,11 @@ function ScreenGuide() {
         <li>
           지금 보이는 장면에 그리려면 <strong>화면 고정 후 편집</strong>을 누르세요. 이전 그림을 이어서
           그리려면 <strong>편집기로 돌아가기</strong>를 누르세요.
+        </li>
+        <li>
+          S펜 옆 버튼을 누른 채 그리면 지우개로 바뀝니다. 버튼을 놓으면 쓰던 도구로 돌아갑니다. 레이어 옆
+          휴지통은 그 항목만 지웁니다. 아래 <strong>전체 삭제</strong>는 확인 후 잠근 항목을 포함해 내
+          레이어를 모두 지웁니다. 원본은 그대로 남습니다.
         </li>
         <li>
           다른 앱에 첨부했다면 조작할 창을 다시 맨 앞으로 가져오고 <strong>화면 조작</strong>을 누르세요.

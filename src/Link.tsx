@@ -36,6 +36,7 @@ const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
 interface Session {
   participant?: { id: string; name: string }
   desktop?: boolean
+  screenId?: number
   output?: Output
   pasteTarget?: PasteTarget
   control?: Target
@@ -92,7 +93,9 @@ export async function request(
     if (res.status === 401 && localStorage.getItem('paired') === token) localStorage.removeItem('paired')
     if (res.status === 401)
       throw new ExpiredSession('연결이 만료되었습니다. 태블릿으로 Mac의 새 QR 코드를 스캔하세요.')
-    throw Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.')
+    throw Object.assign(Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.'), {
+      status: res.status,
+    })
   }
   return res
 }
@@ -107,6 +110,7 @@ async function getSession(key: string) {
     token: key,
     participant: status.participant,
     desktop: status.desktop,
+    screenId: status.screenId,
     autoPaste: status.autoPaste ?? false,
     pasteTarget: status.pasteTarget,
     output: status.output,
@@ -133,6 +137,7 @@ export function useLink(notify: (s: string) => void) {
     setShortcuts(list)
   }
   const [session, setSession] = useState<Session>(empty)
+  const [initializing, setInitializing] = useState(true)
   const [online, setOnline] = useState(false)
   const [sharing, setSharing] = useState(false)
   const [hasFrame, setHasFrame] = useState(false)
@@ -156,13 +161,15 @@ export function useLink(notify: (s: string) => void) {
     setSession(s)
     setOnline(true)
     setLastControl('')
-    if (s.role === 'guest' && s.enabled) setLive(true)
+    if (s.role === 'guest' && s.enabled) setLive(!!s.participant)
   }
   useEffect(() => {
     const savedKey = fragment || localStorage.getItem('paired') || ''
-    connect(savedKey).catch((e) => {
-      if (savedKey) notify(reason(e))
-    })
+    connect(savedKey)
+      .catch((e) => {
+        if (savedKey) notify(reason(e))
+      })
+      .finally(() => setInitializing(false))
     const reconnect = () => {
       // A different tab can join with a different role. Never adopt its credential.
       getSession(activeToken.current)
@@ -222,15 +229,15 @@ export function useLink(notify: (s: string) => void) {
           (prev.autoPaste === (status.autoPaste ?? false) &&
             prev.pasteTarget?.id === status.pasteTarget?.id &&
             prev.pasteTarget?.name === status.pasteTarget?.name &&
-            prev.output?.session === status.output?.session &&
-            prev.output?.id === status.output?.id &&
-            prev.output?.name === status.output?.name)
+            prev.screenId === status.screenId &&
+            prev.output?.session === status.output?.session)
             ? prev
             : {
                 ...prev,
                 autoPaste: status.autoPaste ?? false,
                 pasteTarget: status.pasteTarget,
                 output: status.output,
+                screenId: status.screenId,
               },
         )
         setOnline(true)
@@ -302,6 +309,7 @@ export function useLink(notify: (s: string) => void) {
       if (controller.signal.aborted) return
       setSession((prev) => ({ ...prev, control }))
       setHasFrame(false)
+      setLive(true)
     } finally {
       starting.current = null
     }
@@ -313,6 +321,7 @@ export function useLink(notify: (s: string) => void) {
     } finally {
       setSession(await getSession(''))
       setLastControl('')
+      setLive(false)
       owner.current = ''
     }
   }
@@ -323,12 +332,14 @@ export function useLink(notify: (s: string) => void) {
     old?.getTracks().forEach((t) => t.stop())
     setSharing(false)
     setHasFrame(false)
+    setLive(false)
     await request('frame', token, 'DELETE')
   }
   async function configure(enabled: boolean, autoPaste: boolean, pasteTarget = t3.id) {
     if (!enabled && sharing) await stop()
     const next = await (await request('session', token, 'POST', { enabled, autoPaste, pasteTarget })).json()
     setSession(next)
+    if (!enabled) setLive(false)
     if (!enabled || !session.enabled) {
       setHasFrame(false)
       setLastControl('')
@@ -381,6 +392,7 @@ export function useLink(notify: (s: string) => void) {
     try {
       await video.play()
       setSharing(true)
+      setLive(true)
       void push()
     } catch {
       await stop()
@@ -414,6 +426,7 @@ export function useLink(notify: (s: string) => void) {
   }
   return {
     session,
+    initializing,
     participant: session.participant,
     shortcuts,
     saveShortcut,
@@ -572,14 +585,15 @@ export function Connection({
               )}
               {!s.enabled ? (
                 <p>
-                  연결한 태블릿은 Mac 클립보드로 이미지를 보내거나 조작 중인 웹과 앱에 Mac에서 복사한 내용을
-                  붙여넣을 수 있습니다. 신뢰하는 기기만 연결하세요.
+                  메인 태블릿은 이 화면의 원본과 숨긴 레이어까지 보고 편집할 수 있습니다. Mac 클립보드로
+                  이미지를 보내거나 조작 중인 웹과 앱에 붙여넣을 수 있으니 신뢰하는 기기만 연결하세요.
                 </p>
               ) : (
                 <>
                   <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
                   <p className="small">
-                    다른 사람은 ‘화면 공유’에서 초대하세요. 이 QR 코드가 보이는 창은 공유하지 마세요.
+                    태블릿에서 이 작업을 함께 편집합니다. 다른 사람은 ‘화면 공유’에서 초대하세요. QR 코드는
+                    공유하지 마세요.
                   </p>
                   <div className="pair">
                     <QRCodeSVG value={address} size={148} marginSize={2} />

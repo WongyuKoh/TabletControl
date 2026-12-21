@@ -95,3 +95,14 @@ dialog header button.display-refresh {
   flex: 1 0 auto;
   height: 44px;
 }
+.workspace-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 14px;
+  background: var(--bg);
+  color: var(--muted);
+}

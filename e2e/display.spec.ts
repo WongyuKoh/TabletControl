@@ -103,15 +103,12 @@ test('좁은 창에서도 화면 설정이 보이고 미연결 태블릿의 바�
   await expect(button.getByText('화면 설정')).toBeVisible()
 })
 
-test('태블릿이 대기 화면에서 출력을 시작하고 편집기에서 모니터를 바꾸거나 닫는다', async ({
-  context,
-  request,
-}) => {
+test('태블릿이 공유 편집기에서 웹용 모니터 표시를 시작하고 바꾸거나 닫는다', async ({ context, request }) => {
   const { pairKey } = await (await request.get(admin + '/api/session')).json()
   const t = await context.newPage()
   await t.setViewportSize({ width: 800, height: 1160 })
   await t.goto(guest + '/#key=' + pairKey)
-  await expect(t.getByText('Mac 화면 대기 중')).toBeVisible()
+  await expect(t.locator('.art canvas')).toHaveAttribute('width', '1440')
   const open = btn(t, '화면 설정')
   const settings = t.getByRole('dialog', { name: '화면 설정' })
   await expect(open.getByText('화면 설정')).toBeVisible()
@@ -119,7 +116,6 @@ test('태블릿이 대기 화면에서 출력을 시작하고 편집기에서 �
   await btn(t, '모니터에 표시').tap()
   await expect.poll(() => active).toBe(4)
   await settings.getByRole('button', { name: '닫기' }).tap()
-  await btn(t, '편집기로 돌아가기').tap()
   await expect.poll(() => matchesMonitor(t, shown, '.toolbar [aria-pressed=true]')).toBe(true)
   await t.setViewportSize({ width: 1180, height: 820 })
   await expect.poll(() => matchesMonitor(t, shown, '.toolbar [aria-pressed=true]')).toBe(true)
@@ -200,7 +196,7 @@ test('선택한 모니터에 조작 화면과 펜을 떼기 전 획을 표시하
   await expect.poll(() => shown).toBeUndefined()
   await btn(t, '모니터 표시 재개').click()
   await expect.poll(() => matchesMonitor(t, shown, '.live-actions .primary')).toBe(true)
-  await connect.getByRole('button', { name: '닫기' }).click()
+  await expect(connect).not.toBeVisible()
   await btn(page, '화면 설정').click()
   await settings.getByRole('button', { name: '표시 종료' }).click()
   await expect.poll(() => active).toBeUndefined()
@@ -218,7 +214,6 @@ test('앱 안에서 모니터 옮기기와 전송 실패 후 마지막 그림 �
   const { pairKey } = await (await request.get(admin + '/api/session')).json()
   const t = await context.newPage()
   await t.goto(guest + '/#key=' + pairKey)
-  await btn(t, '편집기로 돌아가기').click()
   await expect.poll(() => matchesMonitor(t, shown, '.toolbar [aria-pressed=true]')).toBe(true)
   const before = shown!
   failNext = true
@@ -252,23 +247,25 @@ test('Mac에서 조작 대상을 바꾸면 태블릿에서 확인하기 전까�
     await btn(page, '창 목록 불러오기').click()
     await page.getByLabel('조작할 창').selectOption('11')
     await btn(page, '앱 조작 시작').click()
-    await expect(btn(page, '조작 종료')).toBeVisible()
   }
   await start()
+  await expect(btn(page, '조작 종료')).toBeVisible()
   const { pairKey } = await (await request.get(admin + '/api/session')).json()
   const t = await context.newPage()
   await t.goto(guest + '/#key=' + pairKey)
   await expect.poll(() => matchesMonitor(t, shown, '.live-actions .primary')).toBe(true)
   await btn(t, '화면 고정 후 편집').click()
   await expect.poll(() => matchesMonitor(t, shown, '.toolbar [aria-pressed=true]')).toBe(true)
+  await btn(page, '기기 연결').click()
   await btn(page, '조작 종료').click()
   await start()
-  await btn(t, '화면 조작').click()
+  await expect(connect).toHaveCount(0)
   await expect(btn(t, '새 화면 조작')).toBeVisible()
   await expect.poll(() => shown).toBeUndefined()
   await expect(btn(t, '모니터 표시 일시 정지')).toBeVisible()
   await btn(t, '새 화면 조작').click()
   await expect.poll(() => matchesMonitor(t, shown, '.live-actions .primary')).toBe(true)
+  await btn(page, '기기 연결').click()
   await btn(page, '연결 해제').click()
   await expect.poll(() => active).toBeUndefined()
   await t.close()

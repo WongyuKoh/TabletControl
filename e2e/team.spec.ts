@@ -180,7 +180,10 @@ test('두 참여자의 도형과 펜은 분리되고 가져온 도형은 복사�
   await button(second, '소라 레이어').click()
   await button(second, '가져오기 · 소라 · 사각형').click()
   await expect(button(page, '지우 레이어')).toContainText('2')
-  await button(second, '삭제').click()
+  await second
+    .locator('.layer.chosen')
+    .getByRole('button', { name: /^삭제 · / })
+    .click()
   await expect(button(page, '지우 레이어')).toContainText('1')
   await expect(button(page, '소라 레이어')).toContainText('1')
   await expect(first.locator('.layer-name').getByText('사각형')).toBeVisible()
