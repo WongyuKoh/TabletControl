@@ -2,9 +2,11 @@ import AppKit
 import ApplicationServices
 import ImageIO
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 enum Failure: String, Error {
     case screen, access, missing, focus, changed, input, capture
+    case cancelled, invalidApp, store, launch, multiple, noWindow
 }
 
 struct Selection: Encodable {
@@ -16,6 +18,8 @@ struct Selection: Encodable {
 
 struct Reply: Encodable {
     let op: String
+    var id: String?
+    var name: String?
     var windows: [Selection]?
     var jpeg: Data?
     var error: String?
@@ -93,6 +97,137 @@ func shareableWindows() async throws -> [SCWindow] {
               window.isOnScreen, window.windowLayer == 0, !window.frame.isEmpty else { return false }
         return NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
     }
+}
+
+// 사용자가 고른 로컬 앱 번들만 허용한다. 등록 후 경로나 앱이 바뀌면 다시 선택해야 한다.
+struct LocalApp: Codable, Equatable {
+    let path: String
+    let bundleID: String
+    let fileNumber: UInt64
+
+    init(_ selection: URL) throws {
+        let url = selection.resolvingSymlinksInPath()
+        let files = FileManager.default
+        guard selection.isFileURL, selection.pathExtension.lowercased() == "app",
+              url.pathExtension.lowercased() == "app",
+              try url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true,
+              let number = try files.attributesOfItem(atPath: url.path)[.systemFileNumber] as? UInt64,
+              let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !id.isEmpty,
+              bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL",
+              let executable = bundle.executableURL?.resolvingSymlinksInPath(),
+              executable.path.hasPrefix(url.path + "/"), files.isExecutableFile(atPath: executable.path),
+              try executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        else { throw Failure.invalidApp }
+        path = url.path
+        bundleID = id
+        fileNumber = number
+    }
+
+    func matches(_ url: URL?, _ identifier: String?) -> Bool {
+        identifier == bundleID && url?.resolvingSymlinksInPath().path == path
+    }
+}
+
+struct AppRegistry {
+    let directory: URL
+    init(directory: URL = .applicationSupportDirectory.appending(path: "TabletControl/Apps")) {
+        self.directory = directory
+    }
+
+    private func isPrivate(_ url: URL, type: FileAttributeType) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attrs[.type] as? FileAttributeType == type,
+              attrs[.ownerAccountID] as? UInt32 == geteuid(),
+              let permissions = attrs[.posixPermissions] as? Int else { return false }
+        return permissions & 0o077 == 0
+    }
+
+    func save(_ selection: URL) throws -> String {
+        guard let app = try? LocalApp(selection) else { throw Failure.invalidApp }
+        let files = FileManager.default
+        let id = UUID().uuidString.lowercased()
+        do {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                      attributes: [.posixPermissions: 0o700])
+            let file = directory.appending(path: id)
+            guard isPrivate(directory, type: .typeDirectory),
+                  files.createFile(atPath: file.path, contents: try JSONEncoder().encode(app),
+                                   attributes: [.posixPermissions: 0o600]) else { throw Failure.store }
+        } catch { throw Failure.store }
+        return id
+    }
+
+    func load(_ id: String) throws -> LocalApp {
+        guard UUID(uuidString: id)?.uuidString.lowercased() == id,
+              isPrivate(directory, type: .typeDirectory) else { throw Failure.invalidApp }
+        let file = directory.appending(path: id)
+        guard isPrivate(file, type: .typeRegular), let data = try? Data(contentsOf: file),
+              let app = try? JSONDecoder().decode(LocalApp.self, from: data),
+              (try? LocalApp(URL(fileURLWithPath: app.path))) == app else { throw Failure.invalidApp }
+        return app
+    }
+}
+
+@MainActor
+func chooseApp() throws -> Reply {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.applicationBundle]
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.directoryURL = URL(fileURLWithPath: "/Applications")
+    panel.message = "연결할 Mac 앱을 선택하세요."
+    panel.prompt = "선택"
+    app.activate()
+    guard panel.runModal() == .OK, let url = panel.url else { throw Failure.cancelled }
+    let id = try AppRegistry().save(url)
+    return Reply(op: "choose", id: id, name: url.deletingPathExtension().lastPathComponent)
+}
+
+// 실행 직후의 임시 창이나 뒤늦게 복원되는 다른 창에 연결하지 않도록 연속 두 번 확인한다.
+struct AppWindowPicker {
+    let pid: pid_t
+    let bundleID: String
+    var previous: CGWindowID?
+
+    mutating func select(_ windows: [(id: CGWindowID, pid: pid_t, bundleID: String)]) throws -> CGWindowID? {
+        let matches = windows.filter { $0.pid == pid }
+        guard matches.allSatisfy({ $0.bundleID == bundleID }) else { throw Failure.invalidApp }
+        guard matches.count <= 1 else { throw Failure.multiple }
+        let id = matches.first?.id
+        defer { previous = id }
+        return id == previous ? id : nil
+    }
+}
+
+@MainActor
+func launchApp(_ id: String) async throws -> Session {
+    let app = try AppRegistry().load(id)
+    try checkScreen()
+    try checkAccess()
+    let url = URL(fileURLWithPath: app.path)
+    guard let owner = try? await NSWorkspace.shared.openApplication(at: url, configuration: .init()),
+          owner.processIdentifier > 0, app.matches(owner.bundleURL, owner.bundleIdentifier)
+    else { throw Failure.launch }
+
+    var picker = AppWindowPicker(pid: owner.processIdentifier, bundleID: app.bundleID)
+    let deadline = ContinuousClock.now + .seconds(12)
+    while .now < deadline {
+        let windows = try await shareableWindows()
+        guard !owner.isTerminated else { throw Failure.noWindow }
+        let selected = try picker.select(windows.compactMap { window in
+            guard let process = window.owningApplication else { return nil }
+            return (window.windowID, process.processID, process.bundleIdentifier)
+        })
+        if let window = windows.first(where: { $0.windowID == selected }) {
+            let session = try Session(window: window, pid: owner.processIdentifier)
+            guard session.owner == owner else { throw Failure.invalidApp }
+            return session
+        }
+        try await Task.sleep(for: .milliseconds(400))
+    }
+    throw Failure.noWindow
 }
 
 // CG의 창 번호와 AX 포커스 창을 연결할 때 비공개 AX API를 쓰지 않는다.
@@ -385,6 +520,10 @@ struct MacControl {
         let args = CommandLine.arguments
         let op = args.count > 1 ? args[1] : ""
         do {
+            if op == "choose", args.count == 2 {
+                try chooseApp().write()
+                return
+            }
             if op == "list" {
                 let windows = try await shareableWindows().compactMap { window -> Selection? in
                     guard let app = window.owningApplication else { return nil }
@@ -394,10 +533,16 @@ struct MacControl {
                 try Reply(op: op, windows: windows).write()
                 return
             }
-            guard op == "open", args.count == 4, let id = CGWindowID(args[2]), let pid = pid_t(args[3]),
-                  let window = try await shareableWindows().first(where: { $0.windowID == id })
-            else { throw Failure.missing }
-            let session = try Session(window: window, pid: pid)
+            guard op == "open", args.count == 4 else { throw Failure.missing }
+            let session: Session
+            if args[2] == "app" {
+                session = try await launchApp(args[3])
+            } else {
+                guard let id = CGWindowID(args[2]), let pid = pid_t(args[3]),
+                      let window = try await shareableWindows().first(where: { $0.windowID == id })
+                else { throw Failure.missing }
+                session = try Session(window: window, pid: pid)
+            }
             try Reply(op: op).write()
             try await serve(session)
         } catch {
