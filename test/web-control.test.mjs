@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { describe, test } from 'node:test'
+import { openWeb } from '../server/web-control.mjs'
+
+async function serve(t, handler, sockets = []) {
+  const server = createServer(handler).listen(0, '127.0.0.1')
+  server.on('upgrade', (req, socket) => {
+    sockets.push(req.url)
+    socket.end()
+  })
+  await once(server, 'listening')
+  t.after(() => server.close())
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+// 브라우저의 DOM이나 디버그 포트를 노출하지 않고 테스트 페이지가 관찰한 이벤트만 받는다.
+async function app(t, device, html, { request, blockedPorts = [], sockets } = {}) {
+  const events = []
+  const url = await serve(
+    t,
+    (req, res) => {
+      if (req.url.startsWith('/event?')) {
+        events.push(JSON.parse(decodeURIComponent(req.url.slice(7))))
+        return res.writeHead(204).end()
+      }
+      if (request?.(req.url, res)) return
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+      <script>
+        function report(...args) {
+          fetch('/event?' + encodeURIComponent(JSON.stringify(args)), { method: 'POST', keepalive: true })
+        }
+      </script>
+      ${html}`)
+    },
+    sockets,
+  )
+  const web = await openWeb({ url, device }, blockedPorts)
+  t.after(() => web.close())
+  async function take(name) {
+    const index = () => events.findIndex(([type]) => type === name)
+    await t.waitFor(() => assert.notEqual(index(), -1, name + ' 이벤트가 없습니다.'), {
+      timeout: 3500,
+      interval: 10,
+    })
+    return events.splice(index(), 1)[0].slice(1)
+  }
+  return { web, take }
+}
+
+function jpegSize(bytes) {
+  assert.ok(Buffer.isBuffer(bytes))
+  assert.equal(bytes.readUInt16BE(), 0xffd8)
+  assert.equal(bytes.readUInt16BE(bytes.length - 2), 0xffd9)
+  const marker = bytes.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.ok(marker > 0)
+  return [bytes.readUInt16BE(marker + 7), bytes.readUInt16BE(marker + 5)]
+}
+
+test('잘못된 URL과 기기, 관리·태블릿 포트와 기본 포트를 Chrome 실행 전에 거절한다', async () => {
+  for (const url of [
+    '잘못된 주소',
+    'file:///invalid',
+    'http://127.0.0.2/',
+    'http://user:password@localhost:3000',
+    'http://localhost:4173',
+    'http://127.0.0.1:4174',
+    'http://[::1]',
+    'https://localhost:443',
+  ]) {
+    await assert.rejects(openWeb({ url, device: 'web' }, [4173, 4174, 80, 443]), /localhost 웹 주소/)
+  }
+  await assert.rejects(openWeb({ url: 'http://localhost:3000', device: 'unknown' }, []), /기기/)
+})
+
+const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: !chrome }, () => {
+  test('화면을 반복해서 받아도 입력 포커스와 한국어·키 입력 상태가 유지된다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `
+      <style>textarea { position:fixed; inset:0; width:100%; height:100% }</style>
+      <textarea></textarea>
+      <script>
+        const field = document.querySelector('textarea')
+        field.oninput = () => report('input', field.value)
+        field.ondblclick = () => report('double')
+        field.oncontextmenu = e => { e.preventDefault(); report('secondary') }
+        field.onpointerup = e => report('up', e.clientX, e.clientY)
+      </script>`,
+    )
+    const center = { x: 0.5, y: 0.5 }
+    const before = await web.frame()
+    assert.deepEqual(jpegSize(before), [1440, 900])
+    await web.input({ type: 'tap', ...center })
+    assert.deepEqual(await take('up'), [720, 450])
+    await Promise.all([web.frame(), web.input({ type: 'text', text: '서울' })])
+    assert.deepEqual(await take('input'), ['서울'])
+    await web.input({ type: 'key', key: 'ArrowLeft' })
+    await web.input({ type: 'key', key: 'Backspace' })
+    assert.deepEqual(await take('input'), ['울'])
+    await web.frame()
+    await web.input({ type: 'text', text: '겨' })
+    assert.deepEqual(await take('input'), ['겨울'])
+    assert.ok(!before.equals(await web.frame()))
+    await web.input({ type: 'drag', ...center, toX: 0.75, toY: 0.8, duration: 80 })
+    assert.deepEqual(await take('up'), [1080, 720])
+    await web.input({ type: 'double', ...center })
+    await take('double')
+    await web.input({ type: 'secondary', ...center })
+    await take('secondary')
+    for (const event of [
+      { type: 'key', key: 'Meta+V' },
+      { type: 'tap', x: -0.1, y: 1 },
+      { type: 'drag', ...center, toX: NaN, toY: 1, duration: 30 },
+      { type: 'scroll', ...center, dx: Infinity, dy: 0 },
+      { type: 'text', text: 42 },
+      { type: 'unknown' },
+    ])
+      await assert.rejects(web.input(event), /웹 입력/)
+    await Promise.all([web.close(), web.close()])
+    await assert.rejects(web.frame(), /종료/)
+    await assert.rejects(web.input({ type: 'tap', ...center }), /종료/)
+  })
+
+  test('휴대폰의 축소된 페이지에서 CSS 픽셀로 스크롤하고 현재 화면을 터치한다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'phone',
+      `
+      <style>body { margin:0; height:5000px; touch-action:none }</style>
+      <script>
+        report('device', devicePixelRatio, visualViewport.width)
+        onscroll = () => report('scroll', scrollY)
+        onpointerdown = e => report('start', e.pointerType, Math.round(e.pageX), Math.round(e.pageY))
+        onpointerup = e => report('end', e.pointerType, Math.round(e.clientX), Math.round(e.clientY))
+      </script>`,
+    )
+    assert.deepEqual(await take('device'), [2, 980])
+    await web.input({ type: 'scroll', x: 0.25, y: 0.25, dx: 0, dy: 250 })
+    assert.deepEqual(await take('scroll'), [250])
+    await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    assert.deepEqual(await take('start'), ['touch', 490, 1310])
+    assert.deepEqual(await take('end'), ['touch', 490, 1060])
+    await Promise.all([
+      web.input({ type: 'drag', x: 0.25, y: 0.25, toX: 0.75, toY: 0.75, duration: 100 }),
+      web.frame(),
+    ])
+    assert.deepEqual(await take('start'), ['touch', 245, 780])
+    assert.deepEqual(await take('end'), ['touch', 735, 1591])
+  })
+
+  test('태블릿 DPR을 유지하고 같은 출처의 링크와 뒤로·앞으로·새로고침을 처리한다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'tablet',
+      `
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <a href="/redirect" style="position:fixed;inset:0">이동</a>
+      <script>
+        onpageshow = () => {
+          const count = Number(sessionStorage.getItem('visits')) + 1
+          sessionStorage.setItem('visits', count)
+          report('load', location.pathname, devicePixelRatio, count)
+        }
+      </script>`,
+      {
+        request: (path, res) => path === '/redirect' && res.writeHead(302, { Location: '/next' }).end(),
+      },
+    )
+    assert.deepEqual(await take('load'), ['/', 2, 1])
+    assert.deepEqual(jpegSize(await web.frame()), [2048, 2732])
+    await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    assert.deepEqual(await take('load'), ['/next', 2, 2])
+    for (const [type, path, count] of [
+      ['back', '/', 3],
+      ['forward', '/next', 4],
+      ['reload', '/next', 5],
+    ]) {
+      await web.input({ type })
+      assert.deepEqual(await take('load'), [path, 2, count])
+    }
+  })
+
+  test('첫 문서가 허용 목록 밖의 다른 로컬 출처로 이동하면 세션을 열지 않는다', async (t) => {
+    const hit = t.mock.fn()
+    const other = await serve(t, (req, res) => {
+      hit()
+      res.end()
+    })
+    const url = await serve(t, (req, res) => res.writeHead(302, { Location: other }).end())
+    await assert.rejects(openWeb({ url, device: 'web' }, []), /화면을 열지 못했습니다/)
+    assert.equal(hit.mock.callCount(), 0)
+  })
+
+  test('선택한 포트의 WebSocket만 허용하고 다른 포트 요청과 리디렉션, 팝업을 막는다', async (t) => {
+    const requests = []
+    const sockets = []
+    const other = await serve(
+      t,
+      (req, res) => {
+        requests.push(req.url)
+        res.end()
+      },
+      requests,
+    )
+    const { web, take } = await app(
+      t,
+      'web',
+      `
+      <button style="position:fixed;inset:0">탭</button>
+      <script>
+        const connect = url => new Promise(resolve => new WebSocket(url).onerror = resolve)
+        Promise.allSettled([
+          connect('ws://' + location.host + '/dev'),
+          connect('${other.replace('http:', 'ws:')}/socket'),
+          fetch('${other}/api'),
+          fetch('/redirect'),
+        ])
+          .then(() => report('done', window.open('/popup') === null))
+        let count = 0
+        document.querySelector('button').onclick = () => {
+          if (++count === 1) location.href = '${other}/away'
+          else if (count === 2) location.href = '/redirect'
+          else report('stay', location.pathname)
+        }
+      </script>`,
+      {
+        sockets,
+        blockedPorts: [Number(new URL(other).port)],
+        request(path, res) {
+          if (path === '/redirect') return res.writeHead(302, { Location: other + '/away' }).end()
+          if (path === '/popup') {
+            requests.push(path)
+            return res.end('팝업')
+          }
+        },
+      },
+    )
+    assert.deepEqual(await take('done'), [true])
+    for (let i = 0; i < 3; i++) {
+      await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+      await web.frame()
+    }
+    assert.deepEqual(await take('stay'), ['/'])
+    assert.deepEqual(sockets, ['/dev'])
+    assert.deepEqual(requests, [])
+  })
+})
