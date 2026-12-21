@@ -26,60 +26,104 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.live {
-  padding: max(12px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
-    max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
-  gap: 12px;
-  touch-action: none;
+
+.top div.brand {
+  display: flex;
+  align-items: center;
 }
 .live-title {
-  gap: 9px;
-  font-size: 15px;
+  margin-left: 8px;
+  white-space: nowrap;
+  font-size: 14px;
 }
-.live-title svg {
-  color: var(--lavender);
-}
-.live-title span {
-  font-size: 13px;
-  color: var(--muted);
-  padding-left: 10px;
-  border-left: 1px solid var(--rule);
+.live-actions .action:first-child {
+  background: #373841;
 }
 .screen {
   position: relative;
-  min-height: 0;
-  flex: 1;
   width: 100%;
+  height: 100%;
 }
-.live .screen img {
+.screen img {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: contain;
   touch-action: none;
   -webkit-user-drag: none;
   -webkit-touch-callout: none;
+  outline-offset: -2px;
+}
+.screen img:focus-visible {
+  outline: 2px solid var(--lavender);
 }
 .controllable {
   cursor: pointer;
 }
-.remote-tools,
-.remote-keyboard {
+.remote-panel .remote-tools,
+.remote-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.remote-nav {
+  display: flex;
+  gap: 4px;
+}
+.remote-panel .remote-nav {
+  grid-column: 1/-1;
+  padding-bottom: 10px;
+}
+.remote-panel .remote-nav button {
+  flex: 1;
+}
+.remote-panel button {
+  padding: 0 5px;
+  font-size: 13px;
+  background: #313239;
+  gap: 5px;
+}
+.remote-panel button[aria-pressed='true'] {
+  background: #4c416e;
+}
+.remote-panel button svg {
+  width: 17px;
+}
+.remote-panel .remote-tools .action:last-child {
+  grid-column: 1/-1;
+}
+.remote-dock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  position: absolute;
+  inset: auto 10px 72px;
+  gap: 6px;
+  z-index: 2;
+}
+.remote-dock > * {
+  pointer-events: auto;
   border-radius: 12px;
   background: var(--panel);
   padding: 5px;
   gap: 3px;
+  border: 1px solid var(--rule);
+  box-shadow: 0 4px 12px #0003;
 }
-.remote-tools button,
-.remote-keyboard button {
-  height: 40px;
-}
-.live-actions {
-  gap: 16px;
+.remote-dock .remote-tools {
   max-width: 100%;
-  justify-content: center;
+  overflow: auto;
+  touch-action: pan-x;
 }
-.live .live-actions .primary {
-  height: 48px;
+.remote-dock .remote-tools .action {
+  padding-inline: 10px;
+}
+.waiting {
+  cursor: default;
+  max-height: 100%;
+  overflow-y: auto;
+  touch-action: pan-y;
 }
 .live-error {
   position: absolute;
@@ -134,39 +178,74 @@
     padding: 0 9px;
   }
 }
-@media (max-width: 750px) {
-  .live-actions {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .remote-tools {
-    max-width: 100%;
-    overflow: auto;
-    touch-action: pan-x;
-  }
-  .remote-tools .icon,
-  .remote-keyboard .icon {
-    width: 34px;
-  }
-  .remote-tools b {
-    margin: 0 3px;
-  }
-  .remote-tools .action {
-    padding: 0 7px;
-  }
-  .live {
-    padding-inline: 10px;
-    gap: 8px;
-  }
-  .remote-keyboard .icon:nth-last-child(-n + 2),
-  .live-title span {
-    display: none;
-  }
-  .top .action.resume span {
+
+@media (min-width: 760px) and (max-width: 815px) {
+  .top:has(.resume) .filename {
     display: none;
   }
 }
-
+@media (max-width: 930px) {
+  .top .live-actions .action.primary {
+    width: auto;
+    padding-inline: 12px;
+  }
+  .remote-dock .remote-tools .action span {
+    display: none;
+  }
+  .remote-dock .remote-tools button {
+    width: 34px;
+    padding: 0;
+  }
+  .remote-keyboard .icon {
+    width: 32px;
+  }
+}
+@media (max-width: 750px) {
+  .top .action.resume span {
+    display: none;
+  }
+  .remote-keyboard .icon:nth-last-child(-n + 2) {
+    display: none;
+  }
+  .remote-dock {
+    bottom: 64px;
+  }
+}
+@media (max-width: 580px) {
+  .top:has(.live-actions) .live-title {
+    display: none;
+  }
+  .top .live-actions {
+    gap: 3px;
+  }
+  .top .live-actions .action.primary {
+    font-size: 12px;
+    padding-inline: 7px;
+    gap: 4px;
+  }
+  .remote-dock .remote-tools button {
+    width: 30px;
+    height: 35px;
+  }
+}
+@media (max-width: 375px) {
+  .top:has(.live-actions) .brand {
+    display: none;
+  }
+}
+@media (min-width: 380px) and (max-width: 750px) {
+  .app .top .action.resume {
+    padding-inline: 6px;
+    width: auto;
+  }
+  .app .top .action.resume svg {
+    display: none;
+  }
+  .app .top .action.resume span {
+    display: inline;
+    white-space: nowrap;
+  }
+}
 .wait-actions {
   display: flex;
   justify-content: center;
@@ -174,6 +253,7 @@
   gap: 10px;
 }
 .live .changed-preview {
+  max-width: 100%;
   max-height: 48dvh;
   display: block;
   margin: 0 auto 20px;

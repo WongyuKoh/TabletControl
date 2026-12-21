@@ -14,6 +14,7 @@ import {
   SquareStack,
 } from 'lucide-react'
 import { type Device, devices } from './example'
+import type { Live } from './Live'
 import { Button } from './controls'
 import {
   clamp,
@@ -36,6 +37,8 @@ import {
 
 const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor, original: Scan }
 type Props = {
+  live?: Live
+  switching?: boolean
   onPaint: (node: HTMLCanvasElement) => void
   groups: LayerStack
   actions: React.ReactNode
@@ -89,6 +92,8 @@ export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: 
   )
 }
 export function Board({
+  live,
+  switching,
   onPaint,
   groups,
   actions,
@@ -100,7 +105,7 @@ export function Board({
   penOnly,
   copyMode,
   tolerance,
-  device,
+  device: editorDevice,
   onDevice,
   selected,
   select,
@@ -123,13 +128,14 @@ export function Board({
   const touches = useRef(new Map<number, Pt>())
   const pinch = useRef<{ center: Pt; len: number; initial: View } | undefined>(undefined)
   const [space, setSpace] = useState(false)
-  const base = doc.base
-  const { width, height } = base
+  const device = live?.frame ? live.device : editorDevice
+  const { width, height } = live?.frame ?? doc.base
   const phone = device === 'phone' || device === 'tablet'
   const chrome = device === 'web' || device === 'desktop'
   const natural = devices[device]
   const aspect = device === 'original' ? width / height : natural.width / natural.height
-  const availableH = Math.max(20, bounds.height - (chrome ? 54 : 38))
+  // Fit leaves room for controls. The full workspace remains available when panning or zooming.
+  const availableH = Math.max(20, bounds.height - (chrome ? 172 : 154))
   const availableW = Math.max(20, bounds.width - (bounds.width > 850 ? 88 : 32))
   const frameW = Math.min(availableW, availableH * aspect) * view.z,
     frameH = frameW / aspect
@@ -142,6 +148,10 @@ export function Board({
     return () => observer.disconnect()
   }, [])
   useEffect(() => {
+    if (live) {
+      setSpace(false)
+      return
+    }
     function key(e: KeyboardEvent) {
       if (e.code === 'Space' && e.target === document.body) {
         e.preventDefault()
@@ -159,21 +169,26 @@ export function Board({
       window.removeEventListener('keydown', key)
       window.removeEventListener('blur', blur)
     }
-  }, [])
+  }, [!!live])
   function cancel() {
     gesture.current = undefined
     draft.current = undefined
     setMarquee(undefined)
     setPreview(undefined)
   }
+  const previousDevice = useRef(device)
   useLayoutEffect(() => {
-    setView(reset)
+    if (live?.waiting) return
+    if (previousDevice.current !== device) setView(reset)
+    previousDevice.current = device
+  }, [device, !!live?.waiting])
+  useLayoutEffect(() => {
     cancel()
-  }, [base, device])
+    touches.current.clear()
+    pinch.current = undefined
+  }, [tool, doc, original, !!live, device])
   useLayoutEffect(() => {
-    cancel()
-  }, [tool, doc, original])
-  useLayoutEffect(() => {
+    if (!canvas.current) return
     const layers = preview
       ? doc.layers.some((l) => l.id === preview.id)
         ? doc.layers.map((l) => (l.id === preview.id ? preview : l))
@@ -181,14 +196,14 @@ export function Board({
       : doc.layers
     render(canvas.current!, { ...doc, layers }, original, groups)
     onPaint(canvas.current!)
-  }, [doc, preview, original, onPaint, groups])
+  }, [doc, preview, original, onPaint, groups, !!live])
   function local(x: number, y: number, pressure: number): Pt {
     const r = canvas.current!.getBoundingClientRect()
     return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]
   }
   function stagePoint(e: { clientX: number; clientY: number }): Pt {
     const r = stage.current!.getBoundingClientRect()
-    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2, 0.5]
+    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2 - (chrome ? 16 : 0), 0.5]
   }
   function magnify(ratio: number, p: Pt = [0, 0, 0.5], initial = view, q = p) {
     const z = clamp(initial.z * ratio, 0.2, 8)
@@ -200,6 +215,8 @@ export function Board({
   }
   function begin(e: PE) {
     if (e.button !== 0 && e.button !== 1 && e.button !== 5) return
+    if (switching || (e.target as Element).closest('button, .viewbar, .waiting, input')) return
+    if (live && e.button !== 1 && (e.target as Element).closest('.screen')) return
     const stageEl = stage.current!
     const origin = stagePoint(e)
     if (e.pointerType === 'touch') {
@@ -218,6 +235,10 @@ export function Board({
       cancel()
     }
     stageEl.setPointerCapture(e.pointerId)
+    if (live) {
+      gesture.current = { mode: 'hand', id: e.pointerId, start: origin, origin, points: [], initial: view }
+      return
+    }
     const start = local(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure : 0.5)
     const [x, y] = start
     let mode: Gesture['mode'] =
@@ -258,12 +279,12 @@ export function Board({
     if (!g || g.id !== e.pointerId) return
     const { mode, start, origin, initial, item, points } = g
     const screen = stagePoint(e)
-    const end = local(e.clientX, e.clientY, e.pressure || 0.5)
-    let next: Layer
     if (mode === 'hand') {
       setView({ ...initial, x: initial.x + screen[0] - origin[0], y: initial.y + screen[1] - origin[1] })
       return
     }
+    const end = local(e.clientX, e.clientY, e.pressure || 0.5)
+    let next: Layer
     if (item) {
       const center: Pt = [item.x + item.w / 2, item.y + item.h / 2, 0.5]
       if (mode === 'rotate') {
@@ -299,7 +320,7 @@ export function Board({
     if (touches.current.size < 2) pinch.current = undefined
     const g = gesture.current
     if (!g || g.id !== e.pointerId) return
-    if (e.type === 'pointerup') {
+    if (e.type === 'pointerup' && g.mode !== 'hand' && !live) {
       const end = local(e.clientX, e.clientY, 0.5)
       if (g.mode === 'region' || g.mode === 'mosaic') {
         const r = box(g.start, end)
@@ -312,7 +333,7 @@ export function Board({
           commit({ ...doc, layers: [...doc.layers, ...parts] }, parts.at(-1)?.id)
           choose('select')
         }
-      } else if (g.mode !== 'hand') {
+      } else {
         if (!g.item || distance(end, g.start) > 0.5) update(e)
         const l = draft.current
         if (l)
@@ -329,63 +350,99 @@ export function Board({
   }
   const style = (r: Rect) => ({ width: r.w * zoom, height: r.h * zoom, left: r.x * zoom, top: r.y * zoom })
   return (
-    <main className="workspace">
-      <div className="viewbar">
-        <DeviceBar {...{ device, onDevice }} />
-        {actions}
-      </div>
+    <main
+      className={'workspace' + (live ? ' live' : '')}
+      role={live ? 'region' : undefined}
+      aria-label={live ? '공유 화면' : undefined}
+    >
       <div
         ref={stage}
-        className={'stage ' + (space || tool === 'hand' ? 'pan' : tool === 'select' ? 'move' : '')}
+        className={'stage ' + (live || space || tool === 'hand' ? 'pan' : tool === 'select' ? 'move' : '')}
         onPointerDown={begin}
         onPointerMove={update}
         onPointerUp={finish}
         onPointerCancel={finish}
         onLostPointerCapture={finish}
         onContextMenu={(e) => e.preventDefault()}
-        onWheel={(e) => magnify(Math.exp(-e.deltaY * 0.0015), stagePoint(e))}
+        onWheel={(e) => {
+          if (!(e.target as Element).closest('.viewbar,.waiting'))
+            magnify(Math.exp(-e.deltaY * 0.0015), stagePoint(e))
+        }}
       >
-        <div
-          className={'device ' + device}
-          style={{ width: frameW, height: frameH, transform: 'translate(' + view.x + 'px,' + view.y + 'px)' }}
-        >
-          {chrome && (
-            <div className="titlebar">
-              <i />
-              <i />
-              <i />
-              <span>{device === 'web' ? (doc.sample ? 'altura.example' : doc.name) : doc.name}</span>
+        {live?.waiting ?? (
+          <div
+            className={'device ' + device}
+            style={{
+              width: frameW,
+              height: frameH,
+              transform: 'translate(' + view.x + 'px,' + view.y + 'px)',
+            }}
+          >
+            <div className="viewbar">
+              {(!live || live.onDevice) && (
+                <fieldset disabled={switching || live?.deviceDisabled} className="device-options">
+                  <DeviceBar device={device} onDevice={live?.onDevice ?? onDevice} />
+                </fieldset>
+              )}
+              {live?.collaboration || actions}
             </div>
-          )}
-          <div className={'viewport ' + (phone ? 'rounded' : '')}>
-            <div className="art" style={{ width: width * zoom, height: height * zoom }}>
-              <canvas aria-label="디자인 편집 화면" ref={canvas} />
-              {marquee && <div className="marquee" style={style(marquee)} />}
-              {selectedVisible && (
-                <div
-                  className="selection"
-                  style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
-                  data-handle="drag"
-                >
-                  <i />
-                  <i />
-                  <i />
-                  <span className="rotate" data-handle="rotate">
-                    <RotateCw size={15} />
-                  </span>
-                  <span className="scale" data-handle="scale">
-                    <Maximize2 size={14} />
-                  </span>
+            {chrome && (
+              <div className="titlebar">
+                <i />
+                <i />
+                <i />
+                <span>{live?.title ?? (device === 'web' && doc.sample ? 'altura.example' : doc.name)}</span>
+              </div>
+            )}
+            <div className={'viewport ' + (phone ? 'rounded' : '')}>
+              {live ? (
+                live.content
+              ) : (
+                <div className="art" style={{ width: width * zoom, height: height * zoom }}>
+                  <canvas aria-label="디자인 편집 화면" ref={canvas} />
+                  {marquee && <div className="marquee" style={style(marquee)} />}
+                  {selectedVisible && (
+                    <div
+                      className="selection"
+                      style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
+                      data-handle="drag"
+                    >
+                      <i />
+                      <i />
+                      <i />
+                      <span className="rotate" data-handle="rotate">
+                        <RotateCw size={15} />
+                      </span>
+                      <span className="scale" data-handle="scale">
+                        <Maximize2 size={14} />
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-        </div>
+        )}
       </div>
+      {(switching || live?.resizing) && (
+        <div className="switching" role="status">
+          기기 화면을 불러오는 중…
+        </div>
+      )}
+      {live && (
+        <div className="remote-dock">
+          {live.keyboard}
+          {!panelVisible && live.toolButtons}
+        </div>
+      )}
       <div className="viewfooter">
-        <Button label="원본 비교" icon={Columns2} active={original} onClick={() => setOriginal(!original)}>
-          <span>{original ? '수정본 보기' : '원본 비교'}</span>
-        </Button>
+        {live ? (
+          <span />
+        ) : (
+          <Button label="원본 비교" icon={Columns2} active={original} onClick={() => setOriginal(!original)}>
+            <span>{original ? '수정본 보기' : '원본 비교'}</span>
+          </Button>
+        )}
         <div className="zoom">
           <Button label="축소" icon={Minus} onClick={() => magnify(1 / 1.2)} />
           <button className="number" title="확대 초기화" onClick={() => setView(reset)}>

@@ -22,7 +22,7 @@ import {
 import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
 import { Scanner } from './Scanner'
-import { surface } from './model'
+import { surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
 
@@ -437,7 +437,14 @@ export function useLink(notify: (s: string) => void) {
   }
 }
 export type Link = ReturnType<typeof useLink>
-export type Capture = (blob: Blob, name: string, device?: Device) => Promise<void>
+export type WebSource = { id: string } | { url: string }
+export type Capture = (
+  blob: Blob,
+  name: string,
+  device?: Device,
+  source?: WebSource,
+  tool?: Tool,
+) => Promise<void>
 export function Connection({
   direct,
   guide,
@@ -797,7 +804,7 @@ export function Connection({
                               onClick={() =>
                                 run(async () => {
                                   const blob = await link.publish(url, mode)
-                                  await capture(blob, '웹 캡처', mode)
+                                  await capture(blob, '웹 캡처', mode, { url })
                                   close()
                                 })
                               }
@@ -922,14 +929,14 @@ export function Connection({
                   </Button>
                   {(sharing || link.hasFrame || s.control) && (
                     <Button
-                      label="공유 화면 보기"
+                      label={s.control && !s.control.viewOnly ? '화면 조작' : '공유 화면 보기'}
                       icon={Camera}
                       onClick={() => {
                         link.setLive(true)
                         close()
                       }}
                     >
-                      {s.control && !s.control.viewOnly ? '조작 화면 열기' : '공유 화면 보기'}
+                      {s.control && !s.control.viewOnly ? '화면 조작' : '공유 화면 보기'}
                     </Button>
                   )}
                 </div>

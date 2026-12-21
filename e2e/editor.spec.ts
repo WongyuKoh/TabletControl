@@ -255,3 +255,53 @@ test('오른쪽 패널 상태에 따라 하단 버튼의 문구와 동작이 바
   await p.keyboard.press('Escape')
   await expect(btn(p, '패널 접기')).toBeVisible()
 })
+
+test('레이어 복사·잘라내기·붙여넣기는 키보드로 적용하고 입력 필드는 분리한다', async ({ page: p }) => {
+  await p.goto(url)
+  await canvas(p).tap()
+  await count(p, 4)
+  await p.keyboard.press('Control+c')
+  await p.keyboard.press('Control+v')
+  await count(p, 5)
+  await p.keyboard.press('Meta+x')
+  await count(p, 4)
+  await p.keyboard.press('Meta+v')
+  await count(p, 5)
+  await p.keyboard.press('Control+z')
+  await count(p, 4)
+  await btn(p, '텍스트').click()
+  await canvas(p).tap()
+  await p.getByLabel('텍스트 내용').fill('그림')
+  await p.keyboard.press('Control+v')
+  await count(p, 4)
+})
+test('표시 화면과 기기 선택이 함께 이동하고 하단 버튼 사이에서도 그릴 수 있다', async ({ page: p }) => {
+  await p.goto(url)
+  await btn(p, '화면 이동').click()
+  const pos = async () =>
+    Promise.all(['.viewbar', '.device', '.viewfooter'].map(async (x) => (await p.locator(x).boundingBox())!))
+  const [bar, device, footer] = await pos()
+  expect(bar.y + bar.height).toBeLessThan(device.y)
+  const dx = 35,
+    dy = 72
+  await p.mouse.move(device.x + 100, device.y + 70)
+  await p.mouse.down()
+  await p.mouse.move(device.x + 100 + dx, device.y + 70 + dy, { steps: 5 })
+  await p.mouse.up()
+  const [after, frame, bottom] = await pos()
+  expect(after.x - bar.x).toBeCloseTo(dx)
+  expect(after.y - bar.y).toBeCloseTo(dy)
+  expect(frame.y - device.y).toBeCloseTo(dy)
+  expect(bottom.y).toBe(footer.y)
+  await btn(p, '확대').click()
+  await btn(p, '펜').click()
+  const left = (await btn(p, '원본 비교').boundingBox())!
+  const zoom = (await p.locator('.zoom').boundingBox())!
+  const x = (left.x + left.width + zoom.x) / 2,
+    y = zoom.y + zoom.height / 2
+  expect(await p.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, [x, y])).toBe('CANVAS')
+  await p.mouse.click(x, y)
+  await count(p, 4)
+  await btn(p, '화면에 맞추기').click()
+  await count(p, 4)
+})

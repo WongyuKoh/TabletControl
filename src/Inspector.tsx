@@ -65,13 +65,29 @@ const tips: Partial<Record<Tool, string>> = {
   mosaic: '가릴 부분을 사각형으로 지정하세요.',
   eraser: '원본은 그대로 두고 그 위에 추가한 내용을 지웁니다.',
 }
-export function Toolbar({ tool, choose }: { tool: Tool; choose: (t: Tool) => void }) {
+export function Toolbar({
+  tool,
+  choose,
+  disabled,
+}: {
+  tool?: Tool
+  choose: (t: Tool) => void
+  disabled?: boolean
+}) {
   return (
     <nav aria-label="편집 도구" className="toolbar">
       {groups.map((g, i) => (
         <div key={i}>
           {g.map((t) => (
-            <Button label={titles[t]} icon={icons[t]} key={t} active={tool === t} onClick={() => choose(t)} />
+            <Button
+              label={titles[t]}
+              icon={icons[t]}
+              key={t}
+              disabled={disabled}
+              title={tool ? titles[t] : '화면 고정 후 ' + titles[t]}
+              active={tool === t}
+              onClick={() => choose(t)}
+            />
           ))}
         </div>
       ))}

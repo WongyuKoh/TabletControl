@@ -42,6 +42,7 @@ export type Doc = {
   layers: Layer[]
   sample?: boolean
   pristine?: boolean
+  webControl?: string
   syncedLayer?: string
 }
 export const defaults: Ink = { color: '#ff535e', size: 8, opacity: 1, fill: false, pressure: true }

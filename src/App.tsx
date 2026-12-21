@@ -46,8 +46,9 @@ import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
 import { TeamDialog, People } from './Team'
 import { useTeam } from './useTeam'
-import { Connection, reason, request, useLink } from './Link'
-import { Live } from './Live'
+import { Connection, reason, request, useLink, type WebSource } from './Link'
+import { useLive, changeWebDevice } from './Live'
+import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
@@ -144,6 +145,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     },
     notify,
   )
+  const live = useLive(link, team, guide, capture, notify)
+  const [switching, setSwitching] = useState(false)
+  // Keep one-shot URLs local to this tab, out of saved documents and shared boards.
+  const captureUrls = useRef(new WeakMap<Doc['base'], string>())
+  const copiedLayer = useRef<Layer | undefined>(undefined)
   const canWrite =
     link.session.enabled && !link.participant && (!link.session.autoPaste || !link.session.pasteTarget)
   const shortcut = link.host && !link.session.control && !link.sharing && link.shortcuts[0]
@@ -260,16 +266,16 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     layers.splice(i + n, 0, selected)
     commit({ ...doc, layers }, selected.id)
   }
-  function duplicate() {
-    if (!selected) return
+  function duplicate(source = selected) {
+    if (!source) return
     const l = {
-      ...selected,
+      ...source,
       id: uid(),
-      x: selected.x + 24,
-      y: selected.y + 24,
+      x: source.x + 24,
+      y: source.y + 24,
       locked: false,
       hidden: false,
-      name: selected.name + ' 복사',
+      name: source.name + ' 복사',
     }
     commit({ ...doc, layers: [...doc.layers, l] }, l.id)
     setTool('select')
@@ -289,7 +295,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     setTool(t)
     if (t === 'region' && !panelVisible) notify('옮길 부분을 드래그해 선택한 뒤 끌어 놓으세요.')
   }
-  async function capture(blob: Blob, name: string, d?: Device) {
+  async function capture(blob: Blob, name: string, d?: Device, source?: WebSource, nextTool: Tool = 'pen') {
     const base = await loadFile(blob)
     const ratio = base.width / base.height
     const frame =
@@ -301,8 +307,10 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           : ratio > 1.4 && ratio < 1.75
             ? 'desktop'
             : 'original')
-    commit({ base, name, layers: [] }, undefined, frame)
-    choose('pen')
+    if (source && 'url' in source) captureUrls.current.set(base, source.url)
+    const webControl = source && 'id' in source ? source.id : undefined
+    commit({ base, name, layers: [], webControl }, undefined, frame)
+    choose(nextTool)
   }
   async function importPicture(f: File, add: boolean) {
     try {
@@ -323,7 +331,37 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
   }
   async function onDevice(d: Device) {
-    if (d === device) return
+    if (d === device || switching) return
+    const url = captureUrls.current.get(doc.base)
+    const source: WebSource | undefined = doc.webControl ? { id: doc.webControl } : url ? { url } : undefined
+    if (source && d !== 'original' && !team.active) {
+      setSwitching(true)
+      try {
+        let response: Response
+        if ('id' in source) {
+          // Only the source explicitly confirmed for this capture may be resized.
+          if (!link.session.enabled || link.participant)
+            throw Error('Mac에 다시 연결한 뒤 화면 조작을 시작하세요.')
+          await changeWebDevice(link.session.token, source.id, d)
+          response = await request('frame', link.session.token)
+          if (
+            response.headers.get('X-Control-Id') !== source.id ||
+            response.headers.get('X-Control-Device') !== d
+          )
+            throw Error('조작할 화면이 바뀌었습니다. 화면 조작에서 확인하세요.')
+        } else {
+          response = await request('preview', link.session.token, 'POST', { url: source.url, device: d })
+        }
+        await capture(await response.blob(), doc.name, d, source)
+        if (doc.layers.length)
+          notify('새 기기 화면을 가져왔습니다. 실행 취소로 이전 그림을 복원할 수 있습니다.')
+      } catch (e) {
+        notify(reason(e))
+      } finally {
+        setSwitching(false)
+      }
+      return
+    }
     if (doc.pristine && !warn) {
       const fresh = await example(d)
       setHistory({ back: [], forward: [], current: { doc: fresh, device: d } })
@@ -384,15 +422,40 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (displayOpen || guideOpen || dialog || link.live || e.target instanceof HTMLInputElement) return
-      const key = e.key.toLowerCase()
+      if (
+        displayOpen ||
+        guideOpen ||
+        dialog ||
+        link.live ||
+        switching ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        (e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.matches('input,textarea,select')))
+      )
+        return
+      const key = shortcutKey(e)
       if (e.metaKey || e.ctrlKey) {
+        if (e.altKey) return
+        if ((key === 'c' || key === 'x') && !e.shiftKey && selected && !original) {
+          e.preventDefault()
+          if (key === 'x' && selected.locked) return notify('잠긴 레이어는 잘라낼 수 없습니다.')
+          copiedLayer.current = selected
+          if (key === 'x') remove()
+          notify(key === 'c' ? '레이어를 복사했습니다.' : '레이어를 잘라냈습니다.')
+          return
+        }
+        if (key === 'v' && !e.shiftKey && copiedLayer.current && !original) {
+          e.preventDefault()
+          duplicate(copiedLayer.current)
+          return
+        }
         if (!['z', 'y', 'd', 's', 'o'].includes(key)) return
         e.preventDefault()
         if (key === 'z' || key === 'y') moveHistory(e.shiftKey || key === 'y')
         if (key === 'd') duplicate()
         if (key === 's' && !original) void send(true)
-        if (key === 'o') openFile(false)
+        if (key === 'o' && !team.active) openFile(false)
       } else if (key === 'escape') {
         select(undefined)
         setWide(false)
@@ -421,14 +484,23 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
     function paste(e: ClipboardEvent) {
       const f = e.clipboardData?.files[0]
-      if (!displayOpen && !guideOpen && !dialog && !link.live && f?.type.startsWith('image/')) {
+      if (!displayOpen && !guideOpen && !dialog && !link.live && !switching && f?.type.startsWith('image/')) {
         e.preventDefault()
         void importPicture(f, false)
       }
     }
+    function clearLayer() {
+      copiedLayer.current = undefined
+    }
+    window.addEventListener('copy', clearLayer)
+    window.addEventListener('cut', clearLayer)
+    window.addEventListener('blur', clearLayer)
     window.addEventListener('keydown', keydown)
     window.addEventListener('paste', paste)
     return () => {
+      window.removeEventListener('copy', clearLayer)
+      window.removeEventListener('cut', clearLayer)
+      window.removeEventListener('blur', clearLayer)
       window.removeEventListener('keydown', keydown)
       window.removeEventListener('paste', paste)
     }
@@ -440,6 +512,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
+        if (live || switching) return
         const f = e.dataTransfer.files[0]
         if (f?.type.startsWith('image/')) void importPicture(f, false)
       }}
@@ -455,111 +528,139 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           e.target.value = ''
         }}
       />
-      <header className="top" inert={link.live} aria-hidden={link.live || undefined}>
-        <button className="brand" aria-label="파일 메뉴" onClick={() => setDialog('file')}>
-          <img src="/icon.svg" alt="" />
-          <span>TabletControl</span>
-        </button>
-        <b />
-        <button className="filename" aria-label="화면 가져오기" onClick={() => setDialog('file')}>
-          <span>{doc.name}</span>
-          {doc.sample && <small>예시</small>}
-          <ChevronDown size={16} />
-        </button>
-        <div className="history">
-          <Button label="실행 취소" icon={Undo2} disabled={!back.length} onClick={() => moveHistory(false)} />
-          <Button
-            label="다시 실행"
-            icon={Redo2}
-            disabled={!forward.length}
-            onClick={() => moveHistory(true)}
-          />
-        </div>
-        <div className="spacer" />
-        <Button
-          label="펜 전용 모드"
-          icon={PenLine}
-          active={penOnly}
-          className="stylus"
-          onClick={() => {
-            setPenOnly(!penOnly)
-            localStorage.setItem('penOnly', penOnly ? '0' : '1')
-            notify(
-              penOnly ? '손가락으로도 그릴 수 있습니다.' : '펜으로만 그립니다. 손가락으로 화면을 이동하세요.',
-            )
-          }}
-        >
-          <span>펜 전용</span>
-        </Button>
-        <Button label="연결 가이드" className="guide-button" icon={BookOpen} onClick={guide}>
-          <span>연결 가이드</span>
-        </Button>
-        {!link.live && displayControls}
-        {link.session.enabled &&
-          (link.lastControl || (link.session.control && !link.session.control.viewOnly) ? (
+      <header className="top" inert={switching}>
+        {live ? (
+          <>
+            <div className="brand">
+              <img src="/icon.svg" alt="TabletControl" />
+              <span>TabletControl</span>
+            </div>
+            <strong className="live-title">{live.title}</strong>
+            <div className="spacer" />
+          </>
+        ) : (
+          <>
+            <button className="brand" aria-label="파일 메뉴" onClick={() => setDialog('file')}>
+              <img src="/icon.svg" alt="" />
+              <span>TabletControl</span>
+            </button>
+            <b />
+            <button className="filename" aria-label="화면 가져오기" onClick={() => setDialog('file')}>
+              <span>{doc.name}</span>
+              {doc.sample && <small>예시</small>}
+              <ChevronDown size={16} />
+            </button>
+            <div className="history">
+              <Button
+                label="실행 취소"
+                icon={Undo2}
+                disabled={!back.length}
+                onClick={() => moveHistory(false)}
+              />
+              <Button
+                label="다시 실행"
+                icon={Redo2}
+                disabled={!forward.length}
+                onClick={() => moveHistory(true)}
+              />
+            </div>
+            <div className="spacer" />
             <Button
-              label="다시 조작"
-              className="resume"
-              icon={MousePointer2}
-              onClick={() => link.setLive(true)}
+              label="펜 전용 모드"
+              icon={PenLine}
+              active={penOnly}
+              className="stylus"
+              onClick={() => {
+                setPenOnly(!penOnly)
+                localStorage.setItem('penOnly', penOnly ? '0' : '1')
+                notify(
+                  penOnly
+                    ? '손가락으로도 그릴 수 있습니다.'
+                    : '펜으로만 그립니다. 손가락으로 화면을 이동하세요.',
+                )
+              }}
             >
-              <span>다시 조작</span>
+              <span>펜 전용</span>
             </Button>
-          ) : (
-            <Button label="공유 화면" icon={Camera} onClick={() => link.setLive(true)} />
-          ))}
-        <Button
-          label="기기 연결"
-          icon={link.session.enabled ? Wifi : MonitorSmartphone}
-          className={link.session.enabled ? 'connected' : ''}
-          onClick={() => setDialog('connect')}
-        >
-          <span>
-            {link.participant ? (
-              <span className="participant-name">{link.participant.name} · 참여자</span>
-            ) : link.session.control?.viewOnly ? (
-              '공유 중'
-            ) : link.session.control ? (
-              '조작 관리'
-            ) : link.sharing ? (
-              '공유 중'
-            ) : link.session.enabled ? (
-              link.host ? (
-                '연결 관리'
-              ) : (
-                'Mac 연결됨'
-              )
-            ) : link.host ? (
-              '태블릿 연결'
-            ) : (
-              'Mac 연결'
-            )}
-          </span>
-        </Button>
-        <b />
-        <Button label="PNG 저장" icon={Download} disabled={busy || original} onClick={() => send(true)} />
-        {canWrite && (
-          <Button
-            label="T3 Code 문구 작성"
-            className="compose"
-            icon={MessageSquareText}
-            disabled={busy}
-            onClick={() => {
-              setResponse('')
-              setDialog('compose')
-            }}
-          />
+          </>
         )}
-        {!link.participant && (
-          <Button
-            label={link.attachLabel}
-            icon={link.copyOnly ? Copy : Paperclip}
-            className="primary attach"
-            disabled={busy || original}
-            onClick={() => send()}
-          >
-            <span>{busy ? '처리 중' : link.attachLabel}</span>
+        {!live?.waiting && (
+          <Button label="연결 가이드" className="guide-button" icon={BookOpen} onClick={guide}>
+            <span>연결 가이드</span>
           </Button>
+        )}
+        {displayControls}
+        {live ? (
+          live.actions
+        ) : (
+          <>
+            {link.session.enabled &&
+              (link.lastControl || (link.session.control && !link.session.control.viewOnly) ? (
+                <Button
+                  label="화면 조작"
+                  className="resume"
+                  icon={MousePointer2}
+                  onClick={() => link.setLive(true)}
+                >
+                  <span>화면 조작</span>
+                </Button>
+              ) : (
+                <Button label="공유 화면" icon={Camera} onClick={() => link.setLive(true)} />
+              ))}
+            <Button
+              label="기기 연결"
+              icon={link.session.enabled ? Wifi : MonitorSmartphone}
+              className={link.session.enabled ? 'connected' : ''}
+              onClick={() => setDialog('connect')}
+            >
+              <span>
+                {link.participant ? (
+                  <span className="participant-name">{link.participant.name} · 참여자</span>
+                ) : link.session.control?.viewOnly ? (
+                  '공유 중'
+                ) : link.session.control ? (
+                  '조작 관리'
+                ) : link.sharing ? (
+                  '공유 중'
+                ) : link.session.enabled ? (
+                  link.host ? (
+                    '연결 관리'
+                  ) : (
+                    'Mac 연결됨'
+                  )
+                ) : link.host ? (
+                  '태블릿 연결'
+                ) : (
+                  'Mac 연결'
+                )}
+              </span>
+            </Button>
+            <b />
+            <Button label="PNG 저장" icon={Download} disabled={busy || original} onClick={() => send(true)} />
+            {canWrite && (
+              <Button
+                label="T3 Code 문구 작성"
+                className="compose"
+                icon={MessageSquareText}
+                disabled={busy}
+                onClick={() => {
+                  setResponse('')
+                  setDialog('compose')
+                }}
+              />
+            )}
+            {!link.participant && (
+              <Button
+                label={link.attachLabel}
+                icon={link.copyOnly ? Copy : Paperclip}
+                className="primary attach"
+                disabled={busy || original}
+                onClick={() => send()}
+              >
+                <span>{busy ? '처리 중' : link.attachLabel}</span>
+              </Button>
+            )}
+          </>
         )}
         <Button
           label="속성 패널"
@@ -571,9 +672,15 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           }}
         />
       </header>
-      <div className="body" inert={link.live} aria-hidden={link.live || undefined}>
-        <Toolbar {...{ tool, choose }} />
+      <div className="body" inert={switching}>
+        <Toolbar
+          tool={live ? undefined : tool}
+          disabled={live && !live.canFreeze}
+          choose={live ? (next) => void live.freeze(next) : choose}
+        />
         <Board
+          live={live}
+          switching={switching}
           groups={team.visible}
           actions={
             <>
@@ -647,34 +754,37 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             notify(color.toUpperCase() + ' 색상을 펜에 적용했습니다.')
           }}
         />
-        {panelVisible && (
-          <Inspector
-            people={team.active && <People team={team} take={take} />}
-            {...{
-              tool,
-              ink,
-              change,
-              doc,
-              selected,
-              patch,
-              move,
-              duplicate,
-              remove,
-              copyMode,
-              setCopyMode,
-              tolerance,
-              setTolerance,
-            }}
-            select={(l) => {
-              select(l.id)
-              choose('select')
-            }}
-            add={() => openFile(true)}
-            edit={() => {
-              if (selected) addText([selected.x, selected.y, 0.5], selected)
-            }}
-          />
-        )}
+        {panelVisible &&
+          (live ? (
+            live.inspector
+          ) : (
+            <Inspector
+              people={team.active && <People team={team} take={take} />}
+              {...{
+                tool,
+                ink,
+                change,
+                doc,
+                selected,
+                patch,
+                move,
+                duplicate: () => duplicate(),
+                remove,
+                copyMode,
+                setCopyMode,
+                tolerance,
+                setTolerance,
+              }}
+              select={(l) => {
+                select(l.id)
+                choose('select')
+              }}
+              add={() => openFile(true)}
+              edit={() => {
+                if (selected) addText([selected.x, selected.y, 0.5], selected)
+              }}
+            />
+          ))}
       </div>
       {message && (
         <button role="status" className="toast" onClick={() => setMessage('')}>
@@ -687,9 +797,14 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           {...{ link, close, capture, device, guide, displaySettings }}
         />
       )}
-      {link.live && <Live {...{ link, capture, guide, team, displayControls }} />}
       {dialog === 'team' && (
-        <TeamDialog link={link} team={team} close={close} connect={() => setDialog('connect')} />
+        <TeamDialog
+          freeze={live?.canFreeze ? live.freeze : undefined}
+          link={link}
+          team={team}
+          close={close}
+          connect={() => setDialog('connect')}
+        />
       )}
       {dialog === 'compose' && (
         <Modal title="T3 Code 문구 작성" close={close}>
@@ -833,7 +948,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         <Modal title="사용 방법" close={close}>
           <p>
             ① Mac에서 웹 또는 앱 조작을 시작하세요. 태블릿에서 직접 조작하다가 펜 버튼으로 화면을 고정하고,
-            다시 조작을 눌러 돌아갑니다.
+            화면 조작을 눌러 돌아갑니다.
           </p>
           <p>
             ② ‘영역 옮기기’로 버튼을 감싼 뒤 드래그하세요. 빈자리는 왼쪽 위 픽셀 색으로 채웁니다. 펜과 도형은
@@ -847,9 +962,10 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             ④ Mac에서 이미지를 받을 앱의 입력창을 클릭한 뒤 태블릿에서 첨부하세요. 클립보드의 내용이 이미지로
             바뀝니다. 메시지는 직접 전송하세요.
           </p>
+          <p>F 패널 접기·펼치기 · V 선택 · M 영역 옮기기 · P 펜 · E 지우개 · T 텍스트</p>
           <p>
-            단축키는 F 패널 접기·펼치기, V 선택, M 영역 옮기기, P 펜, E 지우개, T 텍스트, ⌘Z 실행 취소, ⌘D
-            복제, ⌘S PNG 저장입니다.
+            Ctrl 또는 ⌘를 누른 채로 C 복사 · X 잘라내기 · V 붙여넣기 · Z 실행 취소 · Shift+Z 다시 실행 · D
+            복제 · S PNG 저장을 사용할 수 있습니다. 복사와 잘라내기는 선택한 레이어에 적용됩니다.
           </p>
         </Modal>
       )}

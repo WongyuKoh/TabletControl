@@ -76,7 +76,7 @@ test.beforeEach(async ({ page, request }) => {
     } else
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
    <meta name="viewport" content="width=device-width,initial-scale=1">
-   <style>body{margin:0;height:320vh;background:#74d3cb}input,button{width:100%;border:0;height:25vh;display:block;box-sizing:border-box;text-align:center;font-size:30px}button{background:#c7b0ed}</style>
+   <style>body{margin:0;height:320vh;background:#74d3cb}input,button{width:100%;border:0;height:25vh;display:block;box-sizing:border-box;text-align:center;font-size:30px}button{background:#c7b0ed}@media(max-width:500px){button{background:#f03a34}}</style>
    <button>화면 변경</button><input placeholder="검색"><script>
     let clicks=0
     function send(){fetch('/state',{method:'POST',body:JSON.stringify({clicks,text:document.querySelector('input').value,scroll:scrollY})})}
@@ -115,11 +115,21 @@ test('앱 조작 좌표 및 스와이프, 편집 중 입력 격리와 조작 재
   await expect(secondary.getByText('조작 관리')).toBeVisible()
   await secondary.close({ runBeforeUnload: true })
   const r = (await screen.boundingBox())!
-  await screen.tap({ position: { x: 50, y: 20 } })
+  // The image now fits the device exactly. Only the canvas outside it should ignore taps.
+  await t.locator('.stage').tap({ position: { x: 6, y: 20 } })
   await screen.tap()
   await expect.poll(() => events.length).toBe(1)
   expect(events[0].x).toBeCloseTo(0.5, 2)
   expect(events[0].y).toBeCloseTo(0.5, 2)
+  await t.keyboard.press('Control+c')
+  await t.keyboard.press('Meta+v')
+  await expect
+    .poll(() => events.slice(1))
+    .toEqual([
+      { type: 'shortcut', key: 'copy' },
+      { type: 'shortcut', key: 'paste' },
+    ])
+  events.splice(1)
   await button(t, '드래그').tap()
   const x = r.x + r.width / 2,
     y = r.y + r.height / 2
@@ -133,12 +143,12 @@ test('앱 조작 좌표 및 스와이프, 편집 중 입력 격리와 조작 재
   await t.locator('.art canvas').tap()
   await expect(t.locator('.layer')).toHaveCount(2)
   expect(events).toHaveLength(2)
-  await button(t, '다시 조작').tap()
+  await button(t, '화면 조작').tap()
   await screen.tap()
   await expect.poll(() => events.length).toBe(3)
   await button(t, '편집기로 돌아가기').click()
   await expect(t.locator('.layer')).toHaveCount(2)
-  await button(t, '다시 조작').click()
+  await button(t, '화면 조작').click()
   await expect(screen).toBeVisible()
   await button(page, '조작 종료').click()
   await expect(screen).not.toBeVisible()
@@ -182,7 +192,7 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await t.locator('.art canvas').tap()
   await button(t, 'T3 Code에 첨부').click()
   await expect(t.getByText('수정본 받음')).toBeVisible()
-  await button(t, '다시 조작').click()
+  await button(t, '화면 조작').click()
   await expect(screen).toBeVisible()
   await expect.poll(blue).toBeGreaterThan(230)
   expect(webState).toEqual({ text: '여행지', clicks: 1, scroll: offset })
@@ -233,7 +243,7 @@ test('편집 중 다른 창으로 바뀌면 명시적으로 새 화면 조작을
   await button(t, '화면 고정 후 편집').click()
   await button(page, '조작 종료').click()
   await start()
-  await button(t, '다시 조작').click()
+  await button(t, '화면 조작').click()
   await t.getByAltText('새 조작 화면 미리보기').tap()
   expect(events).toHaveLength(0)
   await button(t, '새 화면 조작').tap()
@@ -299,6 +309,63 @@ test('일시적인 화면 오류에는 원격 입력을 잠그고 입력 중이�
   await expect(field).toHaveValue('유지할 문구')
   await button(t, '글자 입력').click()
   await expect.poll(() => events).toEqual([{ type: 'text', text: '유지할 문구' }])
+  await button(page, '조작 종료').click()
+  await t.close()
+})
+
+test('같은 작업대의 실시간 웹에서 복사·붙여넣기와 기기 전환 후 레이어 복구', async ({ page, context }) => {
+  test.setTimeout(60000)
+  await page.getByLabel('localhost 웹 주소').fill(local)
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const t = await context.newPage()
+  await t.goto(client)
+  const stage = t.locator('.workspace .stage')
+  const screen = stage.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const node = await stage.elementHandle()
+  const rect = (await screen.boundingBox())!
+  await screen.click({ position: { x: rect.width / 2, y: rect.height * 0.375 } })
+  await t.keyboard.type('repo')
+  await expect.poll(() => webState.text).toBe('repo')
+  await t.keyboard.press('Control+a')
+  await t.keyboard.press('Control+c')
+  await t.keyboard.press('ArrowRight')
+  await t.keyboard.press('Control+v')
+  await expect.poll(() => webState.text).toBe('reporepo')
+  const pixels = () =>
+    screen.evaluate((img: HTMLImageElement) => {
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d')!
+      ctx.drawImage(img, 0, 0, 100, 100)
+      return [img.naturalWidth, img.naturalHeight, ctx.getImageData(5, 5, 1, 1).data[2]]
+    })
+  await expect.poll(pixels).toEqual([1440, 900, expect.any(Number)])
+  await button(t, '휴대폰').click()
+  await expect.poll(pixels).toEqual([780, 1688, expect.any(Number)])
+  expect((await pixels())[2]).toBeLessThan(90)
+  await button(t, '펜').click()
+  const canvas = stage.locator('.art canvas')
+  await expect(canvas).toHaveAttribute('width', '780')
+  await canvas.tap()
+  await expect(t.locator('.layer')).toHaveCount(2)
+  await button(t, '태블릿').click()
+  await expect(canvas).toHaveAttribute('width', '2048')
+  await expect(canvas).toHaveAttribute('height', '2732')
+  await button(t, '실행 취소').click()
+  await expect(canvas).toHaveAttribute('width', '780')
+  await expect(t.locator('.layer')).toHaveCount(2)
+  await button(t, '화면 조작').click()
+  await expect.poll(pixels).toEqual([2048, 2732, expect.any(Number)])
+  await button(t, '웹').click()
+  await expect.poll(pixels).toEqual([1440, 900, expect.any(Number)])
+  expect((await pixels())[2]).toBeGreaterThan(180)
+  await screen.click({ position: { x: rect.width / 2, y: rect.height * 0.12 } })
+  await expect.poll(() => webState.clicks).toBe(1)
+  expect(webState.text).toBe('reporepo')
+  expect(await node?.evaluate((el) => el.isConnected)).toBe(true)
+  await button(t, '편집기로 돌아가기').click()
+  await expect(t.locator('.layer')).toHaveCount(2)
   await button(page, '조작 종료').click()
   await t.close()
 })
