@@ -69,7 +69,8 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   const connected = await (
     await post(host, 'session', admin.token, { enabled: true, autoPaste: false })
   ).json()
-  assert.equal(connected.output.id, 1)
+  assert.equal(connected.screenId, 1)
+  assert.equal(connected.output, undefined)
   const moving = post(guest, 'display', connected.pairKey, { id: 2 })
   const prefix = 'TabletControl Move '
   let message = await messages.next()
@@ -78,9 +79,10 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   const move = JSON.parse(message.value.slice(prefix.length))
   assert.equal(move.id, 2)
   report(2, move.request)
-  const moved = await (await moving).json()
-  assert.equal(moved.id, 2)
-  assert.equal(moved.session, connected.output.session)
+  assert.equal((await moving).status, 204)
+  const moved = await session(host)
+  assert.equal(moved.screenId, 2)
+  assert.equal(moved.pairKey, connected.pairKey)
   child.stdin.end()
   await exited
   for (const port of [host, guest]) {
