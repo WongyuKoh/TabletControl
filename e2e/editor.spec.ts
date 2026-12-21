@@ -459,6 +459,35 @@ test('브라우저를 완전히 종료하고 다시 열어도 두 레이어의 �
   }
 })
 
+test('마지막 저장이 중단돼도 새로고침 후 레이어 삭제와 실행 취소 기록을 복원한다', async ({ page: p }) => {
+  const { draw, sample } = await blankLayers(p)
+  await btn(p, '레이어 추가').click()
+  await draw(0.2)
+  await btn(p, '레이어 추가').click()
+  await draw(0.7)
+  await p.evaluate(async () => {
+    await window.tabletControlFlush?.()
+    // Simulate leaving before IndexedDB applies or acknowledges the final write.
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name !== 'work') return put.call(this, value, key)
+      this.transaction.oncomplete = null
+      return this.get(key!)
+    }
+  })
+  await btn(p, '삭제 · 레이어 1').click()
+  await count(p, 2)
+  await p.reload()
+  await count(p, 2)
+  // The restored work must also survive a second reload without the temporary copy.
+  await p.reload()
+  await count(p, 2)
+  await btn(p, '실행 취소').click()
+  await count(p, 3)
+  expect(await sample(0.2)).toEqual([255, 83, 94])
+  expect(await sample(0.7)).toEqual([255, 83, 94])
+})
+
 test('여러 획을 선택한 레이어에 누적하고 획과 레이어 추가·삭제를 순서대로 되돌린다', async ({ page: p }) => {
   const { draw, sample, active } = await blankLayers(p)
   const white = [255, 255, 255],

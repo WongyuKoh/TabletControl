@@ -1,11 +1,11 @@
 import { useLayoutEffect, useState } from 'react'
 import { devices, type Device } from './example'
 import { activeId } from './layers'
-import { preparePictures, type Doc } from './model'
+import { preparePictures, uid, type Doc } from './model'
 import type { History } from './history'
 
 type StoredHistory = Omit<History, 'current'> & { version: 1; device: Device }
-type StoredWork = Doc & { history?: StoredHistory }
+type StoredWork = Doc & { history?: StoredHistory; revision?: string }
 type SaveState = 'saving' | 'saved' | 'document' | 'failed'
 
 declare global {
@@ -49,23 +49,91 @@ function validHistory(value: StoredHistory) {
   )
 }
 
+// A reload can interrupt even an explicitly committed IndexedDB transaction.
+// Keep only the in-flight revision in this tab until the next page loads.
+const recoveryKey = 'tabletcontrol-pending'
+let committed: { key: string; work: StoredWork } | undefined
+
+// The editor replaces changed layers and steps. Reuse unchanged objects from
+// the exact saved revision instead of copying entire screenshots into the tab.
+function references(work?: StoredWork) {
+  if (!work) return []
+  return [work.base, ...work.layers, ...(work.history?.back ?? []), ...(work.history?.forward ?? [])]
+}
+
+function checkpoint(workKey: string, work: StoredWork) {
+  try {
+    const saved = committed?.key === workKey ? committed.work : undefined
+    const refs = new Map(references(saved).map((item, i) => [item, i]))
+    const data = JSON.stringify({ workKey, revision: saved?.revision, work }, (key, value) => {
+      if (value instanceof Set) return [...value]
+      if (key === 'immediate' && value) return value === work.history?.back.at(-1) ? 'back' : 'forward'
+      if (refs.has(value)) return { ref: refs.get(value) }
+      return value
+    })
+    sessionStorage.setItem(recoveryKey, data)
+  } catch {
+    // Private browsing and large drawings can exceed the tab's storage limit.
+  }
+}
+
+function takeCheckpoint(workKey: string, saved?: StoredWork): StoredWork | undefined {
+  try {
+    const data = sessionStorage.getItem(recoveryKey)
+    if (!data) return
+    sessionStorage.removeItem(recoveryKey)
+    const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    const reloaded = navigation ? navigation.type === 'reload' : performance.navigation?.type === 1
+    if (!reloaded) return
+    const refs = references(saved)
+    const {
+      workKey: key,
+      revision,
+      work,
+    } = JSON.parse(data, (key, value) => {
+      if (key === 'ids' && Array.isArray(value)) return new Set(value)
+      if (Number.isInteger(value?.ref)) return refs[value.ref]
+      return value
+    })
+    if (key !== workKey || revision !== saved?.revision || !work.base?.src || !Array.isArray(work.layers))
+      return
+    const h = work.history
+    if (h.immediate) h.immediate = h.immediate === 'back' ? h.back.at(-1) : h.forward.at(-1)
+    if (validHistory(h)) return work
+  } catch {
+    // A missing or unreadable checkpoint must not prevent normal restoration.
+  }
+}
+
 export async function restoreWork(device: Device, workKey = 'current') {
   const db = await database()
-  const work = await new Promise<StoredWork | undefined>((resolve, reject) => {
+  const saved = await new Promise<StoredWork | undefined>((resolve, reject) => {
     const read = db.transaction('work').objectStore('work').get(workKey)
     read.onsuccess = () => resolve(read.result)
     read.onerror = () => reject(read.error)
   })
+  if (saved) committed = { key: workKey, work: saved }
+  const recovered = takeCheckpoint(workKey, saved)
+  const work = recovered ?? saved
   if (!work) return
   // The v1 store originally held just a Doc. Keep the timeline out of Doc so
   // capturing another page never embeds an entire previous history in a step.
-  const { history, activeLayerId, ...doc } = work
+  const { history, activeLayerId, revision, ...doc } = work
   await preparePictures(doc)
+  let warn: string | undefined
+  if (recovered) {
+    try {
+      await write(db, workKey, recovered)
+    } catch {
+      checkpoint(workKey, recovered)
+      warn = '마지막 편집을 복원했지만 자동 저장에 실패했습니다. PNG로 저장하세요.'
+    }
+  }
   const selection = doc.pristine && !activeLayerId ? undefined : activeId(doc.layers, activeLayerId)
   const current = { doc, selection, device }
   if (history && validHistory(history)) {
     const { back, forward, immediate } = history
-    return { initial: { current: { ...current, device: history.device }, back, forward, immediate } }
+    return { initial: { current: { ...current, device: history.device }, back, forward, immediate }, warn }
   }
   return {
     initial: { current, back: [], forward: [] },
@@ -73,8 +141,8 @@ export async function restoreWork(device: Device, workKey = 'current') {
   }
 }
 
-function write(db: IDBDatabase, workKey: string, work: StoredWork) {
-  return new Promise<void>((resolve, reject) => {
+async function write(db: IDBDatabase, workKey: string, work: StoredWork) {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('work', 'readwrite')
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error)
@@ -83,35 +151,27 @@ function write(db: IDBDatabase, workKey: string, work: StoredWork) {
     // before IndexedDB's implicit commit at the end of the next task.
     tx.commit?.()
   })
+  committed = { key: workKey, work }
 }
 
-async function saveWork(
-  h: History,
-  syncedLayer: string | undefined,
-  workKey: string,
-  isLatest: () => boolean,
-): Promise<SaveState> {
+async function saveWork(work: StoredWork, workKey: string, isLatest: () => boolean): Promise<SaveState> {
   const db = await database()
-  const { current, back, forward, immediate } = h
-  const doc = { ...current.doc, syncedLayer, activeLayerId: current.selection }
   // A single structured clone preserves Set, shared strokes and the identity
   // of the immediate restore step. A partial write cannot mix two revisions.
   try {
-    await write(db, workKey, {
-      ...doc,
-      history: { version: 1, device: current.device, back, forward, immediate },
-    })
+    await write(db, workKey, work)
     return 'saved'
   } catch {
     // Large deleted screenshots can exceed the storage quota. Protect the drawing first.
     if (!isLatest()) return 'failed'
+    const { history, ...doc } = work
     await write(db, workKey, doc)
     return 'document'
   }
 }
 
 function writer(workKey: string) {
-  let revision = 0
+  let latest: StoredWork | undefined
   let pending: (() => Promise<SaveState>) | undefined
   let active: Promise<SaveState> | undefined
   // Start on the first change, then coalesce edits while a transaction is in flight.
@@ -126,14 +186,22 @@ function writer(workKey: string) {
     return state
   }
   return {
-    save(history: History, syncedLayer?: string) {
-      const id = ++revision
+    save({ current, back, forward, immediate }: History, syncedLayer?: string) {
+      const work: StoredWork = {
+        ...current.doc,
+        syncedLayer,
+        activeLayerId: current.selection,
+        revision: uid(),
+        history: { version: 1, device: current.device, back, forward, immediate },
+      }
+      latest = work
       let writing: Promise<SaveState> | undefined
       pending = () =>
-        (writing ??= saveWork(history, syncedLayer, workKey, () => revision === id).catch(
-          () => 'failed' as const,
-        ))
+        (writing ??= saveWork(work, workKey, () => latest === work).catch(() => 'failed' as const))
       return (active ??= drain())
+    },
+    onPageHide() {
+      if (active && latest) checkpoint(workKey, latest)
     },
     async flush() {
       // On pagehide there may be no next task to drain the final queued change.
@@ -152,10 +220,12 @@ export function useAutosave(history: History, dirty: boolean, syncedLayer?: stri
       if (document.hidden) void store.flush()
     }
     window.tabletControlFlush = store.flush
+    window.addEventListener('pagehide', store.onPageHide)
     window.addEventListener('pagehide', store.flush)
     document.addEventListener('visibilitychange', onHide)
     return () => {
       delete window.tabletControlFlush
+      window.removeEventListener('pagehide', store.onPageHide)
       window.removeEventListener('pagehide', store.flush)
       document.removeEventListener('visibilitychange', onHide)
     }
