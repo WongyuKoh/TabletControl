@@ -159,7 +159,7 @@ export function useTeam(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [token, active, revision, participant?.id])
+  }, [token, active, revision, participant?.id, live])
 
   // Coalesce fast edits. Serialize saves and compare the per-user version on the server.
   useEffect(() => {
@@ -228,6 +228,8 @@ export function useTeam(
     refresh((n) => n + 1)
   }
   function toggle(id: string) {
+    if (id === summary?.self && !hidden.includes(id))
+      notify('내 화면에서만 내 레이어를 숨겼습니다. 새로 그리는 내용도 다른 사람에게는 보입니다.')
     setHidden((old) => (old.includes(id) ? old.filter((v) => v !== id) : [...old, id]))
   }
   function hideCopied(person: string, items: Layer[]) {

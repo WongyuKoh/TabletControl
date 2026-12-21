@@ -30,11 +30,13 @@ export function TeamDialog({
   team,
   close,
   connect,
+  freeze,
 }: {
   link: Link
   team: Team
   close: () => void
   connect: () => void
+  freeze?: () => Promise<void>
 }) {
   const { session, host, participant } = link
   const [name, setName] = useState('')
@@ -84,24 +86,27 @@ export function TeamDialog({
           <>
             <div className="row">
               <strong>{participant ? participant.name + ' · 참여자' : '메인 · 조작 권한 있음'}</strong>
-              <Button
-                label="실시간 화면 보기"
-                icon={Camera}
-                onClick={() => {
-                  link.setLive(true)
-                  close()
-                }}
-              >
-                실시간 보기
-              </Button>
+              {!link.live && (
+                <Button
+                  label="실시간 화면 보기"
+                  icon={Camera}
+                  onClick={() => {
+                    link.setLive(true)
+                    close()
+                  }}
+                >
+                  실시간 보기
+                </Button>
+              )}
             </div>
             <div className="team-board">
               <strong>{summary?.board ? '공동 편집 · ' + summary.board.name : '공동 편집'}</strong>
               {summary?.board ? (
                 <>
                   <p className="small">
-                    레이어 패널에서 사람별로 표시를 전환하고 필요한 항목을 내 레이어로 가져오세요. 표시 설정은
-                    나에게만 적용됩니다.
+                    {participant && !team.active
+                      ? '공동 편집을 열면 지금 작업 중인 화면이 바뀝니다. 필요한 개인 작업은 먼저 PNG로 저장하세요.'
+                      : '각자 자신의 레이어에 그립니다. 다른 사람의 그림은 레이어 패널에서 필요한 항목만 가져와 수정하세요.'}
                   </p>
                   {!team.active ? (
                     <Button
@@ -155,14 +160,29 @@ export function TeamDialog({
                 </>
               ) : participant ? (
                 <p className="small">
-                  메인이 화면을 고정해 공동 편집을 시작하면 여기서 참여할 수 있습니다. 실시간 화면은 따로
-                  캡처해 수정할 수 있습니다.
+                  메인이 공동 편집을 시작하면 여기서 참여할 수 있습니다. 실시간 화면에서 펜을 누르면 개인
+                  캡처에 그릴 수 있습니다.
                 </p>
+              ) : link.live ? (
+                <>
+                  <p className="small">
+                    함께 그릴 장면을 먼저 고정하세요. 화면을 확인한 뒤 공동 편집을 시작할 수 있습니다.
+                  </p>
+                  <Button
+                    label="공유할 장면 고정"
+                    className="primary"
+                    icon={Camera}
+                    disabled={!freeze}
+                    onClick={() => freeze && run(freeze)}
+                  >
+                    공유할 장면 고정
+                  </Button>
+                </>
               ) : (
                 <>
                   <p className="small">
-                    현재 편집기의 원본과 모든 레이어를 공유합니다. 숨긴 레이어도 전송됩니다. 실시간 화면은
-                    먼저 고정해 주세요.
+                    초대받은 사람이 이 화면에 함께 그릴 수 있습니다. 원본과 숨긴 레이어까지 모두 공유하므로
+                    시작하기 전에 확인하세요.
                   </p>
                   <Button
                     label="현재 화면으로 공동 편집 시작"
@@ -410,7 +430,7 @@ export function People({ team, take }: { team: Team; take: (layers: Layer[]) => 
         )
       })}
       <div className="person-row self">
-        <strong>{team.name} · 나</strong>
+        <strong>{team.name} · 내 레이어</strong>
         <small>{team.error ? '동기화 오류' : team.unsaved ? '저장 중' : '동기화됨'}</small>
         {team.summary && visibility(team.summary.self, '내 레이어')}
       </div>
