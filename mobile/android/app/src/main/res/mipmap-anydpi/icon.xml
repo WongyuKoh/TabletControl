@@ -1,0 +1,7 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/violet" />
+    <foreground>
+        <inset android:drawable="@drawable/tabletcontrol" android:inset="14%" />
+    </foreground>
+    <monochrome android:drawable="@drawable/pen" />
+</adaptive-icon>
