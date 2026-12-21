@@ -67,11 +67,17 @@ type Gesture = {
   start: Pt
   origin: Pt
   points: Pt[]
+  segments?: Layer[]
+  eraserButton?: number
   item?: Layer
   initial: View
 }
 type View = { x: number; y: number; z: number }
 const reset = { x: 0, y: 0, z: 1 }
+const freehand = (mode: Gesture['mode']) => mode === 'pen' || mode === 'marker' || mode === 'eraser'
+// The barrel button can be held in the air. Only the tip, eraser end or pressure indicates contact.
+const penContact = (e: PE | PointerEvent) => !!(e.buttons & (1 | 32)) || e.pressure > 0
+const eraserHeld = (e: PE | PointerEvent) => !!(e.buttons & (2 | 32))
 const distance = (p: Pt, q: Pt) => Math.hypot(p[0] - q[0], p[1] - q[1])
 const midpoint = (p: Pt, q: Pt): Pt => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, 0.5]
 export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: Device) => void }) {
@@ -125,6 +131,7 @@ export function Board({
   const [preview, setPreview] = useState<Layer>()
   const draft = useRef<Layer | undefined>(undefined)
   const gesture = useRef<Gesture | undefined>(undefined)
+  const hovering = useRef<number | undefined>(undefined)
   const touches = useRef(new Map<number, Pt>())
   const pinch = useRef<{ center: Pt; len: number; initial: View } | undefined>(undefined)
   const [space, setSpace] = useState(false)
@@ -140,7 +147,7 @@ export function Board({
   const frameW = Math.min(availableW, availableH * aspect) * view.z,
     frameH = frameW / aspect
   const zoom = Math.min(frameW / width, frameH / height)
-  const active = preview ?? selected
+  const active = preview?.kind === 'eraser' && preview.id !== selected?.id ? selected : (preview ?? selected)
   const selectedVisible = active && !active.hidden && !active.locked && tool === 'select' && !original
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => setBounds(entry.contentRect))
@@ -192,7 +199,7 @@ export function Board({
     const layers = preview
       ? doc.layers.some((l) => l.id === preview.id)
         ? doc.layers.map((l) => (l.id === preview.id ? preview : l))
-        : [...doc.layers, preview]
+        : [...doc.layers, ...(gesture.current?.segments ?? []), preview]
       : doc.layers
     render(canvas.current!, { ...doc, layers }, original, groups)
     onPaint(canvas.current!)
@@ -214,9 +221,18 @@ export function Board({
     })
   }
   function begin(e: PE) {
-    if (e.button !== 0 && e.button !== 1 && e.button !== 5) return
+    const pen = !live && e.pointerType === 'pen'
+    const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e))
+    if (e.button !== 0 && e.button !== 1 && !erasing) return
     if (switching || (e.target as Element).closest('button, .viewbar, .waiting, input')) return
     if (live && e.button !== 1 && (e.target as Element).closest('.screen')) return
+    if (pen) {
+      hovering.current = undefined
+      if (erasing && e.button !== 5 && !penContact(e)) {
+        hovering.current = e.pointerId
+        return
+      }
+    }
     const stageEl = stage.current!
     const origin = stagePoint(e)
     if (e.pointerType === 'touch') {
@@ -244,7 +260,7 @@ export function Board({
     let mode: Gesture['mode'] =
       space || original || e.button === 1 || (penOnly && e.pointerType === 'touch')
         ? 'hand'
-        : e.button === 5
+        : erasing
           ? 'eraser'
           : tool
     let item: Layer | undefined
@@ -263,7 +279,26 @@ export function Board({
       return
     }
     gesture.current = { mode, id: e.pointerId, start, origin, points: [start], initial: view, item }
-    if (['pen', 'marker', 'eraser'].includes(mode)) update(e)
+    // Some pens report the button only on pointerdown, leaving just the tip bit on moves.
+    if (erasing && !eraserHeld(e)) gesture.current.eraserButton = e.button
+    if (freehand(mode)) update(e)
+  }
+  function move(e: PE) {
+    if (!live && e.pointerType === 'pen') {
+      // With the barrel held, touching down and lifting the tip both arrive as pointermove.
+      if (hovering.current === e.pointerId) {
+        if (penContact(e) && eraserHeld(e)) begin(e)
+        return
+      }
+      const g = gesture.current
+      if (g?.id === e.pointerId && (freehand(g.mode) || g.mode === 'hand') && !penContact(e)) {
+        commitDraft(g)
+        cancel()
+        if (e.buttons & 2) hovering.current = e.pointerId
+        return
+      }
+    }
+    update(e)
   }
   function update(e: PE) {
     if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) {
@@ -277,7 +312,7 @@ export function Board({
     }
     const g = gesture.current
     if (!g || g.id !== e.pointerId) return
-    const { mode, start, origin, initial, item, points } = g
+    const { mode, start, origin, initial, item } = g
     const screen = stagePoint(e)
     if (mode === 'hand') {
       setView({ ...initial, x: initial.x + screen[0] - origin[0], y: initial.y + screen[1] - origin[1] })
@@ -304,18 +339,48 @@ export function Board({
       if (!r.w || !r.h) return
       next = layer(mode, r, ink)
     } else if (mode === 'arrow' || mode === 'line') next = stroke(mode, [start, end], ink)
-    else if (mode === 'pen' || mode === 'marker' || mode === 'eraser') {
+    else if (freehand(mode)) {
+      let brush = mode
+      const segment = () => stroke(brush, g.points, brush === 'eraser' ? { ...ink, opacity: 1 } : ink)
       const samples = e.nativeEvent.getCoalescedEvents?.()
       for (const p of samples?.length ? samples : [e.nativeEvent]) {
+        if (e.pointerType === 'pen' && e.type === 'pointermove') {
+          if (!penContact(p)) continue
+          if (p.button === g.eraserButton || eraserHeld(p)) g.eraserButton = undefined
+          const current = eraserHeld(p) || g.eraserButton !== undefined ? 'eraser' : tool
+          if (!freehand(current)) {
+            // A released barrel button must not trigger a one-shot tool such as text or fill.
+            commitDraft(g)
+            cancel()
+            return
+          }
+          if (current !== brush) {
+            // Keep each segment editable, but commit or cancel the whole contact together.
+            g.segments ??= []
+            g.segments.push(segment())
+            brush = current
+            g.points = []
+          }
+        }
         const pt = local(p.clientX, p.clientY, p.pointerType === 'pen' ? p.pressure || 0.12 : 0.5)
-        if (distance(points[points.length - 1], pt) > 0.3) points.push(pt)
+        if (!g.points.length || distance(g.points[g.points.length - 1], pt) > 0.3) g.points.push(pt)
       }
-      next = stroke(mode, points, mode === 'eraser' ? { ...ink, opacity: 1 } : ink)
+      g.mode = brush
+      next = segment()
     } else return
     draft.current = next
     setPreview(next)
   }
+  function commitDraft(g: Gesture) {
+    const l = draft.current
+    if (!l) return
+    const layers = g.item
+      ? doc.layers.map((old) => (old.id === l.id ? l : old))
+      : [...doc.layers, ...(g.segments ?? []), l]
+    commit({ ...doc, layers }, tool === 'select' && !g.item ? selected?.id : l.id)
+  }
   function finish(e: PE) {
+    if (hovering.current === e.pointerId) hovering.current = undefined
     touches.current.delete(e.pointerId)
     if (touches.current.size < 2) pinch.current = undefined
     const g = gesture.current
@@ -335,15 +400,7 @@ export function Board({
         }
       } else {
         if (!g.item || distance(end, g.start) > 0.5) update(e)
-        const l = draft.current
-        if (l)
-          commit(
-            {
-              ...doc,
-              layers: g.item ? doc.layers.map((old) => (old.id === l.id ? l : old)) : [...doc.layers, l],
-            },
-            l.id,
-          )
+        commitDraft(g)
       }
     }
     cancel()
@@ -359,7 +416,7 @@ export function Board({
         ref={stage}
         className={'stage ' + (live || space || tool === 'hand' ? 'pan' : tool === 'select' ? 'move' : '')}
         onPointerDown={begin}
-        onPointerMove={update}
+        onPointerMove={move}
         onPointerUp={finish}
         onPointerCancel={finish}
         onLostPointerCapture={finish}
