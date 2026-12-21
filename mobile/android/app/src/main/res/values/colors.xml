@@ -1,0 +1,11 @@
+<resources>
+    <color name="background">#191a1e</color>
+    <color name="panel">#24252b</color>
+    <color name="line">#383940</color>
+    <color name="text">#f5f5fa</color>
+    <color name="muted">#b4b4c0</color>
+    <color name="field">#191a20</color>
+    <color name="violet">#7657ec</color>
+    <color name="lavender">#b6a1ff</color>
+    <color name="error">#ff9299</color>
+</resources>
