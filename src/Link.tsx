@@ -109,12 +109,12 @@ export async function request(
   }
   return res
 }
-async function getSession(key: string, inviteOnly = false) {
-  const s: Session = await (await request('session')).json()
+async function getSession(key: string, inviteOnly = false, signal?: AbortSignal) {
+  const s: Session = await (await request('session', '', 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
   if (s.role === 'host') return s
   if (!key) return empty
-  const status = await (await request('status', key)).json()
+  const status = await (await request('status', key, 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
   pairing.setItem('paired', key)
   return {
@@ -133,7 +133,7 @@ async function getSession(key: string, inviteOnly = false) {
 // for several people on the same Mac, each with a different unsent drawing.
 export async function tabletStartup() {
   if (!nativeTablet) return
-  const session = await getSession(initialKey)
+  const session = await getSession(initialKey, false, AbortSignal.timeout(10000))
   if (session.role !== 'guest' || !session.enabled)
     throw Error('Mac의 태블릿 연결 QR 코드를 다시 스캔하세요.')
   return { session, workKey: 'tablet/' + (session.participant?.id ?? 'main') }
