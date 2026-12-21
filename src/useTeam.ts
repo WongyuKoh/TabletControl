@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Device } from './example'
 import { request, reason, type Link } from './Link'
-import { hydrate, type Doc, type Layer, type LayerStack, type Picture } from './model'
-import { layerAssets } from './useWorkspace'
+import { hydrate, layerAssets, type Doc, type Layer, type LayerStack, type Picture } from './model'
 
 type Person = { id: string; name: string; version: number; count: number }
 type Summary = {

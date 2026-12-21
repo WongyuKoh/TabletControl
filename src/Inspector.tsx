@@ -308,7 +308,7 @@ export function Inspector({
         <div className="layer-list">
           {people}
           {[...doc.layers].reverse().map((item) => {
-            const Mini = icons[item.kind]
+            const Mini = item.kind === 'drawing' ? Layers : icons[item.kind]
             return (
               <div
                 key={item.id}

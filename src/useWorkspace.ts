@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { Device } from './example'
 import { request, reason, type Link } from './Link'
 import { withItems } from './layers'
-import { hydrate, uid, type Doc, type Layer } from './model'
+import { hydrate, layerAssets, uid, type Doc, type Layer } from './model'
 
 type Page = { doc: Doc; device: Device; live: boolean }
 type Update = {
@@ -42,25 +42,19 @@ function sameLayer(a: Layer, b: Layer) {
   })
 }
 
-function allLayers(layers: Layer[]) {
-  return layers.flatMap((layer) => (layer.items ? [layer, ...layer.items] : layer))
-}
-
-export function layerAssets(layers: Layer[]) {
-  return allLayers(layers).flatMap(({ asset }) => asset ?? [])
-}
-
 export function workspaceLimit(layers: Layer[]) {
   if (layers.length > 1000) return '동기화할 수 있는 레이어는 최대 1,000개입니다.'
-  const all = allLayers(layers)
-  if (all.length - layers.length > 10000)
-    return '그리기 레이어의 항목은 총 10,000개까지 동기화할 수 있습니다.'
-  let pixels = 0
-  let points = 0
-  for (const { asset, points: path } of all) {
-    if (asset) pixels += asset.width * asset.height
-    if (path) points += path.length
+  let pixels = 0,
+    points = 0,
+    items = 0
+  for (const layer of layers) {
+    items += layer.items?.length ?? 0
+    for (const mark of layer.items ?? [layer]) {
+      if (mark.asset) pixels += mark.asset.width * mark.asset.height
+      if (mark.points) points += mark.points.length
+    }
   }
+  if (items > 10000) return '그리기 레이어의 항목은 총 10,000개까지 동기화할 수 있습니다.'
   if (pixels > 12000000) return '이미지 레이어가 너무 큽니다. 크기를 줄이거나 일부를 삭제하세요.'
   if (points > 120000) return '펜 입력이 너무 많습니다. 일부 레이어를 삭제한 후 다시 그리세요.'
 }

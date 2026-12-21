@@ -25,7 +25,9 @@ export type Picture = { src: string; width: number; height: number }
 export type Layer = Rect &
   Ink & {
     id: string
-    kind: Tool
+    kind: Tool | 'drawing'
+    items?: Layer[]
+    targetLayerId?: string
     name: string
     locked?: boolean
     hidden?: boolean
@@ -44,6 +46,7 @@ export type Doc = {
   pristine?: boolean
   webControl?: string
   syncedLayer?: string
+  activeLayerId?: string
 }
 export const defaults: Ink = { color: '#ff535e', size: 8, opacity: 1, fill: false, pressure: true }
 export const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36)
@@ -147,6 +150,25 @@ export function inkPath(points: Pt[], size: number, pressure: boolean) {
 }
 function paint(ctx: Ctx, l: Layer) {
   if (l.hidden) return
+  if (l.items) {
+    if (!l.items.length) return
+    if (l.opacity === 1 && !l.items.some((item) => item.kind === 'eraser')) {
+      for (const item of l.items) paint(ctx, item)
+    } else {
+      // Erase only the ink on this layer, then composite the result once.
+      const ink = scratchContext(ctx.canvas)
+      ink.save()
+      ink.setTransform(ctx.getTransform())
+      for (const item of l.items) paint(ink, item)
+      ink.restore()
+      ctx.save()
+      ctx.resetTransform()
+      ctx.globalAlpha = l.opacity
+      ctx.drawImage(ink.canvas, 0, 0)
+      ctx.restore()
+    }
+    return
+  }
   ctx.save()
   ctx.globalAlpha = l.opacity
   ctx.translate(l.x + l.w / 2, l.y + l.h / 2)
@@ -200,6 +222,28 @@ function paint(ctx: Ctx, l: Layer) {
 // null marks the local author's slot, including any stroke currently being drawn.
 export type LayerStack = Array<Layer[] | null>
 const scratchPads = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>()
+function scratchContext(c: HTMLCanvasElement) {
+  let scratch = scratchPads.get(c)
+  if (!scratch || scratch.width !== c.width || scratch.height !== c.height) {
+    scratch = surface(c.width, c.height)
+    scratchPads.set(c, scratch)
+  }
+  const ink = scratch.getContext('2d')!
+  ink.clearRect(0, 0, c.width, c.height)
+  return ink
+}
+export function thumbnail(c: HTMLCanvasElement, item: Layer) {
+  const ctx = c.getContext('2d')!
+  ctx.clearRect(0, 0, c.width, c.height)
+  const scale = Math.min((c.width - 4) / item.w, (c.height - 4) / item.h)
+  ctx.save()
+  ctx.translate(c.width / 2, c.height / 2)
+  ctx.scale(scale, scale)
+  ctx.rotate(-item.angle)
+  ctx.translate(-item.x - item.w / 2, -item.y - item.h / 2)
+  paint(ctx, { ...item, hidden: false })
+  ctx.restore()
+}
 export function render(c: HTMLCanvasElement, doc: Doc, original = false, groups: LayerStack = [null]) {
   const { base, layers } = doc
   if (c.width !== base.width) c.width = base.width
@@ -214,15 +258,9 @@ export function render(c: HTMLCanvasElement, doc: Doc, original = false, groups:
       for (const l of group) paint(ctx, l)
       continue
     }
-    let scratch = scratchPads.get(c)
-    if (!scratch || scratch.width !== c.width || scratch.height !== c.height) {
-      scratch = surface(c.width, c.height)
-      scratchPads.set(c, scratch)
-    }
-    const ink = scratch.getContext('2d')!
-    ink.clearRect(0, 0, c.width, c.height)
+    const ink = scratchContext(c)
     for (const l of group) paint(ink, l)
-    ctx.drawImage(scratch, 0, 0)
+    ctx.drawImage(ink.canvas, 0, 0)
   }
   ctx.globalCompositeOperation = 'destination-over'
   ctx.drawImage(pictures.get(base)!, 0, 0)
@@ -314,8 +352,9 @@ export function flood(c: HTMLCanvasElement, pt: Pt, ink: Ink, tolerance: number)
   ctx.putImageData(pixels, 0, 0)
   return { ...layer('bucket', { x: left, y: top, w: fill.width, h: fill.height }, ink), asset: picture(fill) }
 }
-export function hit(l: Layer, [x, y]: Pt) {
+export function hit(l: Layer, [x, y]: Pt): boolean {
   if (l.hidden || l.locked || l.kind === 'eraser') return false
+  if (l.items) return l.items.some((item) => hit(item, [x, y, 0.5]))
   const dx = x - l.x - l.w / 2,
     dy = y - l.y - l.h / 2
   const u = (dx * Math.cos(l.angle) + dy * Math.sin(l.angle)) / l.w + 0.5
@@ -344,6 +383,9 @@ export async function save(doc: Doc, syncedLayer?: string, workKey = 'current') 
     db.close()
   })
 }
+export function layerAssets(layers: Layer[]) {
+  return layers.flatMap((l) => (l.items ?? [l]).flatMap((item) => item.asset ?? []))
+}
 export async function restore(workKey = 'current') {
   const db = await database()
   const doc = await new Promise<Doc | undefined>((resolve, reject) => {
@@ -352,7 +394,7 @@ export async function restore(workKey = 'current') {
     read.onerror = () => reject(read.error)
     db.close()
   })
-  if (doc) await hydrate([doc.base, ...doc.layers.map((l) => l.asset)])
+  if (doc) await hydrate([doc.base, ...layerAssets(doc.layers)])
   return doc
 }
 export async function hydrate(items: (Picture | undefined)[]) {
