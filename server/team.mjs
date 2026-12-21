@@ -6,9 +6,10 @@ const bad = () => new RequestError(400, '공유할 화면과 레이어 형식을
 const stale = () => new RequestError(409, '공동 편집 화면이 변경되었습니다. 다시 열어 주세요.')
 const line = ['pen', 'marker', 'eraser', 'arrow', 'line']
 const image = ['image', 'bucket', 'mosaic']
-const kinds = [...line, ...image, 'text', 'ellipse', 'rect']
+const primitiveKinds = [...line, ...image, 'text', 'ellipse', 'rect']
 const finite = (n) => Number.isFinite(n) && Math.abs(n) <= 1e6
 const string = (v, limit) => typeof v === 'string' && v.length <= limit
+const validLayerId = (id) => string(id, 96) && /^[\w-]+$/.test(id)
 
 // Only canvas PNGs and bounded, editable shape data cross the client boundary.
 export function picture(input, validPng) {
@@ -32,18 +33,16 @@ export function picture(input, validPng) {
 
 export function validateLayers(list, validPng) {
   if (!Array.isArray(list) || list.length > 1000) throw bad()
-  const ids = new Set()
+  let itemsLeft = 10000
   let pointsLeft = 120000
   let pixelsLeft = 12000000
-  return list.map((item) => {
-    const { id, name, kind, x, y, w, h, originalW, originalH, angle, opacity, size, color, points, text } =
-      item ?? {}
+
+  function layerFields(item, ids) {
+    const { id, name, kind, x, y, w, h, originalW, originalH, angle, opacity, size, color } = item ?? {}
     if (
-      !string(id, 96) ||
-      !/^[\w-]+$/.test(id) ||
+      !validLayerId(id) ||
       ids.has(id) ||
       !string(name, 512) ||
-      !kinds.includes(kind) ||
       ![x, y, w, h, originalW, originalH, angle, opacity, size].every(finite) ||
       Math.min(w, h, originalW, originalH, size) <= 0 ||
       size > 200 ||
@@ -56,6 +55,17 @@ export function validateLayers(list, validPng) {
     ids.add(id)
     const result = { id, name, kind, x, y, w, h, originalW, originalH, angle, opacity, size, color }
     for (const key of ['hidden', 'locked', 'fill', 'pressure']) result[key] = item[key] === true
+    return result
+  }
+
+  function primitive(item, ids) {
+    const result = layerFields(item, ids)
+    const { kind, points, text, targetLayerId } = item
+    if (!primitiveKinds.includes(kind)) throw bad()
+    if (targetLayerId !== undefined) {
+      if (!validLayerId(targetLayerId)) throw bad()
+      result.targetLayerId = targetLayerId
+    }
     if (line.includes(kind)) {
       if (
         !Array.isArray(points) ||
@@ -73,6 +83,16 @@ export function validateLayers(list, validPng) {
       if (!string(text, 500)) throw bad()
       result.text = text
     }
+    return result
+  }
+
+  const ids = new Set()
+  return list.map((item) => {
+    if (item?.kind !== 'drawing') return primitive(item, ids)
+    const result = layerFields(item, ids)
+    if (!Array.isArray(item.items) || (itemsLeft -= item.items.length) < 0) throw bad()
+    const childIds = new Set()
+    result.items = item.items.map((child) => primitive(child, childIds))
     return result
   })
 }
