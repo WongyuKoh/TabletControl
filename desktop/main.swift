@@ -7,9 +7,73 @@ private let host = 4175
 private let guest = 4176
 private let editor = URL(string: "http://127.0.0.1:\(host)/")!
 
+private extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+}
+
+private struct Display: Encodable {
+    let id: CGDirectDisplayID
+    let name: String
+    let main: Bool
+    let x, y, width, height: CGFloat
+
+    @MainActor static func list() -> [Display] {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return [] }
+        return screens.compactMap { screen in
+            guard let id = screen.displayID else { return nil }
+            let frame = screen.frame
+            // Monitor.swift와 같이 주 화면 왼쪽 위가 원점이다.
+            return Display(id: id, name: screen.localizedName, main: screen === primary,
+                           x: frame.minX, y: primary.frame.maxY - frame.maxY,
+                           width: frame.width, height: frame.height)
+        }
+    }
+}
+
+private struct Move: Decodable {
+    let request: String
+    let id: CGDirectDisplayID?
+
+    private enum CodingKeys: String, CodingKey { case request, id }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        request = try fields.decode(String.self, forKey: .request)
+        // 요청을 식별할 수 있으면 잘못된 화면 번호에도 거절 응답을 보낸다.
+        id = try? fields.decode(CGDirectDisplayID.self, forKey: .id)
+    }
+
+    static func parse(_ line: String) -> Move? {
+        let prefix = "TabletControl Move "
+        guard line.hasPrefix(prefix) else { return nil }
+        return try? JSONDecoder().decode(Move.self, from: Data(line.dropFirst(prefix.count).utf8))
+    }
+}
+
+private enum MoveError: String, Encodable {
+    case missing, fullscreen, changed
+}
+
+private struct Snapshot: Encodable {
+    let id: CGDirectDisplayID
+    let displays: [Display]
+    let request: String?
+    let error: MoveError?
+}
+
+private final class EditorWindow: NSWindow {
+    // 최소화한 창을 복원할 때 조작 중인 앱의 키보드 포커스를 가져오지 않는다.
+    var movingToDisplay = false
+    override var canBecomeKey: Bool { !movingToDisplay && super.canBecomeKey }
+    override var canBecomeMain: Bool { !movingToDisplay && super.canBecomeMain }
+}
+
 @MainActor
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -19,16 +83,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private let server = Process()
-    private let window = NSWindow(
+    private let input = Pipe()
+    private let writer = DispatchQueue(label: "TabletControl.serverInput")
+    private let window = EditorWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
     private var ready = false
     private var closing = false
+    private var fullScreen = false
+    private var recentRequests: [String] = []
     private var downloads: [WKDownload: (file: URL, name: String)] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
+        window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = "TabletControl · 서버 시작 중…"
         window.contentMinSize = NSSize(width: 760, height: 520)
@@ -50,10 +119,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = String(host)
         env["TABLET_PORT"] = String(guest)
+        env["TABLET_DESKTOP"] = "1"
         env["NODE_OPTIONS"] = nil
         env["NODE_PATH"] = nil
         server.environment = env
-        server.standardInput = Pipe()
+        // 서버가 먼저 종료되더라도 앱 전체에 SIGPIPE가 전달되지 않게 한다.
+        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(.EIO)
+        }
+        server.standardInput = input
         let output = Pipe()
         server.standardOutput = output
         server.terminationHandler = { [weak self] _ in
@@ -70,15 +144,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         Task {
             do {
                 for try await line in output.fileHandleForReading.bytes.lines {
-                    if line == "TabletControl Mac  http://localhost:\(host)", server.isRunning, !closing, !ready {
+                    guard !closing, server.isRunning else { return }
+                    if line == "TabletControl Mac  http://localhost:\(host)", !ready {
                         ready = true
-                        window.title = "TabletControl"
-                        let web = WKWebView()
-                        web.navigationDelegate = self
-                        web.uiDelegate = self
-                        window.contentView = web
-                        web.load(URLRequest(url: editor))
+                        sendSnapshot { self.openEditor() }
+                    } else if ready, let move = Move.parse(line) {
+                        sendSnapshot(request: move.request, error: moveWindow(move))
                     }
+                }
+                if ready, server.isRunning {
+                    fail("앱 서버와 연결이 끊어졌습니다. TabletControl을 다시 열어 주세요.")
                 }
             } catch {
                 fail("앱 서버와 통신하지 못했습니다. TabletControl을 다시 열어 주세요.")
@@ -89,6 +164,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             self.fail("앱 서버의 응답이 없습니다. TabletControl을 다시 열어 주세요.")
         }
     }
+
+    private func openEditor() {
+        guard !closing, server.isRunning else { return }
+        window.title = "TabletControl"
+        let web = WKWebView()
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        window.contentView = web
+        web.load(URLRequest(url: editor))
+    }
+
+    private func sendSnapshot(request: String? = nil, error: MoveError? = nil,
+                              completion: (@MainActor @Sendable () -> Void)? = nil) {
+        guard ready, !closing, server.isRunning else { return }
+        let snapshot = Snapshot(id: window.screen?.displayID ?? kCGNullDirectDisplay,
+                                displays: Display.list(), request: request, error: error)
+        // 서버가 입력을 늦게 읽어도 메인 스레드를 막지 않고, 변경과 응답의 순서를 유지한다.
+        let handle = input.fileHandleForWriting
+        writer.async {
+            do {
+                var data = try JSONEncoder().encode(snapshot)
+                data.append(10)
+                try handle.write(contentsOf: data)
+                if let completion { DispatchQueue.main.async(execute: completion) }
+            } catch {
+                DispatchQueue.main.async {
+                    self.fail("앱 서버와 통신하지 못했습니다. TabletControl을 다시 열어 주세요.")
+                }
+            }
+        }
+    }
+
+    private func moveWindow(_ move: Move) -> MoveError? {
+        // 늦게 다시 도착한 요청으로 사용자가 옮긴 창을 되돌리지 않는다.
+        guard !move.request.isEmpty, !recentRequests.contains(move.request) else { return .changed }
+        recentRequests.append(move.request)
+        if recentRequests.count > 32 { recentRequests.removeFirst() }
+        guard let id = move.id, let screen = NSScreen.screens.first(where: { $0.displayID == id }) else { return .missing }
+        guard !fullScreen, !window.styleMask.contains(.fullScreen) else { return .fullscreen }
+        let area = screen.visibleFrame
+        guard !area.isEmpty else { return .changed }
+        window.movingToDisplay = true
+        defer { window.movingToDisplay = false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        let width = min(window.frame.width, area.width)
+        let height = min(window.frame.height, area.height)
+        let frame = NSRect(x: area.minX + floor((area.width - width) / 2),
+                           y: area.minY + floor((area.height - height) / 2), width: width, height: height)
+        window.setFrame(frame, display: true)
+        guard let actual = NSScreen.screens.first(where: { $0.displayID == id }) else { return .missing }
+        guard !window.isMiniaturized, window.screen?.displayID == id,
+              actual.visibleFrame == area, window.frame == frame else { return .changed }
+        return nil
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        if !window.movingToDisplay { sendSnapshot() }
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) { sendSnapshot() }
+    func windowWillEnterFullScreen(_ notification: Notification) { fullScreen = true }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreen = false }
+    func windowDidExitFullScreen(_ notification: Notification) { fullScreen = false }
+    func windowWillClose(_ notification: Notification) { closing = true }
 
     private func fail(_ message: String) {
         guard !closing else { return }
@@ -115,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             server.terminate()
             server.waitUntilExit()
         }
+        let handle = input.fileHandleForWriting
+        writer.async { try? handle.close() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
