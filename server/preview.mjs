@@ -1,0 +1,54 @@
+import { chromium } from 'playwright-core'
+
+const sizes = {
+  web: [1440, 900],
+  desktop: [1440, 900],
+  tablet: [1024, 1366],
+  phone: [390, 844],
+}
+export function previewSpec({ url, device }, blockedPorts) {
+  const target = new URL(url)
+  if (
+    !['http:', 'https:'].includes(target.protocol) ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) ||
+    target.username ||
+    target.password ||
+    blockedPorts.includes(Number(target.port)) ||
+    !Object.hasOwn(sizes, device)
+  )
+    throw Error('Mac에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.')
+  const [width, height] = sizes[device]
+  const mobile = device === 'phone' || device === 'tablet'
+  return {
+    url: target.href,
+    options: {
+      viewport: { width, height },
+      isMobile: mobile,
+      hasTouch: mobile,
+      deviceScaleFactor: mobile ? 2 : 1,
+    },
+  }
+}
+
+export async function preview(input, ports) {
+  const spec = previewSpec(input, ports)
+  const browser = await chromium.launch({ channel: 'chrome', timeout: 12000 })
+  try {
+    const page = await browser.newPage({ ...spec.options, acceptDownloads: false, serviceWorkers: 'block' })
+    await page.route('**/*', (route) => {
+      const request = route.request()
+      const target = new URL(request.url())
+      if (
+        ports.includes(Number(target.port)) ||
+        (request.isNavigationRequest() && target.origin !== new URL(spec.url).origin)
+      )
+        return route.abort()
+      return route.continue()
+    })
+    await page.goto(spec.url, { waitUntil: 'load', timeout: 15000 })
+    await page.waitForLoadState('networkidle', { timeout: 2200 }).catch(() => {})
+    return await page.screenshot({ animations: 'disabled', timeout: 5000, type: 'png' })
+  } finally {
+    await browser.close()
+  }
+}
