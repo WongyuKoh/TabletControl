@@ -159,6 +159,11 @@
     display: none;
   }
 }
+@media (min-width: 380px) and (max-width: 780px) {
+  .app:has(.participant-name) .viewbar .action.collab span {
+    display: inline;
+  }
+}
 @media (max-width: 620px) {
   .viewbar .action.collab,
   .viewbar .action.quick {

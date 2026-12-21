@@ -14,7 +14,9 @@ const pixel = (p: Page) =>
 const picture = readFileSync('src/alpine.jpg')
 let host: Server, guest: Server, admin: string
 let texts: string[], inputs: number, apps: string[], urls: string[]
+let rejectEdits: boolean
 test.beforeEach(async ({ page }) => {
+  rejectEdits = false
   texts = []
   inputs = 0
   apps = []
@@ -49,7 +51,13 @@ test.beforeEach(async ({ page }) => {
       },
     },
   })
-  guest.on('request', handler)
+  guest.on('request', (req, res) => {
+    if (rejectEdits && req.url === '/api/layers' && req.method === 'PUT') {
+      res.writeHead(503).end()
+      return
+    }
+    return handler(req, res)
+  })
   host = createServer(handler).listen(0, '127.0.0.1')
   await once(host, 'listening')
   admin = 'http://127.0.0.1:' + (host.address() as { port: number }).port
@@ -61,9 +69,9 @@ test.afterEach(() => {
   host.close()
 })
 
-async function invite(p: Page) {
+async function invite(p: Page, name = '소라') {
   await button(p, '화면 공유').click()
-  await p.getByLabel('참여자 이름').fill('소라')
+  await p.getByLabel('참여자 이름').fill(name)
   await button(p, '초대 링크 만들기').click()
   return p.getByLabel('참여자 초대 주소').inputValue()
 }
@@ -142,9 +150,41 @@ test('초대 후 공동 편집을 시작하면 대기 중인 참여자가 곧바
   await expect(page.getByLabel('선택 · 소라 · 위로 이동')).toBeVisible()
   await expect(page.getByLabel('선택 · 소라 · 첫 문구')).toHaveCount(0)
   await expect(button(t, 'T3 Code 문구 작성')).toHaveCount(0)
+  await t.setViewportSize({ width: 390, height: 844 })
+  await expect(button(t, '화면 공유').getByText('공동 편집')).toBeInViewport({ ratio: 1 })
   expect(texts).toEqual([])
   expect(inputs).toBe(0)
   await t.close()
+})
+
+test('두 참여자의 도형과 펜은 분리되고 가져온 도형은 복사한 사람만 수정한다', async ({ page, browser }) => {
+  await button(page, '화면 공유').click()
+  await button(page, '공유 연결 켜기').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  const first = await browser.newPage()
+  const second = await browser.newPage()
+  await first.goto(await invite(page))
+  await button(page, '닫기').click()
+  await second.goto(await invite(page, '지우'))
+  await button(page, '닫기').click()
+  await expect(button(first, '지우 레이어')).toBeVisible()
+  await expect(button(second, '소라 레이어')).toBeVisible()
+  await button(first, '사각형').click()
+  const { x, y, width, height } = (await canvas(first).boundingBox())!
+  await first.mouse.move(x + width * 0.2, y + height * 0.2)
+  await first.mouse.down()
+  await first.mouse.move(x + width * 0.4, y + height * 0.4, { steps: 5 })
+  await first.mouse.up()
+  await canvas(second).click()
+  await expect(button(first, '지우 레이어')).toContainText('1')
+  await button(second, '소라 레이어').click()
+  await button(second, '가져오기 · 소라 · 사각형').click()
+  await expect(button(page, '지우 레이어')).toContainText('2')
+  await button(second, '삭제').click()
+  await expect(button(page, '지우 레이어')).toContainText('1')
+  await expect(button(page, '소라 레이어')).toContainText('1')
+  await expect(first.locator('.layer-name').getByText('사각형')).toBeVisible()
+  await Promise.all([first.close(), second.close()])
 })
 
 test('참여자가 혼자 편집한 작업은 새로고침해도 자동 입장으로 덮어쓰지 않는다', async ({ page, browser }) => {
@@ -168,6 +208,34 @@ test('참여자가 혼자 편집한 작업은 새로고침해도 자동 입장�
   await expect(button(t, '공동 편집 열기')).toBeVisible()
   await button(t, '편집기로 돌아가기').click()
   await expect(t.locator('.layer-name').getByText('내 기기에만')).toBeVisible()
+  await expect(button(page, '소라 레이어')).toContainText('0')
+  await button(t, '화면 공유').click()
+  await button(t, '공동 편집 열기').click()
+  await expect(button(t, '메인 레이어')).toContainText('2')
+  await expect(t.locator('.layer-name').getByText('내 기기에만')).toHaveCount(0)
+  await t.close()
+})
+
+test('전송하지 못한 참여자 그림을 재접속 때 서버의 빈 레이어로 대체하지 않는다', async ({
+  page,
+  browser,
+}) => {
+  await button(page, '화면 공유').click()
+  await button(page, '공유 연결 켜기').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  const t = await browser.newPage()
+  rejectEdits = true
+  await t.goto(await invite(page))
+  await button(page, '닫기').click()
+  await expect(button(t, '메인 레이어')).toContainText('2')
+  await canvas(t).click()
+  await expect(button(t, '동기화 다시 시도')).toBeVisible()
+  await button(t, '파일 메뉴').click()
+  await expect(t.getByText(/마지막 작업 하나가 자동 저장됩니다/)).toBeVisible()
+  await t.reload()
+  await expect(button(t, '공동 편집 열기')).toBeVisible()
+  await button(t, '편집기로 돌아가기').click()
+  await expect(t.locator('.layer-name').getByText('펜', { exact: true })).toBeVisible()
   await expect(button(page, '소라 레이어')).toContainText('0')
   await t.close()
 })
@@ -199,10 +267,22 @@ test('연결 파일과 웹 주소 저장 후 바로 연결, 참여자 실시간 
   await t.goto(url)
   await expect(button(t, '키보드')).toHaveCount(0)
   await t.getByAltText('Mac 공유 화면').click()
-  await expect(t.getByText('보기 전용')).toBeVisible()
-  await button(t, '화면 고정 후 편집').click()
+  await expect(t.locator('header .live-title')).toHaveText('실시간 화면')
+  await expect(button(t, '화면 고정 후 편집')).toBeEnabled()
+  await button(t, '펜').click()
+  await expect(button(t, '펜')).toHaveAttribute('aria-pressed', 'true')
   await canvas(t).click()
   await expect(t.locator('.layer')).toHaveCount(2)
+  await button(page, '화면 조작').click()
+  await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
+  await button(page, '화면 공유').click()
+  await expect(button(page, '현재 화면으로 공동 편집 시작')).toHaveCount(0)
+  await button(page, '공유할 장면 고정').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  await expect(page.locator('.layer')).toHaveCount(1)
+  await expect(button(t, '화면 공유')).toContainText('공동 편집 열기')
+  await expect(t.locator('.layer')).toHaveCount(2)
+  await expect(button(page, '소라 레이어')).toContainText('0')
   await expect(button(t, 'T3 Code에 첨부')).toHaveCount(0)
   expect(inputs).toBe(0)
   const download = t.waitForEvent('download')
