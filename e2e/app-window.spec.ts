@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { once } from 'node:events'
-import { createServer, type Server } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { createServer, type RequestListener, type Server } from 'node:http'
 import { resolve } from 'node:path'
 import { createHandler } from '../server/relay.mjs'
 
@@ -82,6 +83,8 @@ for (const desktop of [true, false]) {
         await expect(canvas(tablet)).toHaveAttribute('width', '1440')
         await expect(layers(tablet)).toHaveCount(2)
         await expect(page.locator('.pair')).toHaveCount(0)
+        await expect(button(page, '태블릿 화면')).toHaveCount(0)
+        await expect(button(tablet, '태블릿 화면')).toHaveCount(0)
         await expect(page.locator('.tablet-view')).toHaveCount(0)
         expect(await center(page)).toEqual([255, 255, 255, 255])
         const rect = (await canvas(tablet).boundingBox())!
@@ -160,3 +163,142 @@ for (const desktop of [true, false]) {
     },
   )
 }
+
+test('화면 고정과 획 저장이 늦어져도 Mac에서 첫 획이 유지되고 입력 취소는 곧바로 반영된다', async ({
+  page,
+  browser,
+  request,
+}) => {
+  const frame = readFileSync('src/alpine.jpg')
+  const tabletServer = createServer()
+  const guestPort = await listen(tabletServer)
+  const handler = createHandler({
+    dist: resolve('dist'),
+    guestPort,
+    lan: false,
+    displays: { appWindow: { screen: screens[0], listDisplays: () => screens } },
+    controllers: {
+      listWindows: async () => [{ id: 11, app: '모의 앱', title: '포스터' }],
+      openMac: async () => ({ frame: async () => frame, close: async () => {} }),
+    },
+  })
+  let pending: { url: string; start: () => void; resume: Promise<void> } | undefined
+  function holdPut(path: 'workspace' | 'workspace-preview') {
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    pending = { url: '/api/' + path, start: started.resolve, resume: resume.promise }
+    return { started: started.promise, release: resume.resolve }
+  }
+  const relay: RequestListener = async (req, res) => {
+    if (pending && req.method === 'PUT' && req.url === pending.url) {
+      const delay = pending
+      pending = undefined
+      delay.start()
+      await delay.resume
+    }
+    handler(req, res)
+  }
+  tabletServer.on('request', relay)
+  const macServer = createServer(relay)
+  const tablet = await browser.newPage({ viewport: { width: 820, height: 1180 }, hasTouch: true })
+  try {
+    const host = 'http://127.0.0.1:' + (await listen(macServer))
+    await page.goto(host)
+    await button(page, '기기 연결').click()
+    await button(page, '연결 시작').click()
+    await button(page, '앱 · 데스크톱').click()
+    await button(page, '창 목록 불러오기').click()
+    await page.getByLabel('조작할 창').selectOption('11')
+    await button(page, '앱 조작 시작').click()
+    await expect(button(page, '조작 종료')).toBeVisible()
+    const { pairKey } = await (await request.get(host + '/api/session')).json()
+    await tablet.goto('http://127.0.0.1:' + guestPort + '/#key=' + pairKey)
+    await expect(button(tablet, '화면 고정 후 편집')).toBeEnabled()
+    await expect(button(page, '태블릿 화면')).toHaveCount(0)
+    const previews: { version: number; preview: { w: number } | null }[] = []
+    tablet.on('request', (r) => {
+      if (r.url().endsWith('/api/workspace-preview')) previews.push(r.postDataJSON())
+    })
+    const freeze = holdPut('workspace')
+    await button(tablet, '화면 고정 후 편집').click()
+    await freeze.started
+    const base = await center(tablet)
+    const frameWidth = Number(await canvas(tablet).getAttribute('width'))
+    const rect = (await canvas(tablet).boundingBox())!
+    const move = (x: number, steps = 1) =>
+      tablet.mouse.move(rect.x + rect.width * x, rect.y + rect.height / 2, { steps })
+    await move(0.3)
+    await tablet.mouse.down()
+    await move(0.7, 10)
+    await expect.poll(() => center(tablet)).not.toEqual(base)
+    const ink = await center(tablet)
+    expect(previews).toHaveLength(0)
+    const saved = tablet.waitForResponse((r) => r.url().endsWith('/api/workspace') && r.ok())
+    freeze.release()
+    const { version } = await (await saved).json()
+    await expect(layers(page)).toHaveCount(1)
+    await expect.poll(() => center(page)).toEqual(ink)
+    // Hold the pen still past the relay's four-second expiry, without another pointer event.
+    await tablet.waitForTimeout(4300)
+    expect(await center(page)).toEqual(ink)
+    expect(previews.length).toBeGreaterThan(1)
+    expect(previews.every((p) => p.version === version && p.preview)).toBe(true)
+
+    const stroke = holdPut('workspace')
+    await tablet.mouse.up()
+    await stroke.started
+    await expect(layers(tablet)).toHaveCount(2)
+    await tablet.waitForTimeout(250)
+    expect(previews.every((p) => p.preview)).toBe(true)
+    expect(await center(page)).toEqual(ink)
+    await expect(layers(page)).toHaveCount(1)
+    stroke.release()
+    await expect(layers(page)).toHaveCount(2)
+    expect(await center(page)).toEqual(await center(tablet))
+
+    await button(tablet, '실행 취소').click()
+    await expect(layers(page)).toHaveCount(1)
+    await expect.poll(() => center(page)).toEqual(base)
+    // Stall one request, then check that only the latest movement and an explicit cancel follow.
+    const before = previews.length
+    const first = holdPut('workspace-preview')
+    await move(0.3)
+    await tablet.mouse.down()
+    await first.started
+    await move(0.7, 12)
+    expect(previews).toHaveLength(before + 1)
+    first.release()
+    await expect.poll(() => center(page)).not.toEqual(base)
+    expect(previews).toHaveLength(before + 2)
+    expect(previews.at(-1)?.preview?.w).toBeGreaterThanOrEqual(frameWidth * 0.4)
+    await tablet.keyboard.press('h')
+    await tablet.mouse.up()
+    await expect.poll(() => center(page), { timeout: 2000 }).toEqual(base)
+    expect(previews.at(-1)?.preview).toBeNull()
+    await expect(layers(page)).toHaveCount(1)
+
+    // A new local canvas must never paint the old document's remote preview, even before the PUT.
+    await tablet.keyboard.press('p')
+    await move(0.3)
+    await tablet.mouse.down()
+    await move(0.7, 6)
+    await expect.poll(() => center(page)).not.toEqual(base)
+    const replace = holdPut('workspace')
+    await button(page, '파일 메뉴').click()
+    await button(page, '빈 화면 만들기').click()
+    await replace.started
+    const white = [255, 255, 255, 255]
+    expect(await center(page)).toEqual(white)
+    const replaced = page.waitForResponse((r) => r.url().endsWith('/api/workspace') && r.ok())
+    replace.release()
+    await replaced
+    await tablet.mouse.up()
+    await expect(tablet.locator('.filename')).toContainText('새 디자인')
+    await expect(layers(tablet)).toHaveCount(1)
+    expect(await center(tablet)).toEqual(white)
+  } finally {
+    await tablet.close()
+    macServer.close()
+    tabletServer.close()
+  }
+})
