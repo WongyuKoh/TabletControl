@@ -174,18 +174,20 @@ function checked(event) {
   return result
 }
 
-export async function openMac({ windowId } = {}) {
+export async function openMac({ windowId, viewOnly = false } = {}) {
   const pid = owners.get(windowId)
   if (!Number.isInteger(pid) || pid <= 0) throw failure('missing')
-  return connect(['open', String(windowId), String(pid)])
+  if (typeof viewOnly !== 'boolean') throw failure('input')
+  return connect(['open', String(windowId), String(pid)], { viewOnly })
 }
 
 export async function openApp({ appId } = {}) {
   if (!validAppId(appId)) throw failure('invalidApp')
-  return connect(['open', 'app', appId], 30_000)
+  return connect(['open', 'app', appId], { openTimeout: 30_000 })
 }
 
-async function connect(args, openTimeout = 10_000) {
+async function connect(args, { openTimeout = 10_000, viewOnly = false } = {}) {
+  if (viewOnly) args.push('--view-only')
   const child = childProcess.spawn(await helper(), args, {
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -252,6 +254,7 @@ async function connect(args, openTimeout = 10_000) {
       return request('frame')
     },
     async input(event) {
+      if (viewOnly) throw failure('input')
       return request('input', checked(event))
     },
     async close() {

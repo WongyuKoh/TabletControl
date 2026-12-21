@@ -16,7 +16,7 @@ const tap = { type: 'tap', x: 0, y: 1 }
 const jpeg = Buffer.from([255, 216, 255, 217])
 
 // 실제 목록·창 조회가 일어나지 않도록 컴파일러와 도우미 실행 경계를 모두 대체한다.
-function mockMac(t, { error, openError, spawn } = {}) {
+function mockMac(t, { error, openError, spawn, viewOnly = false } = {}) {
   t.mock.method(os, 'platform', () => 'darwin')
   t.mock.method(os, 'release', () => '26.0.0')
   t.mock.method(fs, 'access', async () => {})
@@ -35,7 +35,7 @@ function mockMac(t, { error, openError, spawn } = {}) {
     child.emit('close', 0)
   })
   const calls = t.mock.method(childProcess, 'spawn', (file, args) => {
-    assert.deepEqual(args, ['open', '18', '74'])
+    assert.deepEqual(args, viewOnly ? ['open', '18', '74', '--view-only'] : ['open', '18', '74'])
     if (spawn) return spawn()
     setImmediate(() => reply({ op: 'open', error: openError }))
     return child
@@ -86,6 +86,22 @@ test('목록의 PID는 숨기고 목록에 없는 번호나 잘못된 입력은 
     await assert.rejects(mac.input(value), /허용되지/)
   assert.equal(received.length, 0)
   await mac.close()
+})
+
+test('보기 전용 연결은 목록에서 선택한 창의 프레임만 요청하고 입력은 전달하지 않는다', async (t) => {
+  const { calls, received, reply } = mockMac(t, { viewOnly: true })
+  const [window] = await listWindows()
+  await assert.rejects(openMac({ windowId: 19, viewOnly: true }), /다시 선택/)
+  await assert.rejects(openMac({ windowId: window.id, viewOnly: 'true' }), /허용되지/)
+  assert.equal(calls.mock.callCount(), 0)
+  const mac = await openMac({ windowId: window.id, viewOnly: true })
+  t.after(() => mac.close())
+  const frame = mac.frame()
+  reply({ op: 'frame', jpeg: jpeg.toString('base64') })
+  assert.deepEqual(await frame, jpeg)
+  for (const event of [tap, { type: 'key', key: 'Enter' }, { type: 'text', text: '입력' }])
+    await assert.rejects(mac.input(event), /허용되지/)
+  assert.deepEqual(received, [{ op: 'frame' }])
 })
 
 test('한 프로세스에서 프레임 중복을 합치고 화면과 입력 응답을 독립적으로 처리한다', async (t) => {
@@ -155,6 +171,7 @@ import ScreenCaptureKit
 final class MockWindow: WindowControl {
     let target = Window(id: 18, pid: 74, frame: CGRect(x: -200, y: 10, width: 200, height: 300), layer: 0)
     var id: CGWindowID { target.id }
+    var viewOnly = false
     var lastSize: CGSize?
     var events = [CGEvent]()
     var limit = 100
@@ -208,6 +225,13 @@ final class MockWindow: WindowControl {
                 fatalError("unverified target")
             } catch is Failure {}
         }
+
+        let viewer = MockWindow()
+        viewer.viewOnly = true
+        _ = try await viewer.frame()
+        do { try await viewer.run(#"{"type":"tap","x":0,"y":0}"#); fatalError() } catch Failure.input {}
+        do { try await viewer.run(#"{"type":"key","key":"Enter"}"#); fatalError() } catch Failure.input {}
+        precondition(viewer.events.isEmpty)
 
         do { try await run(#"{"type":"tap","x":0,"y":0}"#); fatalError() } catch Failure.changed {}
         _ = try await frame()
