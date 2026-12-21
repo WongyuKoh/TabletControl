@@ -124,8 +124,29 @@ function ScreenGuide() {
       <p className="tip">
         앱 조작에는 macOS 14.2 이상과 Xcode 명령줄 도구가 필요합니다. Mac의 시스템 설정 → 개인정보 보호 및
         보안에서 서버를 실행한 앱에
-        <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요.
+        <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요. T3 Code (Beta)에서 서버를
+        실행했다면 해당 앱을, 터미널에서 직접 실행했다면 터미널을 확인하세요.
       </p>
+      <details onToggle={revealSteps}>
+        <summary>Mac 모니터에 태블릿 작업 표시하기</summary>
+        <ol>
+          <li>
+            Mac 편집기 상단의 <strong>화면 설정</strong>을 열고 배치도나 목록에서 원하는 모니터를 고르세요.
+          </li>
+          <li>
+            <strong>모니터에 표시</strong>를 누르면 태블릿의 조작 화면과 펜으로 그리는 캔버스가 표시됩니다.
+            태블릿의 다른 앱과 알림은 보이지 않습니다.
+          </li>
+          <li>
+            태블릿에서 모니터 아이콘을 눌러 잠시 가리거나 다시 표시하세요. Mac의 <strong>화면 설정</strong>
+            에서 다른 모니터로 옮기거나 <strong>표시 종료</strong>를 누를 수 있습니다.
+          </li>
+        </ol>
+        <p>
+          모니터에 작업을 표시하려면 Mac에 Xcode 명령줄 도구가 필요합니다. 조작할 앱은 표시 창과 겹치지 않는
+          화면에 두세요.
+        </p>
+      </details>
       <h3>태블릿에서 조작하고 편집하기</h3>
       <ol>
         <li>조작 모드에서 탭하거나 스크롤하세요. 아래 도구로 드래그와 글자 입력도 가능합니다.</li>

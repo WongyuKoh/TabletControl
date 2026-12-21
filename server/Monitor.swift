@@ -180,14 +180,15 @@ final class Monitor: NSObject, NSApplicationDelegate, NSWindowDelegate {
     init(id: CGDirectDisplayID) { self.id = id }
 
     static func main() {
+        // 외장 모니터의 메뉴 막대 높이는 AppKit 초기화 뒤에 visibleFrame에 반영된다.
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
         let args = CommandLine.arguments
         if args.count == 2, args[1] == "list" {
             try? Reply(op: "list", displays: Display.list()).write()
             return
         }
         guard args.count == 3, args[1] == "open", let id = CGDirectDisplayID(args[2]) else { return }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
         let delegate = Monitor(id: id)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

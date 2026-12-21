@@ -5,6 +5,7 @@ import { paste, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
 import { openMac, listWindows } from './mac-control.mjs'
+import { openDisplay, listDisplays } from './monitor.mjs'
 
 const port = Number(process.env.PORT || 4173),
   guestPort = Number(process.env.TABLET_PORT || 4174)
@@ -23,6 +24,7 @@ const handler = createHandler({
   guestPort,
   origin,
   controllers: { openWeb, openMac, listWindows },
+  displays: { listDisplays, openDisplay },
   lan: bind !== '127.0.0.1',
 })
 const host = createServer(handler)

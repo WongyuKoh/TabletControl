@@ -24,6 +24,7 @@ import { Button } from './controls'
 import { request, reason, type Link, type Capture, type Target } from './Link'
 import { devices, type Device } from './example'
 import { clamp, decode } from './model'
+import { ProjectionButton } from './Projection'
 import './live.css'
 
 type Shot = { src: string; blob: Blob; target?: Target }
@@ -42,6 +43,9 @@ function useFrame(link: Link) {
   const [error, setError] = useState('')
   const refresh = useRef(() => {})
   const token = link.session.token
+  const displayHeaders = link.projection.headers
+  const accepted = useRef(link.lastControl)
+  accepted.current = link.lastControl
   useEffect(() => {
     let etag: string | undefined
     let timer = 0,
@@ -58,7 +62,16 @@ function useFrame(link: Link) {
       reading = true
       let delay = 400
       try {
-        const res = await request('frame', token, 'GET', undefined, etag, ctl.signal)
+        const res = await request(
+          'frame',
+          token,
+          'GET',
+          undefined,
+          etag,
+          ctl.signal,
+          undefined,
+          displayHeaders ? { ...displayHeaders(), 'X-Display-Control': accepted.current } : undefined,
+        )
         const id = res.headers.get('X-Control-Id')
         if (id) delay = 95
         if (res.status !== 304) {
@@ -107,7 +120,7 @@ function useFrame(link: Link) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [token])
+  }, [token, displayHeaders])
   useEffect(
     () => () => {
       if (frame) URL.revokeObjectURL(frame.src)
@@ -142,6 +155,7 @@ type Gesture = {
 
 // The rendered image can have letterboxing on either axis. Only its content accepts taps.
 function Remote({
+  projection,
   frame,
   token,
   refresh,
@@ -150,6 +164,7 @@ function Remote({
   exit,
   offline,
 }: {
+  projection: Link['projection']
   frame: Shot
   token: string
   refresh: () => void
@@ -289,6 +304,7 @@ function Remote({
           {web ? <Globe size={19} /> : <Monitor size={19} />}
           <strong>{target ? '조작 모드' : '보기 전용'}</strong>
           {target && <span>{web ? devices[target.device].title : 'Mac 앱'}</span>}
+          <ProjectionButton projection={projection} />
         </div>
         <button onClick={exit} disabled={busy}>
           편집기로 돌아가기
@@ -440,6 +456,7 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
           <p>{target.kind === 'web' ? '새 웹 페이지' : '새 앱 창'}를 확인한 후 조작을 계속하세요.</p>
           <img className="changed-preview" src={frame.src} alt="새 조작 화면 미리보기" />
           <div className="wait-actions">
+            <ProjectionButton projection={link.projection} />
             <Button label="편집기로 돌아가기" icon={PenLine} onClick={exit}>
               편집기로 돌아가기
             </Button>
@@ -456,6 +473,7 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
         </div>
       ) : frame ? (
         <Remote
+          projection={link.projection}
           offline={error}
           key={frame.target?.id || 'view'}
           frame={frame}
@@ -471,6 +489,7 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
           <h2>{error ? '연결을 확인하세요' : 'Mac 화면 대기 중'}</h2>
           <p>{error || 'Mac에서 웹 조작이나 앱 조작을 시작하세요. 보기 전용 창도 공유할 수 있습니다.'}</p>
           <div className="wait-actions">
+            <ProjectionButton projection={link.projection} />
             <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
               연결 가이드
             </Button>

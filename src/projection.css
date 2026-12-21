@@ -1,0 +1,67 @@
+.top button.output-on,
+.live button.projection,
+.top button.projection {
+  color: #99e7cc;
+  background: #223c37;
+}
+.live button.projection.paused,
+.top button.projection.paused {
+  color: var(--muted);
+  background: var(--panel);
+}
+.live .live-title {
+  min-width: 0;
+}
+.live .live-title .projection span {
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+.projection span {
+  max-width: 135px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.live .live-title .projection {
+  font-size: 13px;
+  padding: 0 12px;
+}
+@media (max-width: 1299px) {
+  .top .projection span,
+  .top .action.guide-button span {
+    display: none;
+  }
+  .top .action.guide-button,
+  .top .projection {
+    width: 38px;
+    padding: 0;
+  }
+}
+@media (max-width: 930px) {
+  .top .action.output-settings span {
+    display: inline;
+  }
+  .top .action.output-settings {
+    width: auto;
+    padding: 0 7px;
+  }
+}
+@media (max-width: 759px) {
+  .top .action.output-settings span,
+  .live .live-title .projection span {
+    display: none;
+  }
+  .top .action.output-settings,
+  .live .live-title .projection {
+    width: 34px;
+    padding: 0;
+  }
+}
+@media (max-width: 580px) {
+  .top:has(.projection, .output-settings) .filename {
+    display: none;
+  }
+  .live .live-title > span {
+    display: none;
+  }
+}

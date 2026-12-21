@@ -11,6 +11,7 @@ import {
   FileImage,
   Wifi,
   MonitorSmartphone,
+  Monitor,
   PanelRight,
   PenLine,
   Check,
@@ -43,6 +44,8 @@ import { Button, Modal } from './controls'
 import { Connection, reason, useLink } from './Link'
 import { Live } from './Live'
 import { Guide } from './Guide'
+import { DisplaySettings } from './DisplaySettings'
+import { ProjectionButton } from './Projection'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -66,6 +69,10 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
   const link = useLink(notify)
+  const [displayOpen, setDisplayOpen] = useState(false)
+  function displaySettings() {
+    setDisplayOpen(true)
+  }
   const [guideOpen, setGuideOpen] = useState(false)
   function guide() {
     setGuideOpen(true)
@@ -297,7 +304,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (guideOpen || dialog || link.live || e.target instanceof HTMLInputElement) return
+      if (displayOpen || guideOpen || dialog || link.live || e.target instanceof HTMLInputElement) return
       const key = e.key.toLowerCase()
       if (e.metaKey || e.ctrlKey) {
         if (!['z', 'y', 'd', 's', 'o'].includes(key)) return
@@ -334,7 +341,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
     function paste(e: ClipboardEvent) {
       const f = e.clipboardData?.files[0]
-      if (!guideOpen && !dialog && !link.live && f?.type.startsWith('image/')) {
+      if (!displayOpen && !guideOpen && !dialog && !link.live && f?.type.startsWith('image/')) {
         e.preventDefault()
         void importPicture(f, false)
       }
@@ -406,6 +413,19 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         <Button label="연결 가이드" className="guide-button" icon={BookOpen} onClick={guide}>
           <span>연결 가이드</span>
         </Button>
+        {link.host ? (
+          <Button
+            label="화면 설정"
+            icon={Monitor}
+            onClick={displaySettings}
+            className={'output-settings ' + (link.session.output ? 'output-on' : '')}
+            title={link.session.output ? '화면 설정 · ' + link.session.output.name : '화면 설정'}
+          >
+            <span>화면 설정</span>
+          </Button>
+        ) : (
+          <ProjectionButton projection={link.projection} />
+        )}
         {link.session.enabled &&
           (link.lastControl || link.session.control ? (
             <Button
@@ -463,6 +483,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       <div className="body" inert={link.live} aria-hidden={link.live || undefined}>
         <Toolbar {...{ tool, choose }} />
         <Board
+          onPaint={link.projection.paint}
           {...{
             doc,
             commit,
@@ -521,8 +542,22 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           {message}
         </button>
       )}
-      {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide }} />}
+      {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide, displaySettings }} />}
       {link.live && <Live {...{ link, capture, guide }} />}
+      {displayOpen && link.host && (
+        <DisplaySettings
+          token={link.session.token}
+          host={link.host}
+          enabled={link.session.enabled}
+          output={link.session.output}
+          onChange={link.setOutput}
+          close={() => setDisplayOpen(false)}
+          connect={() => {
+            setDisplayOpen(false)
+            setDialog('connect')
+          }}
+        />
+      )}
       {guideOpen && (
         <Guide
           close={() => setGuideOpen(false)}
@@ -574,6 +609,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
               연결 가이드
             </Button>
+            {link.host && (
+              <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                화면 설정
+              </Button>
+            )}
             <Button label="사용 방법" icon={Lightbulb} onClick={() => setDialog('help')}>
               사용 방법
             </Button>

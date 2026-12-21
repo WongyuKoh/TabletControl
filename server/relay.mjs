@@ -5,6 +5,7 @@ import os from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { createControl, RequestError } from './control.mjs'
+import { createDisplay } from './display.mjs'
 
 const t3 = 'com.t3tools.t3code'
 const MiB = 1024 * 1024
@@ -159,6 +160,7 @@ function isJpeg(bytes) {
     if (length < 2 || offset + length >= bytes.length - 2) return false
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       if (length < 11 || !bytes.readUInt16BE(offset + 3) || !bytes.readUInt16BE(offset + 5)) return false
+      if (bytes.readUInt16BE(offset + 3) * bytes.readUInt16BE(offset + 5) > 16777216) return false
       hasFrame = true
     }
     if (marker === 0xda) return hasFrame && length >= 8
@@ -219,8 +221,11 @@ export function createHandler({
   origin,
   lan = true,
   controllers = {},
+  displays,
 }) {
   const control = createControl(controllers)
+  const display = createDisplay(displays)
+  const output = () => (display.info ? { output: display.info } : {})
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
@@ -246,6 +251,7 @@ export function createHandler({
       ...(control.info ? { control: control.info } : {}),
       enabled: Boolean(guestKey),
       ...pasteSettings(),
+      ...output(),
     }
   }
 
@@ -274,6 +280,9 @@ export function createHandler({
     authorize(
       req,
       [
+        'GET /api/displays',
+        'POST /api/display',
+        'DELETE /api/display',
         'GET /api/paste-targets',
         'GET /api/windows',
         'POST /api/control',
@@ -286,7 +295,41 @@ export function createHandler({
       ].includes(route),
     )
 
+    const isTablet = guestKey && req.headers.authorization === 'Bearer ' + guestKey
     switch (route) {
+      case 'GET /api/displays':
+        return json(res, await display.list())
+      case 'POST /api/display': {
+        const key = guestKey
+        const data = await readJSON(req)
+        if (!key || guestKey !== key) throw new RequestError(409, '태블릿 연결을 먼저 시작하세요.')
+        return json(res, await display.open(data?.id))
+      }
+      case 'DELETE /api/display': {
+        const data = await readJSON(req)
+        if (!data?.session) throw new RequestError(400, '모니터 표시 상태를 확인하세요.')
+        await display.stop(data.session)
+        return res.writeHead(204).end()
+      }
+      case 'DELETE /api/display-frame':
+      case 'POST /api/display-frame':
+      case 'PUT /api/display-frame': {
+        if (!isTablet) throw new RequestError(403, '연결된 태블릿에서만 표시할 수 있습니다.')
+        const send = display.ticket(req.headers)
+        const stale = new RequestError(409, '모니터가 다른 화면을 표시 중이거나 연결이 종료되었습니다.')
+        if (!send) throw stale
+        const image =
+          req.method === 'PUT' ? await readImage(req, 5 * MiB, 'image/jpeg', 'image/png') : undefined
+        authorize(req)
+        const mode =
+          req.method === 'POST'
+            ? 'keep'
+            : req.method === 'DELETE' && req.headers['x-display-release'] === '1'
+              ? 'release'
+              : 'update'
+        if (!send(mode, image)) throw stale
+        return res.writeHead(204).end()
+      }
       case 'GET /api/paste-targets': {
         try {
           const running = await listPasteTargets()
@@ -354,12 +397,13 @@ export function createHandler({
         if (!settings.enabled || !guestKey) {
           clearFrame()
           control.stop()
+          void display.stop()
           guestKey = settings.enabled ? newKey() : undefined
         }
         return json(res, session(req))
       }
       case 'GET /api/status':
-        return json(res, { sharing: Boolean(guestKey), ...pasteSettings() })
+        return json(res, { sharing: Boolean(guestKey), ...pasteSettings(), ...output() })
       case 'PUT /api/frame': {
         if (control.info || control.pending) throw new RequestError(409, '먼저 직접 조작을 종료하세요.')
         const revision = ++nextRevision
@@ -374,8 +418,14 @@ export function createHandler({
         clearFrame()
         return res.writeHead(204).end()
       case 'GET /api/frame': {
+        const mirror = isTablet ? display.ticket(req.headers) : undefined
         const source = control.info ? await control.frame() : frame
         authorize(req)
+        // Use the same frame as the tablet, including 304 responses. Never request another capture.
+        if (mirror) {
+          const confirmed = !source?.info || req.headers['x-display-control'] === source.info.id
+          mirror('live', confirmed ? source : undefined)
+        }
         if (!source) return res.writeHead(204).end()
         if (source.info) {
           res.setHeader('X-Control-Id', source.info.id)

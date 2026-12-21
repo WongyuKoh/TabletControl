@@ -35,6 +35,7 @@ import {
 
 const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor, original: Scan }
 type Props = {
+  onPaint: (node: HTMLCanvasElement) => void
   doc: Doc
   commit: (doc: Doc, selection?: string) => void
   tool: Tool
@@ -85,6 +86,7 @@ export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: 
   )
 }
 export function Board({
+  onPaint,
   doc,
   commit,
   tool,
@@ -173,7 +175,8 @@ export function Board({
         : [...doc.layers, preview]
       : doc.layers
     render(canvas.current!, { ...doc, layers }, original)
-  }, [doc, preview, original])
+    onPaint(canvas.current!)
+  }, [doc, preview, original, onPaint])
   function local(x: number, y: number, pressure: number): Pt {
     const r = canvas.current!.getBoundingClientRect()
     return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]

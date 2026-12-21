@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   MonitorUp,
+  Monitor,
   Camera,
   Unplug,
   Globe,
@@ -19,6 +20,8 @@ import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
 import { Scanner } from './Scanner'
 import { surface } from './model'
+import type { Output } from './DisplaySettings'
+import { useProjection } from './Projection'
 
 export type Target = { kind: 'web' | 'mac'; id: string; device: Device }
 type WindowOption = { id: number; title: string; app: string }
@@ -26,6 +29,7 @@ type Choice = { kind: 'web'; url: string; device: Device } | { kind: 'mac'; wind
 type PasteTarget = { id: string; name: string }
 const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
 interface Session {
+  output?: Output
   pasteTarget?: PasteTarget
   control?: Target
   role: 'host' | 'guest'
@@ -58,8 +62,9 @@ export async function request(
   etag?: string,
   signal?: AbortSignal,
   destination?: string,
+  displayHeaders?: HeadersInit,
 ) {
-  const headers = new Headers()
+  const headers = new Headers(displayHeaders)
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (destination) headers.set('X-Attachment-Target', destination)
   if (etag) headers.set('If-None-Match', etag)
@@ -91,7 +96,14 @@ async function getSession(key: string) {
   if (!key) return empty
   const status = await (await request('status', key)).json()
   localStorage.setItem('paired', key)
-  return { ...empty, token: key, autoPaste: status.autoPaste, pasteTarget: status.pasteTarget, enabled: true }
+  return {
+    ...empty,
+    token: key,
+    autoPaste: status.autoPaste,
+    pasteTarget: status.pasteTarget,
+    output: status.output,
+    enabled: true,
+  }
 }
 export function useLink(notify: (s: string) => void) {
   const [session, setSession] = useState<Session>(empty)
@@ -105,6 +117,12 @@ export function useLink(notify: (s: string) => void) {
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
+  const projection = useProjection(token, live, role === 'guest' ? session.output : undefined)
+  const displayVersion = useRef(0)
+  function setOutput(output?: Output) {
+    displayVersion.current++
+    setSession((prev) => ({ ...prev, output }))
+  }
   async function connect(key: string) {
     const s = await getSession(key)
     setSession(s)
@@ -154,29 +172,46 @@ export function useLink(notify: (s: string) => void) {
   }, [token])
   // Keep the attachment label in sync and drop a revoked pairing even while drawing.
   useEffect(() => {
-    if (role !== 'guest' || !token) return
+    if (!session.enabled || !token) return
     const controller = new AbortController()
     let checking = false
     async function sync() {
       if (checking || document.hidden) return
       checking = true
+      const version = displayVersion.current
       try {
         const status = await (
           await request('status', token, 'GET', undefined, undefined, controller.signal)
         ).json()
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || version !== displayVersion.current) return
+        if (role === 'host' && !status.sharing) {
+          setSession(await getSession(''))
+          return
+        }
         setSession((prev) =>
           prev.token !== token ||
           (prev.autoPaste === status.autoPaste &&
             prev.pasteTarget?.id === status.pasteTarget?.id &&
-            prev.pasteTarget?.name === status.pasteTarget?.name)
+            prev.pasteTarget?.name === status.pasteTarget?.name &&
+            prev.output?.session === status.output?.session)
             ? prev
-            : { ...prev, autoPaste: status.autoPaste, pasteTarget: status.pasteTarget },
+            : {
+                ...prev,
+                autoPaste: status.autoPaste,
+                pasteTarget: status.pasteTarget,
+                output: status.output,
+              },
         )
         setOnline(true)
       } catch (e) {
         if (controller.signal.aborted) return
         if (e instanceof ExpiredSession) {
+          if (role === 'host') {
+            void getSession('')
+              .then(setSession)
+              .catch(() => setOnline(false))
+            return
+          }
           setSession(empty)
           setLastControl('')
           setLive(false)
@@ -193,7 +228,7 @@ export function useLink(notify: (s: string) => void) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [role, token])
+  }, [role, token, session.enabled])
   const controlId = session.control?.id
   useEffect(() => {
     if (!controlId || role !== 'host') return
@@ -346,6 +381,8 @@ export function useLink(notify: (s: string) => void) {
   }
   return {
     session,
+    projection,
+    setOutput,
     lastControl,
     setLastControl,
     beginControl,
@@ -371,6 +408,7 @@ export type Link = ReturnType<typeof useLink>
 export type Capture = (blob: Blob, name: string, device?: Device) => Promise<void>
 export function Connection({
   guide,
+  displaySettings,
   link,
   close,
   capture,
@@ -378,6 +416,7 @@ export function Connection({
 }: {
   link: Link
   guide: () => void
+  displaySettings: () => void
   close: () => void
   capture: Capture
   device: Device
@@ -722,6 +761,9 @@ export function Connection({
                 )}
               </div>
               <div className="row connection-actions">
+                <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                  화면 설정
+                </Button>
                 <Button
                   label="연결 해제"
                   className="stop"
