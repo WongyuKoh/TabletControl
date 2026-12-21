@@ -1,0 +1,230 @@
+import { useEffect, useState } from 'react'
+import { Check, Link2, MonitorUp, RefreshCw, Square } from 'lucide-react'
+import { Button, Modal } from './controls'
+import { reason, request } from './Link'
+import './display.css'
+
+export type Output = { id: number; name: string; session: string }
+type Display = {
+  id: number
+  name: string
+  x: number
+  y: number
+  width: number
+  height: number
+  main: boolean
+}
+type Props = {
+  token: string
+  host: boolean
+  enabled: boolean
+  output?: Output
+  onChange: (output?: Output) => void
+  close: () => void
+  connect: () => void
+}
+
+function preferredDisplay(list: Display[], output?: Output) {
+  const active = list.find((d) => d.id === output?.id)
+  if (active) return active
+  try {
+    const saved = JSON.parse(localStorage.getItem('display') || 'null')
+    const match = list.find((d) => d.id === saved?.id && d.name === saved?.name)
+    if (match) return match
+  } catch {
+    // A missing or unreadable preference should not block display selection.
+  }
+  return list.filter((d) => !d.main).sort((a, b) => b.x + b.width - (a.x + a.width))[0] ?? list[0]
+}
+
+function DisplayMap({
+  list,
+  selected,
+  select,
+}: {
+  list: Display[]
+  selected: Display
+  select: (display: Display) => void
+}) {
+  const left = Math.min(...list.map((d) => d.x))
+  const top = Math.min(...list.map((d) => d.y))
+  const width = Math.max(...list.map((d) => d.x + d.width)) - left
+  const height = Math.max(...list.map((d) => d.y + d.height)) - top
+  const ratio = width / height
+  return (
+    <div className="display-map" role="group" aria-label="모니터 배치">
+      <div style={{ aspectRatio: ratio, width: `min(100%, ${ratio * 156}px)` }}>
+        {list.map((d, i) => (
+          <button
+            key={d.id}
+            type="button"
+            title={d.name}
+            aria-label={`${i + 1}번 모니터 선택`}
+            aria-pressed={selected.id === d.id}
+            onClick={() => select(d)}
+            style={{
+              left: ((d.x - left) / width) * 100 + '%',
+              top: ((d.y - top) / height) * 100 + '%',
+              width: (d.width / width) * 100 + '%',
+              height: (d.height / height) * 100 + '%',
+            }}
+          >
+            <span>{i + 1}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function DisplaySettings({ token, host, enabled, output, onChange, close, connect }: Props) {
+  if (!host) return null
+  if (!enabled)
+    return (
+      <Modal title="화면 설정" close={close}>
+        <p>모니터에 조작 화면과 편집 캔버스를 표시하려면 먼저 태블릿 연결을 시작하세요.</p>
+        <Button icon={Link2} label="태블릿 연결" className="primary" onClick={connect}>
+          태블릿 연결
+        </Button>
+      </Modal>
+    )
+  return <DisplayPicker key={token} token={token} output={output} onChange={onChange} close={close} />
+}
+
+function DisplayPicker({
+  token,
+  output,
+  onChange,
+  close,
+}: Pick<Props, 'token' | 'output' | 'onChange' | 'close'>) {
+  const [list, setList] = useState<Display[]>([])
+  const [selected, setSelected] = useState<Display>()
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function refresh() {
+    try {
+      const displays: Display[] = await (await request('displays', token)).json()
+      displays.sort((a, b) => a.x - b.x || a.y - b.y)
+      setList(displays)
+      setSelected(
+        displays.find((d) => d.id === selected?.id && d.name === selected.name) ??
+          preferredDisplay(displays, output),
+      )
+    } catch (e) {
+      setList([])
+      setSelected(undefined)
+      throw e
+    }
+  }
+  useEffect(() => {
+    void run(refresh)
+  }, [])
+
+  function select(display: Display) {
+    setSelected(display)
+    setError('')
+    const { id, name } = display
+    try {
+      localStorage.setItem('display', JSON.stringify({ id, name }))
+    } catch {
+      // Keep the current choice even when browser storage is disabled.
+    }
+  }
+  async function start() {
+    if (!selected) return
+    const next: Output = await (await request('display', token, 'POST', { id: selected.id })).json()
+    select(selected)
+    onChange(next)
+  }
+  async function stop() {
+    if (!output) return
+    await request('display', token, 'DELETE', { session: output.session })
+    onChange(undefined)
+  }
+
+  return (
+    <Modal
+      title="화면 설정"
+      close={close}
+      action={
+        <Button
+          icon={RefreshCw}
+          className="display-refresh"
+          label="모니터 목록 새로고침"
+          disabled={busy}
+          onClick={() => run(refresh)}
+        >
+          새로고침
+        </Button>
+      }
+    >
+      <fieldset className="display-settings" disabled={busy} aria-busy={busy}>
+        <p>
+          조작 화면과 펜으로 편집하는 캔버스만 공유합니다.
+          <br />
+          다른 앱과 알림은 공유되지 않습니다.
+        </p>
+        {selected ? (
+          <>
+            <DisplayMap list={list} selected={selected} select={select} />
+            <div className="display-list" role="group" aria-label="모니터 선택">
+              {list.map((d, i) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  aria-pressed={selected.id === d.id}
+                  onClick={() => select(d)}
+                >
+                  <span className="display-index">{i + 1}</span>
+                  <span className="display-name">
+                    {d.name}
+                    <small>
+                      {d.main && '주 화면 · '}
+                      {d.width} × {d.height}
+                    </small>
+                  </span>
+                  {output?.id === d.id && <span className="display-active">표시 중</span>}
+                  {selected.id === d.id && <Check size={18} aria-hidden />}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          !error && <p role="status">{busy ? '모니터 확인 중…' : '연결된 모니터가 없습니다.'}</p>
+        )}
+        {output && !list.some((d) => d.id === output.id) && (
+          <p className="display-active">표시 중 · {output.name}</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="display-actions">
+          {output && (
+            <Button icon={Square} label="표시 종료" className="stop" onClick={() => run(stop)}>
+              표시 종료
+            </Button>
+          )}
+          <Button
+            icon={MonitorUp}
+            label="모니터에 표시"
+            className="primary"
+            disabled={!selected || selected.id === output?.id}
+            onClick={() => run(start)}
+          >
+            모니터에 표시
+          </Button>
+        </div>
+      </fieldset>
+    </Modal>
+  )
+}
