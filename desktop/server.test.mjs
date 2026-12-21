@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
@@ -133,7 +133,7 @@ async function availablePorts() {
   }
 }
 
-test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가 닫히면 종료한다', { timeout: 15000 }, async (t) => {
+async function startBundle(t) {
   const [host, guest] = await availablePorts()
   const child = spawn(
     resolve(contents, 'Helpers/node'),
@@ -144,13 +144,20 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
       stdio: ['pipe', 'pipe', 'inherit'],
     },
   )
-  t.after(() => child.kill())
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  })
   const exited = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })
   // WKWebView를 여는 시점과 같은 신호를 기다린다.
   const messages = lines[Symbol.asyncIterator]()
   const first = await messages.next()
   assert.equal(first.value, 'TabletControl Mac  http://localhost:' + host)
+  return { child, exited, messages, host, guest }
+}
+
+test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가 닫히면 종료한다', { timeout: 15000 }, async (t) => {
+  const { child, exited, messages, host, guest } = await startBundle(t)
   const displays = [
     { id: 1, name: '주 화면', x: 0, y: 0, width: 1440, height: 900, main: true },
     { id: 2, name: '외장', x: 1440, y: 0, width: 1920, height: 1080, main: false },
@@ -193,9 +200,47 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   assert.equal(moved.pairKey, connected.pairKey)
   child.stdin.end()
   await exited
-  for (const port of [host, guest]) {
+  await verifyReleased(host, guest)
+})
+
+async function verifyReleased(...ports) {
+  for (const port of ports) {
     const probe = createServer().listen(port, local)
     await once(probe, 'listening')
     probe.close()
   }
-})
+}
+
+const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+for (const stop of ['SIGTERM', 'EOF']) {
+  test(
+    '웹 조작 중에도 Mac 앱 종료 시 두 포트를 해제한다 · ' + stop,
+    { skip: !chrome, timeout: 20000 },
+    async (t) => {
+      const page = httpServer((_, res) => res.end('ok')).listen(0, local)
+      await once(page, 'listening')
+      t.after(() => page.close())
+      const { child, exited, host, guest } = await startBundle(t)
+      const api = 'http://' + local + ':' + host + '/api/'
+      const { token } = await (await fetch(api + 'session')).json()
+      async function send(path, data, method = 'POST') {
+        const res = await fetch(api + path, {
+          method,
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        })
+        assert.ok(res.ok, path + ' ' + res.status)
+        return res
+      }
+      await send('session', { enabled: true, autoPaste: false })
+      const url = 'http://' + local + ':' + page.address().port
+      const { id } = await (await send('control', { kind: 'web', url, device: 'web' })).json()
+      await send('control', { id }, 'PUT')
+      if (stop === 'EOF') child.stdin.end()
+      else child.kill('SIGTERM')
+      const [code] = await exited
+      assert.equal(code, 0)
+      await verifyReleased(host, guest)
+    },
+  )
+}

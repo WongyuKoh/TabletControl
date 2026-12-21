@@ -1,3 +1,6 @@
-// 앱이 강제 종료되어도 전용 파이프가 닫히면 서버와 태블릿 연결을 남기지 않는다.
-process.stdin.once('end', () => process.kill(process.pid, 'SIGTERM'))
+// 웹 조작 중에는 Playwright도 SIGTERM을 처리하지만 내장 서버까지 종료하진 않는다.
+// 정상 종료와 앱 강제 종료 모두 Node의 exit 처리로 브라우저와 서버를 함께 정리한다.
+const stop = () => process.exit(0)
+process.once('SIGTERM', stop)
+process.stdin.once('end', stop)
 process.stdin.resume()
