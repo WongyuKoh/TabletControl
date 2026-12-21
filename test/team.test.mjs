@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createHandler } from '../server/relay.mjs'
 import { previewSpec } from '../server/preview.mjs'
+import { validateLayers } from '../server/team.mjs'
 
 const base = {
   width: 1,
@@ -27,6 +28,7 @@ const mark = {
   color: '#ff535e',
 }
 const doc = { device: 'web', name: '웹 캡처', base, layers: [mark] }
+const drawing = { ...mark, kind: 'drawing', items: [] }
 
 async function setup(t) {
   const portal = createServer().listen(0, '127.0.0.1')
@@ -156,11 +158,48 @@ test('화면별·사용자별 버전과 레이어를 분리하고 재연결·초
   )
 })
 
+test('공동 편집은 드로잉을 한 레이어로 세고 복제된 레이어마다 자식 ID와 순서를 유지한다', async (t) => {
+  const { host, request, invite } = await setup(t)
+  const { board } = await (await host('board', { ...doc, layers: [drawing] })).json()
+  const load = async (owner) => (await host('layers?board=' + board.id + '&owner=' + owner)).json()
+  assert.deepEqual((await load('main')).layers[0].items, [])
+  const items = [
+    mark,
+    { ...mark, id: 'label', kind: 'text', text: '메모' },
+    { ...mark, id: 'picture', kind: 'image', asset: base },
+  ]
+  const layers = [
+    { ...drawing, items },
+    { ...drawing, id: 'copy', items },
+  ]
+  const saved = await request(invite.key, 'layers', { board: board.id, version: 0, layers }, 'PUT')
+  assert.equal(saved.status, 200)
+  const { people } = await (await host('team')).json()
+  assert.equal(people.find((person) => person.id === invite.id).count, 2)
+  const {
+    layers: [original, copy],
+  } = await load(invite.id)
+  assert.deepEqual(original.items, copy.items)
+  const [pen, label, picture] = original.items
+  assert.equal(pen.id, original.id)
+  assert.deepEqual(pen.points, mark.points)
+  assert.equal(label.text, '메모')
+  assert.deepEqual(picture.asset, base)
+  assert.ok(!('points' in original) && !('points' in label))
+})
+
 test('공유 캔버스의 잘못된 도형·외부 이미지·이미지 크기를 거절한다', async (t) => {
   const { host, request, invite } = await setup(t)
   const { board } = await (await host('board', doc)).json()
   for (const layers of [
     [mark, mark],
+    [drawing, mark],
+    [{ ...drawing, opacity: -1 }],
+    [{ ...drawing, items: undefined }],
+    [{ ...drawing, items: {} }],
+    [{ ...drawing, items: [drawing] }],
+    [{ ...drawing, items: [mark, mark] }],
+    [{ ...drawing, items: [{ ...mark, points: [] }] }],
     [{ ...mark, points: [] }],
     [{ ...mark, kind: '__proto__' }],
     [{ ...mark, opacity: -1 }],
@@ -172,6 +211,33 @@ test('공유 캔버스의 잘못된 도형·외부 이미지·이미지 크기�
       (await request(invite.key, 'layers', { board: board.id, version: 0, layers }, 'PUT')).status,
       400,
     )
+})
+
+test('최상위 레이어 1,000개와 드로잉 전체 자식 10,000개를 별도로 제한한다', () => {
+  const shapes = Array.from({ length: 5000 }, (_, i) => ({ ...mark, kind: 'rect', id: String(i) }))
+  const original = { ...drawing, items: shapes }
+  const copy = { ...original, id: 'copy' }
+  const layers = [...shapes.slice(0, 998), original, copy]
+  assert.equal(validateLayers(layers).length, 1000)
+  assert.throws(() => validateLayers([...layers, shapes[998]]), { status: 400 })
+  const overflow = { ...copy, items: [...shapes, mark] }
+  assert.throws(() => validateLayers([original, overflow]), { status: 400 })
+})
+
+test('최상위 도형과 모든 드로잉의 펜 포인트 12만 개와 이미지 1,200만 픽셀을 합산한다', () => {
+  // 픽셀 합계만 검사하도록 PNG 검증은 대체하고 헤더의 크기를 맞춘다.
+  const bytes = Buffer.from(base.src.slice(22), 'base64')
+  bytes.writeUInt32BE(2000, 16)
+  bytes.writeUInt32BE(2000, 20)
+  const asset = { width: 2000, height: 2000, src: 'data:image/png;base64,' + bytes.toString('base64') }
+  const image = { ...mark, id: 'image', kind: 'image', asset }
+  const pen = { ...mark, points: Array(40000).fill(mark.points[0]) }
+  const items = [pen, image]
+  const layers = [...items, { ...drawing, id: 'first', items }, { ...drawing, id: 'second', items }]
+  const validate = (list) => validateLayers(list, () => true)
+  assert.doesNotThrow(() => validate(layers))
+  for (const extra of [mark, { ...image, asset: base }])
+    assert.throws(() => validate([...layers, { ...drawing, id: 'extra', items: [extra] }]), { status: 400 })
 })
 
 test('직접 조작만 명시한 HTTPS 주소를 허용하고 사용자 정보와 관리 포트를 거절한다', () => {

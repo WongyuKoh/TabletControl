@@ -10,11 +10,9 @@ const base = {
   height: 1,
   src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 }
-const stroke = {
+const layer = {
   id: 'pen-1',
   name: '펜',
-  kind: 'pen',
-  points: [[0, 0, 0.5]],
   x: 0,
   y: 0,
   w: 1,
@@ -30,6 +28,7 @@ const stroke = {
   fill: false,
   pressure: true,
 }
+const stroke = { ...layer, kind: 'pen', points: [[0, 0, 0.5]] }
 const doc = { version: 0, client: 'Mac_1', name: '웹 캡처', device: 'web', live: false, base, layers: [] }
 const empty = { version: 0, previewVersion: 0, paired: false, preview: null }
 const draft = { version: 1, client: 'tablet-2', preview: stroke }
@@ -133,6 +132,28 @@ test('두 기기가 같은 문서를 편집하고 이미 받은 원본과 변경
   assert.equal((await (await host()).json()).version, 4)
 })
 
+test('태블릿의 획 미리보기 대상과 같은 레이어의 추가·실행 취소 결과를 Mac에 전달한다', async (t) => {
+  const { host, tablet } = await setup(t)
+  const drawing = { ...layer, kind: 'drawing', name: '필기', angle: 30, opacity: 0.5, items: [stroke] }
+  const saved = await (await host('workspace', { ...doc, layers: [drawing] })).json()
+  assert.deepEqual((await (await tablet()).json()).layers, [drawing])
+  const next = { ...stroke, id: 'pen-2', points: [[1, 1, 1]] }
+  const preview = { ...next, targetLayerId: drawing.id }
+  assert.equal((await tablet('workspace-preview', { ...draft, preview })).status, 204)
+  const current = await (await host()).json()
+  assert.deepEqual(current.preview, preview)
+  assert.deepEqual(current.layers, [drawing])
+
+  const edit = { ...doc, ...saved, base: undefined, client: draft.client }
+  const layers = [{ ...drawing, items: [stroke, next] }]
+  const added = await (await tablet('workspace', { ...edit, layers })).json()
+  const updated = await (await host()).json()
+  assert.deepEqual(updated.layers, layers)
+  assert.equal(updated.preview, null)
+  assert.equal((await tablet('workspace', { ...edit, ...added, layers: [drawing] })).status, 200)
+  assert.deepEqual((await (await host()).json()).layers, [drawing])
+})
+
 test('잘못된 원본·레이어·메타데이터를 거절해도 기존 문서와 미리보기는 유지한다', async (t) => {
   const { host, tablet } = await setup(t)
   await host('workspace', doc)
@@ -158,6 +179,10 @@ test('잘못된 원본·레이어·메타데이터를 거절해도 기존 문서
     assert.equal((await host('workspace', { ...doc, version: 1, ...invalid })).status, 400)
   for (const invalid of [{ client: 'a b' }, { preview: [stroke] }, { preview: { ...stroke, points: [] } }])
     assert.equal((await tablet('workspace-preview', { ...draft, ...invalid })).status, 400)
+  for (const targetLayerId of ['', 'a/b', 'x'.repeat(97), 1, null]) {
+    const preview = { ...stroke, targetLayerId }
+    assert.equal((await tablet('workspace-preview', { ...draft, preview })).status, 400)
+  }
   assert.deepEqual(await (await host()).json(), before)
 })
 
