@@ -2,29 +2,54 @@
 ObjC.import('AppKit')
 ObjC.import('ApplicationServices')
 
+function isRegularApp(app) {
+  return app && app.activationPolicy === 0 && !app.isTerminated // NSApplicationActivationPolicyRegular
+}
+
+function listTargets() {
+  const apps = $.NSWorkspace.sharedWorkspace.runningApplications
+  const targets = []
+  for (let i = 0; i < apps.count; i++) {
+    const app = apps.objectAtIndex(i)
+    if (!isRegularApp(app)) continue
+    targets.push({ id: ObjC.unwrap(app.bundleIdentifier), name: ObjC.unwrap(app.localizedName) })
+  }
+  return JSON.stringify(targets)
+}
+
 function attribute(element, key) {
   const ref = Ref()
-  return $.AXUIElementCopyAttributeValue(element, $(key), ref) === 0 ? ref[0] : null
+  const error = $.AXUIElementCopyAttributeValue(element, $(key), ref)
+  if (error === 0) return ref[0]
+  // 선택 속성이 없을 때와 보호 여부 등을 조회하지 못했을 때를 구분한다.
+  if (error === -25205 || error === -25212) return null // kAXErrorAttributeUnsupported, kAXErrorNoValue
+  throw new Error('Mac 입력란의 접근성 속성을 확인하지 못했습니다.')
 }
 
 function value(element, key) {
   const ref = attribute(element, key)
-  return ref ? ObjC.unwrap(ObjC.castRefToObject(ref)) : null
+  return ref == null ? null : ObjC.unwrap(ObjC.castRefToObject(ref))
 }
 
-function isComposer(field) {
-  if (!field || !['AXTextArea', 'AXTextField'].includes(value(field, 'AXRole'))) return false
+function isInput(field, pid, targetId) {
+  const owner = Ref()
+  if (!field || $.AXUIElementGetPid(field, owner) !== 0 || owner[0] !== pid) return false
+  if (!['AXTextArea', 'AXTextField'].includes(value(field, 'AXRole'))) return false
+  if (![true, 1].includes(value(field, 'AXEnabled')) || ![true, 1].includes(value(field, 'AXFocused'))) return false
   if (value(field, 'AXSubrole') === 'AXSecureTextField' ||
-      !value(field, 'AXEnabled') || !value(field, 'AXFocused')) return false
+      value(field, 'AXContainsProtectedContent') || value(field, 'AXProtectedContent')) return false
+  const editable = value(field, 'AXIsEditable')
+  if (editable != null && ![true, 1].includes(editable)) return false
+  if (targetId.toLowerCase() !== 'com.t3tools.t3code') return true
   // ChatComposer의 aria-label은 Message 또는 Message <대화 제목>이다.
   const label = value(field, 'AXDescription') || value(field, 'AXTitle')
   return /^(Message|메시지)(\s|$)/.test(label)
 }
 
-function postPaste(board, changeCount) {
+function postPaste(board, changeCount, targetId) {
   const workspace = $.NSWorkspace.sharedWorkspace
   const front = workspace.frontmostApplication
-  if (ObjC.unwrap(front.bundleIdentifier) !== 'com.t3tools.t3code') return 'focus'
+  if (!targetId || !isRegularApp(front) || ObjC.unwrap(front.bundleIdentifier) !== targetId) return 'focus'
   const pid = front.processIdentifier
   if (!Number.isInteger(pid) || pid <= 0) return 'focus'
 
@@ -33,16 +58,20 @@ function postPaste(board, changeCount) {
   const app = $.AXUIElementCreateApplication(pid)
   $.AXUIElementSetMessagingTimeout(app, 0.5)
   const field = attribute(app, 'AXFocusedUIElement')
-  if (!isComposer(field)) return 'focus'
+  if (!isInput(field, pid, targetId)) return 'focus'
 
   const down = $.CGEventCreateKeyboardEvent(null, 9, true) // kVK_ANSI_V
   const up = $.CGEventCreateKeyboardEvent(null, 9, false)
   $.CGEventSetFlags(down, Number($.kCGEventFlagMaskCommand))
   $.CGEventSetFlags(up, Number($.kCGEventFlagMaskCommand))
 
-  // 직전에 포커스와 소유권을 재확인하고, 앱 전환이 일어나도 이벤트는 T3의 PID로만 보낸다.
+  // 같은 입력란도 상태가 바뀔 수 있다. 마지막으로 확인한 앱의 PID에만 이벤트를 보낸다.
+  if (!isInput(field, pid, targetId)) return 'focus'
   const current = attribute(app, 'AXFocusedUIElement')
-  if (!current || !$.CFEqual(current, field) || workspace.frontmostApplication.processIdentifier !== pid) return 'focus'
+  if (!current || !$.CFEqual(current, field)) return 'focus'
+  const active = workspace.frontmostApplication
+  if (!isRegularApp(active) || active.processIdentifier !== pid ||
+      ObjC.unwrap(active.bundleIdentifier) !== targetId) return 'focus'
   if (board.changeCount !== changeCount) return 'changed'
   $.CGEventPostToPid(pid, down)
   $.CGEventPostToPid(pid, up)
@@ -50,6 +79,7 @@ function postPaste(board, changeCount) {
 }
 
 function run(args) {
+  if (args[0] === 'list') return listTargets()
   const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
   const source = $.CGImageSourceCreateWithData(data, null)
   if ($.CGImageSourceGetStatus(source) !== 0 || $.CGImageSourceGetCount(source) < 1 ||
@@ -59,5 +89,5 @@ function run(args) {
   const changeCount = board.clearContents
   if (!board.setDataForType(data, $.NSPasteboardTypePNG)) return 'failed'
   $.NSFileHandle.fileHandleWithStandardOutput.writeData($('copied\n').dataUsingEncoding($.NSUTF8StringEncoding))
-  if (args[0] === 'paste') return postPaste(board, changeCount)
+  if (args[0] === 'paste') return postPaste(board, changeCount, args[1])
 }
