@@ -11,7 +11,7 @@ const finite = (n) => Number.isFinite(n) && Math.abs(n) <= 1e6
 const string = (v, limit) => typeof v === 'string' && v.length <= limit
 
 // Only canvas PNGs and bounded, editable shape data cross the client boundary.
-function picture(input, validPng) {
+export function picture(input, validPng) {
   const { src, width, height } = input ?? {}
   if (
     !Number.isInteger(width) ||
@@ -30,7 +30,7 @@ function picture(input, validPng) {
   return { src: 'data:image/png;base64,' + bytes.toString('base64'), width, height }
 }
 
-function validateLayers(list, validPng) {
+export function validateLayers(list, validPng) {
   if (!Array.isArray(list) || list.length > 1000) throw bad()
   const ids = new Set()
   let pointsLeft = 120000
@@ -75,6 +75,10 @@ function validateLayers(list, validPng) {
     }
     return result
   })
+}
+
+export function validateBoard(name, device) {
+  if (!string(name, 512) || !['web', 'desktop', 'tablet', 'phone', 'original'].includes(device)) throw bad()
 }
 
 export function createTeam(validPng) {
@@ -130,8 +134,7 @@ export function createTeam(validPng) {
     start(data) {
       if (board) throw new RequestError(409, '기존 공동 편집을 종료한 후 다시 시작하세요.')
       const { base, name, device, layers } = data ?? {}
-      if (!string(name, 512) || !['web', 'desktop', 'tablet', 'phone', 'original'].includes(device))
-        throw bad()
+      validateBoard(name, device)
       board = {
         id: randomUUID(),
         name,
