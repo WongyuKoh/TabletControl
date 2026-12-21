@@ -63,10 +63,10 @@
   }
 }
 @media (max-width: 440px) {
-  .top .action.output-settings svg {
+  .top:not(:has(.live-actions)) .action.output-settings svg {
     display: none;
   }
-  .top .action.output-settings {
+  .top:not(:has(.live-actions)) .action.output-settings {
     width: 34px;
     padding: 0;
     white-space: normal;
@@ -124,7 +124,7 @@
 }
 @media (max-width: 385px) {
   .top:has(.projection) .icon,
-  .top:has(.projection) button.action:not(.output-settings) {
+  .top:has(.projection) > button.action:not(.output-settings) {
     width: 28px;
   }
 }

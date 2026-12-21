@@ -3,7 +3,7 @@ import { surface } from './model'
 // Only the visible workspace is mirrored. Dialogs can contain pairing codes,
 // invitation links or an unsent message, so never copy the whole document.
 function workspace(app: HTMLElement) {
-  const live = app.querySelector<HTMLElement>('.live')
+  const live = app.querySelector<HTMLElement>(':scope > .live')
   return live ? [live] : Array.from(app.querySelectorAll<HTMLElement>(':scope > .top, :scope > .body'))
 }
 
@@ -54,8 +54,8 @@ function styles() {
     rules.map((rule) => rule.cssText).join('\n') +
     `
     .app { position: relative }
-    .live { position: absolute }
-    :root, .live, .workspace, .device { background: transparent }
+    .app > .live { position: absolute }
+    :root, .app > .live, .workspace, .device, .viewport, .screen { background: transparent !important }
     * { animation: none !important; transition: none !important }
   `
   )
@@ -75,41 +75,52 @@ async function renderTools(app: HTMLElement, css: string) {
   return image
 }
 
-function drawWork(ctx: CanvasRenderingContext2D, app: HTMLElement) {
-  const live = app.querySelector('.live')
-  if (live) {
-    const image = live.querySelector<HTMLImageElement>('.screen img')
-    if (!image) return
-    if (!image.complete || !image.naturalWidth) throw Error('화면을 불러오는 중입니다.')
-    const { x, y, width, height } = image.getBoundingClientRect()
-    const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight)
-    const w = image.naturalWidth * scale,
-      h = image.naturalHeight * scale
-    ctx.drawImage(image, x + (width - w) / 2, y + (height - h) / 2, w, h)
-    return
-  }
-  const canvas = app.querySelector<HTMLCanvasElement>('.art canvas')!
-  const viewport = app.querySelector<HTMLElement>('.viewport')!
-  const stage = app.querySelector<HTMLElement>('.stage')!.getBoundingClientRect()
+function clipDevice(ctx: CanvasRenderingContext2D, media: HTMLElement) {
+  const viewport = media.closest('.viewport')
+  const stage = media.closest('.stage')?.getBoundingClientRect()
+  if (!stage || !viewport) return
   const clip = viewport.getBoundingClientRect()
-  const art = canvas.getBoundingClientRect()
-  ctx.save()
   ctx.beginPath()
   ctx.rect(stage.x, stage.y, stage.width, stage.height)
   ctx.clip()
   ctx.beginPath()
-  ctx.roundRect(
-    clip.x,
-    clip.y,
-    clip.width,
-    clip.height,
-    parseFloat(getComputedStyle(viewport).borderTopLeftRadius),
-  )
+  const style = getComputedStyle(viewport)
+  const corners = [
+    style.borderTopLeftRadius,
+    style.borderTopRightRadius,
+    style.borderBottomRightRadius,
+    style.borderBottomLeftRadius,
+  ]
+  ctx.roundRect(clip.x, clip.y, clip.width, clip.height, corners.map(parseFloat))
   ctx.clip()
   ctx.fillStyle = '#0f1013'
   ctx.fillRect(clip.x, clip.y, clip.width, clip.height)
-  ctx.drawImage(canvas, art.x, art.y, art.width, art.height)
-  ctx.restore()
+}
+
+function drawWork(ctx: CanvasRenderingContext2D, app: HTMLElement) {
+  const live = app.querySelector('.live')
+  const media = live
+    ? live.querySelector<HTMLImageElement>('.screen img')
+    : app.querySelector<HTMLCanvasElement>('.art canvas')
+  if (!media) return
+  let { x, y, width, height } = media.getBoundingClientRect()
+  if (media instanceof HTMLImageElement) {
+    if (!media.complete || !media.naturalWidth) throw Error('화면을 불러오는 중입니다.')
+    const scale = Math.min(width / media.naturalWidth, height / media.naturalHeight)
+    const w = media.naturalWidth * scale,
+      h = media.naturalHeight * scale
+    x += (width - w) / 2
+    y += (height - h) / 2
+    width = w
+    height = h
+  }
+  ctx.save()
+  try {
+    clipDevice(ctx, media)
+    ctx.drawImage(media, x, y, width, height)
+  } finally {
+    ctx.restore()
+  }
 }
 
 // The expensive DOM layer only changes when controls, layout or selection change.
@@ -135,6 +146,7 @@ export function monitorFrame(app: HTMLElement, schedule: () => void) {
   })
   for (const root of workspace(app))
     observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true })
+  observer.observe(app, { attributes: true, attributeFilter: ['class'] })
   const resize = new ResizeObserver(invalidate)
   resize.observe(app)
   function loaded(e: Event) {
