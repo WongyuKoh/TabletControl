@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "TabletControl",
+  "short_name": "TabletControl",
+  "lang": "ko",
+  "description": "태블릿에서 Mac 창 이미지에 펜으로 표시하고 T3 Code에 첨부합니다.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#7657ec",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
