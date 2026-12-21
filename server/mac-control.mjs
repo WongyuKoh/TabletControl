@@ -15,6 +15,12 @@ const errors = {
   access:
     'Mac 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 서버 실행 앱을 허용한 뒤 다시 시작하세요.',
   missing: '선택한 Mac 창을 찾을 수 없습니다. 창 목록을 새로 고친 뒤 다시 선택하세요.',
+  cancelled: 'Mac 앱 선택을 취소했습니다.',
+  invalidApp: '선택한 Mac 앱을 확인할 수 없습니다. Mac에서 실행할 .app 파일을 다시 선택하세요.',
+  store: 'Mac에 선택한 앱을 저장하지 못했습니다. 사용자 폴더의 쓰기 권한을 확인하세요.',
+  launch: '선택한 Mac 앱을 실행하지 못했습니다. Mac에서 앱을 확인한 뒤 다시 선택하세요.',
+  multiple: '앱에 창이 여러 개 있습니다. 창 목록에서 조작할 창을 직접 선택하세요.',
+  noWindow: '앱에서 조작할 창을 찾지 못했습니다. Mac에서 창을 열고 창 목록에서 직접 선택하세요.',
   focus: 'Mac에서 선택한 창을 맨 앞으로 가져오고 가린 창이나 메뉴를 닫은 뒤 다시 조작하세요.',
   changed: 'Mac 창의 위치나 크기가 바뀌었습니다. 화면을 갱신한 뒤 다시 조작하세요.',
   input: '허용되지 않은 Mac 창 입력입니다.',
@@ -74,6 +80,32 @@ function helper() {
     building = undefined
     throw error
   }))
+}
+
+// 앱 경로는 Mac 도우미의 허용 목록 안에만 둔다. 서버가 재시작해도 같은 ID를 쓴다.
+const validAppId = (id) =>
+  typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+
+export async function chooseApp() {
+  const output = await execute(await helper(), ['choose'], 120_000)
+  let reply
+  try {
+    reply = JSON.parse(output)
+  } catch {
+    throw failure('helper')
+  }
+  if (reply?.error) throw failure(reply.error)
+  const { op, id, name } = reply ?? {}
+  if (
+    op !== 'choose' ||
+    !validAppId(id) ||
+    typeof name !== 'string' ||
+    !name.trim() ||
+    name.length > 255 ||
+    /[\/\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(name)
+  )
+    throw failure('invalidApp')
+  return { id, name: name.trim() }
 }
 
 // 선택 시점과 실행 시점 사이에 다른 프로세스가 같은 번호를 쓰더라도 공유하지 않는다.
@@ -145,8 +177,16 @@ function checked(event) {
 export async function openMac({ windowId } = {}) {
   const pid = owners.get(windowId)
   if (!Number.isInteger(pid) || pid <= 0) throw failure('missing')
+  return connect(['open', String(windowId), String(pid)])
+}
 
-  const child = childProcess.spawn(await helper(), ['open', String(windowId), String(pid)], {
+export async function openApp({ appId } = {}) {
+  if (!validAppId(appId)) throw failure('invalidApp')
+  return connect(['open', 'app', appId], 30_000)
+}
+
+async function connect(args, openTimeout = 10_000) {
+  const child = childProcess.spawn(await helper(), args, {
     stdio: ['pipe', 'pipe', 'ignore'],
   })
   // 화면과 입력은 서로 기다리지 않는다. 같은 종류의 요청은 하나씩만 처리한다.
@@ -195,7 +235,7 @@ export async function openMac({ windowId } = {}) {
       throw failure('input')
     }
     const { promise, resolve, reject } = Promise.withResolvers()
-    const timer = setTimeout(() => stop(failure('timeout')), 10_000)
+    const timer = setTimeout(() => stop(failure('timeout')), op === 'open' ? openTimeout : 10_000)
     pending.set(op, { promise, resolve, reject, timer })
     if (op !== 'open') child.stdin.write(JSON.stringify({ op, event }) + '\n')
     return promise
