@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Device } from './example'
 import { request, reason, type Link } from './Link'
 import { hydrate, type Doc, type Layer, type LayerStack, type Picture } from './model'
+import { layerAssets } from './useWorkspace'
 
 type Person = { id: string; name: string; version: number; count: number }
 type Summary = {
@@ -23,7 +24,7 @@ async function readGroup(token: string, board: string, owner: string, signal?: A
   const group: Group = await (
     await request('layers?board=' + board + '&owner=' + owner, token, 'GET', undefined, undefined, signal)
   ).json()
-  await hydrate(group.layers.map((l) => l.asset))
+  await hydrate(layerAssets(group.layers))
   return group
 }
 
