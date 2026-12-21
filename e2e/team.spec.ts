@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { resolve } from 'node:path'
+import jsQR from 'jsqr'
 import { createHandler } from '../server/relay.mjs'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -75,6 +76,22 @@ async function invite(p: Page, name = '소라') {
   await button(p, '초대 링크 만들기').click()
   return p.getByLabel('참여자 초대 주소').inputValue()
 }
+async function readCode(page: Page, selector: string) {
+  const pixels = await page.locator(selector).evaluate(async (svg) => {
+    const image = new Image()
+    image.src =
+      'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 240
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image, 0, 0, 240, 240)
+    return Array.from(ctx.getImageData(0, 0, 240, 240).data)
+  })
+  const code = jsQR(Uint8ClampedArray.from(pixels), 240, 240)
+  if (!code) throw Error('Mac 화면의 QR 코드를 읽을 수 없습니다.')
+  return code.data
+}
 test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브라우저와 같은 레이어를 연다', async ({
   page,
   browser,
@@ -122,20 +139,19 @@ test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브�
 test('네이티브 태블릿에서 메인 작업을 동기화하고 연결 키를 새 창에 남기지 않는다', async ({
   page,
   browser,
-  request,
 }) => {
   await button(page, '기기 연결').click()
   await button(page, '연결 시작').click()
   await expect(page.locator('.pair')).toBeVisible()
-  const { guestPort, pairKey } = await (await request.get(admin + '/api/session')).json()
-  const origin = 'http://127.0.0.1:' + guestPort
+  const address = await readCode(page, '.pair > svg')
+  const { origin } = new URL(address)
   const context = await browser.newContext({
     userAgent: 'Mozilla/5.0 TabletControlTablet/1.0',
     hasTouch: true,
     viewport: { width: 1280, height: 800 },
   })
   const tablet = await context.newPage()
-  await tablet.goto(origin + '/#key=' + pairKey)
+  await tablet.goto(address)
   await expect(page.locator('.pair')).toHaveCount(0)
   await expect(button(tablet, '기기 연결')).toHaveText('Mac 연결됨')
   expect(tablet.url()).toBe(origin + '/')
@@ -165,6 +181,7 @@ test('같은 태블릿 앱에서 참여자별 개인 작업을 분리하고 원�
   await button(page, '공유 연결 켜기').click()
   await button(page, '현재 화면으로 공동 편집 시작').click()
   const first = await invite(page, '혜원')
+  expect((await readCode(page, '.invite > svg')) === first).toBe(true)
   await button(page, '닫기').click()
   const second = await invite(page, '해준')
   await button(page, '닫기').click()
