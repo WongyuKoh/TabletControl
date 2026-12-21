@@ -1,0 +1,290 @@
+import { randomBytes } from 'node:crypto'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import os from 'node:os'
+import { extname, join, relative, sep } from 'node:path'
+import { crc32 } from 'node:zlib'
+
+const MiB = 1024 * 1024
+const contentPolicy = [
+  "default-src 'self'",
+  "img-src 'self' blob: data:",
+  "media-src 'self' blob:",
+  "font-src 'self' data:",
+  "style-src 'self' 'unsafe-inline'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+].join('; ')
+
+const staticTypes = new Map(Object.entries({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+}))
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function json(res, body, status = 200) {
+  const data = JSON.stringify(body)
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.writeHead(status).end(data)
+}
+
+async function serveStatic(dist, path, res) {
+  let name
+  try {
+    name = path === '/' ? 'index.html' : decodeURIComponent(path)
+  } catch {
+    throw new RequestError(400, '잘못된 파일 경로입니다.')
+  }
+  const type = staticTypes.get(extname(name).toLowerCase())
+  const missing = new RequestError(404, '파일을 찾을 수 없습니다.')
+  if (!type || /[\\\0]/.test(name) || name.split('/').some(part => part.startsWith('.'))) throw missing
+
+  try {
+    const root = await realpath(dist)
+    const file = await realpath(join(root, name))
+    // 심볼릭 링크를 따라간 실제 파일도 빌드 디렉터리 안에 있어야 한다.
+    const local = relative(root, file)
+    if (local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile()) throw missing
+    const bytes = await readFile(file)
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.length }).end(bytes)
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) throw missing
+    throw error
+  }
+}
+
+function isLocalHost(req) {
+  const ip = req.socket.remoteAddress
+  return (ip === '::1' || /^(?:::ffff:)?127\./.test(ip)) &&
+    /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(req.headers.host)
+}
+
+function checkOrigin({ headers }) {
+  const site = headers['sec-fetch-site']
+  if (!headers.host || (headers.origin && headers.origin !== 'http://' + headers.host) ||
+      (site && site !== 'same-origin' && site !== 'none')) {
+    throw new RequestError(403, '다른 사이트에서 보낸 요청은 허용되지 않습니다.')
+  }
+}
+
+function lanUrls(port, key) {
+  const urls = new Set()
+  for (const { family, address, internal } of Object.values(os.networkInterfaces()).flat()) {
+    if (family !== 'IPv4' || internal || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(address)) continue
+    urls.add(`http://${address}:${port}${key ? '/#key=' + key : ''}`)
+  }
+  return [...urls]
+}
+
+async function readBody(req, limit, ...types) {
+  const type = req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase()
+  if (!types.includes(type) || req.headers['content-encoding']) {
+    throw new RequestError(415, '지원하지 않는 데이터 형식입니다.')
+  }
+  const max = limit >= MiB ? limit / MiB + 'MB' : limit + '바이트'
+  const tooLarge = new RequestError(413, `요청 크기가 ${max}를 초과합니다.`)
+  if (Number(req.headers['content-length']) > limit) throw tooLarge
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > limit) throw tooLarge
+    chunks.push(chunk)
+  }
+  return { type, bytes: Buffer.concat(chunks, size) }
+}
+
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
+
+function isPng(bytes) {
+  if (!bytes.subarray(0, 8).equals(pngSignature)) return false
+  let hasData = false
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset)
+    const kind = bytes.toString('latin1', offset + 4, offset + 8)
+    const end = offset + 8 + length
+    if (end + 4 > bytes.length || crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false
+    if (offset === 8) {
+      if (kind !== 'IHDR' || length !== 13) return false
+      if (!bytes.readUInt32BE(16) || !bytes.readUInt32BE(20)) return false
+    }
+    if (kind === 'IDAT' && length > 0) hasData = true
+    if (kind === 'IEND') return hasData && length === 0 && end + 4 === bytes.length
+    offset = end + 4
+  }
+  return false
+}
+
+function isJpeg(bytes) {
+  if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8 ||
+      bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return false
+
+  // 첫 스캔까지 마커 길이를 따라가며 프레임 헤더와 화면 크기를 확인한다.
+  let hasFrame = false
+  let offset = 2
+  while (offset + 4 <= bytes.length - 2) {
+    if (bytes[offset++] !== 0xff) return false
+    while (bytes[offset] === 0xff) offset++
+    const marker = bytes[offset++]
+    if (offset + 2 > bytes.length - 2) return false
+    const length = bytes.readUInt16BE(offset)
+    if (length < 2 || offset + length >= bytes.length - 2) return false
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (length < 11 || !bytes.readUInt16BE(offset + 3) || !bytes.readUInt16BE(offset + 5)) return false
+      hasFrame = true
+    }
+    if (marker === 0xda) return hasFrame && length >= 8
+    offset += length
+  }
+  return false
+}
+
+async function readImage(req, limit, ...types) {
+  const image = await readBody(req, limit, ...types)
+  const { type, bytes } = image
+  const valid = type === 'image/png' ? isPng(bytes) : isJpeg(bytes)
+  if (!valid) throw new RequestError(400, '올바른 이미지 파일이 아닙니다.')
+  return image
+}
+
+async function readSettings(req) {
+  const { bytes } = await readBody(req, 1024, 'application/json')
+  const invalid = new RequestError(400, '공유 및 자동 붙여넣기 설정을 확인해 주세요.')
+  let value
+  try {
+    value = JSON.parse(bytes.toString())
+  } catch {
+    throw invalid
+  }
+  if (typeof value?.enabled !== 'boolean' || typeof value?.autoPaste !== 'boolean' ||
+      Object.keys(value).length !== 2) throw invalid
+  return value
+}
+
+const newKey = () => randomBytes(32).toString('base64url')
+
+export function createRelay({ dist, paste }) {
+  const hostKey = newKey()
+  let guestKey
+  let autoPaste = false
+  let frame
+  let nextRevision = 0
+  let currentRevision = 0
+  let attaching = false
+  let nextAttach = 0
+
+  function session(req) {
+    if (!isLocalHost(req)) return { role: 'guest' }
+    return {
+      role: 'host', token: hostKey, urls: lanUrls(req.socket.localPort, guestKey),
+      enabled: Boolean(guestKey), autoPaste,
+    }
+  }
+
+  function authorize(req, hostOnly = false) {
+    const token = /^Bearer +([\w-]+)$/i.exec(req.headers.authorization)?.[1]
+    if (token === hostKey && isLocalHost(req)) return
+    if (!guestKey || token !== guestKey) throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
+    if (hostOnly) throw new RequestError(403, '호스트만 사용할 수 있습니다.')
+  }
+
+  function clearFrame() {
+    frame = undefined
+    currentRevision = ++nextRevision
+  }
+
+  async function handle(req, res) {
+    const path = req.url.split('?', 1)[0]
+    if (!path.startsWith('/api/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new RequestError(405, '허용되지 않는 요청입니다.')
+      return serveStatic(dist, path, res)
+    }
+    checkOrigin(req)
+    const route = `${req.method} ${path}`
+    if (route === 'GET /api/session') return json(res, session(req))
+    authorize(req, ['POST /api/session', 'PUT /api/frame', 'DELETE /api/frame'].includes(route))
+
+    switch (route) {
+      case 'POST /api/session': {
+        const settings = await readSettings(req)
+        autoPaste = settings.autoPaste
+        if (!settings.enabled || !guestKey) {
+          clearFrame()
+          guestKey = settings.enabled ? newKey() : undefined
+        }
+        return json(res, session(req))
+      }
+      case 'GET /api/status':
+        return json(res, { sharing: Boolean(guestKey), autoPaste })
+      case 'PUT /api/frame': {
+        const revision = ++nextRevision
+        const image = await readImage(req, 15 * MiB, 'image/jpeg', 'image/png')
+        // 업로드 도중 화면이 지워졌거나 더 최신 화면이 도착했다면 되살리지 않는다.
+        if (revision < currentRevision) throw new RequestError(409, '공유 화면이 변경되었습니다.')
+        currentRevision = revision
+        frame = { ...image, etag: `"${revision}"` }
+        return res.writeHead(204).end()
+      }
+      case 'DELETE /api/frame':
+        clearFrame()
+        return res.writeHead(204).end()
+      case 'GET /api/frame': {
+        if (!frame) return res.writeHead(204).end()
+        res.setHeader('ETag', frame.etag)
+        const tags = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//, ''))
+        if (tags?.includes(frame.etag) || tags?.includes('*')) return res.writeHead(304).end()
+        return res.writeHead(200, { 'Content-Type': frame.type, 'Content-Length': frame.bytes.length }).end(frame.bytes)
+      }
+      case 'POST /api/attach': {
+        if (attaching || performance.now() < nextAttach) {
+          res.setHeader('Retry-After', '1')
+          throw new RequestError(429, '잠시 후 다시 첨부해 주세요.')
+        }
+        attaching = true
+        try {
+          const { bytes } = await readImage(req, 20 * MiB, 'image/png')
+          authorize(req) // 업로드 중 공유가 중단되면 태블릿의 첨부도 취소한다.
+          nextAttach = performance.now() + 1000
+          return json(res, await paste(bytes, { autoPaste }))
+        } finally {
+          attaching = false
+        }
+      }
+      default:
+        throw new RequestError(404, '요청한 기능을 찾을 수 없습니다.')
+    }
+  }
+
+  return createServer((req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+    res.setHeader('Content-Security-Policy', contentPolicy)
+    handle(req, res).catch(error => {
+      if (!req.complete) res.setHeader('Connection', 'close')
+      req.resume()
+      if (error instanceof RequestError) return json(res, { message: error.message }, error.status)
+      json(res, { message: '요청을 처리하지 못했습니다.' }, 500)
+    })
+  })
+}
