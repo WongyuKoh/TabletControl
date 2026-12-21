@@ -51,8 +51,8 @@ type Props = {
   addText: (p: Pt) => void
   original: boolean
   setOriginal: (b: boolean) => void
-  expand: () => void
-  wide: boolean
+  togglePanel: () => void
+  panelVisible: boolean
 }
 type Gesture = {
   id: number
@@ -101,9 +101,10 @@ export function Board({
   addText,
   original,
   setOriginal,
-  expand,
-  wide,
+  togglePanel,
+  panelVisible,
 }: Props) {
+  const panelLabel = panelVisible ? '패널 접기' : '패널 펼치기'
   const canvas = useRef<HTMLCanvasElement>(null),
     stage = useRef<HTMLDivElement>(null)
   const [view, setView] = useState(reset)
@@ -385,8 +386,8 @@ export function Board({
           <b />
           <Button label="화면에 맞추기" icon={ScanLine} onClick={() => setView(reset)} />
         </div>
-        <Button icon={SquareStack} label="패널 숨기기" active={wide} onClick={expand}>
-          <span>{wide ? '패널 열기' : '집중 모드'}</span>
+        <Button icon={SquareStack} label={panelLabel} active={!panelVisible} onClick={togglePanel}>
+          <span>{panelLabel}</span>
         </Button>
       </div>
     </main>

@@ -73,6 +73,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   const [original, setOriginal] = useState(false)
   const [wide, setWide] = useState(false)
   const [panel, setPanel] = useState(() => innerWidth >= 760)
+  const panelVisible = panel && !wide
+  function togglePanel() {
+    setPanel(true)
+    setWide(panelVisible)
+  }
   useEffect(() => {
     const mq = matchMedia('(min-width:760px)')
     const listener = () => setPanel(mq.matches)
@@ -187,7 +192,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     if (t === 'image') return openFile(true)
     setOriginal(false)
     setTool(t)
-    if (t === 'region' && !panel) notify('옮길 부분을 드래그해 선택한 뒤 끌어 놓으세요.')
+    if (t === 'region' && !panelVisible) notify('옮길 부분을 드래그해 선택한 뒤 끌어 놓으세요.')
   }
   async function capture(blob: Blob, name: string, d?: Device) {
     const base = await loadFile(blob)
@@ -301,7 +306,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         remove()
       } else if (key === 'f' && !e.repeat) {
         e.preventDefault()
-        setWide(!wide)
+        togglePanel()
       } else {
         const shortcuts: Record<string, Tool> = {
           p: 'pen',
@@ -424,7 +429,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         <Button
           label="속성 패널"
           icon={PanelRight}
-          active={panel && !wide}
+          active={panelVisible}
           onClick={() => {
             setPanel(wide || !panel)
             setWide(false)
@@ -450,16 +455,16 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             addText,
             original,
             setOriginal,
-            wide,
+            panelVisible,
+            togglePanel,
           }}
           pick={(color) => {
             setPalette((p) => ({ ...p, pen: { ...p.pen, color } }))
             choose('pen')
             notify(color.toUpperCase() + ' 색상을 펜에 적용했습니다.')
           }}
-          expand={() => setWide(!wide)}
         />
-        {panel && !wide && (
+        {panelVisible && (
           <Inspector
             {...{
               tool,
@@ -573,8 +578,8 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             합니다.
           </p>
           <p>
-            단축키는 F 집중 모드, V 선택, M 영역 옮기기, P 펜, E 지우개, T 텍스트, ⌘Z 실행 취소, ⌘D 복제, ⌘S
-            PNG 저장입니다.
+            단축키는 F 패널 접기·펼치기, V 선택, M 영역 옮기기, P 펜, E 지우개, T 텍스트, ⌘Z 실행 취소, ⌘D
+            복제, ⌘S PNG 저장입니다.
           </p>
         </Modal>
       )}
