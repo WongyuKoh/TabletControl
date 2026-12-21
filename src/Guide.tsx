@@ -1,0 +1,218 @@
+import { useState, type ToggleEvent } from 'react'
+import { Link2, MousePointer2, Paperclip, Tablet } from 'lucide-react'
+import { Button, Modal } from './controls'
+import './guide.css'
+
+function revealSteps({ currentTarget }: ToggleEvent<HTMLDetailsElement>) {
+  if (currentTarget.open) currentTarget.scrollIntoView({ block: 'start' })
+}
+
+function TabletGuide({ port }: { port: number }) {
+  return (
+    <>
+      <h3>같은 Wi-Fi에서 연결하기</h3>
+      <ol>
+        <li>
+          Mac에 Node.js 22.12 이상을 준비하세요. 터미널에서 프로젝트 폴더로 이동해 처음 한 번
+          <code> npm ci</code>를 실행하세요. <code>npm start</code>로 서버를 켜고 브라우저에서
+          <code> http://localhost:4173</code>을 열어 두세요.
+        </li>
+        <li>
+          두 기기를 같은 개인 Wi-Fi에 연결하세요. Mac에서 <strong>태블릿 연결 → 연결 시작</strong>을 누르고 QR
+          코드 옆에서 태블릿과 같은 네트워크의 <strong>Wi-Fi</strong> 주소를 고르세요.
+        </li>
+        <li>
+          태블릿 카메라로 QR 코드를 스캔해 여세요. 스캔이 어려우면 Mac에서 <strong>주소 복사</strong>를 누르고
+          태블릿 브라우저의 주소창에 붙여넣으세요.
+        </li>
+      </ol>
+      <p className="tip">
+        Wi-Fi의 HTTP 연결은 암호화되지 않습니다. QR 코드와 주소에는 연결 키가 있으니 다른 사람과 공유하지
+        마세요. 작업을 마치면 Mac에서 <strong>연결 해제</strong>를 누르세요.
+      </p>
+      <details onToggle={revealSteps}>
+        <summary>갤럭시 탭 · USB로 연결하기</summary>
+        <ol>
+          <li>
+            갤럭시 탭의 개발자 옵션에서 USB 디버깅을 켜세요. 데이터 전송용 케이블로 Mac에 연결하고 신뢰하는
+            Mac에만 디버깅을 허용하세요.
+          </li>
+          <li>
+            Mac의 Chrome에서 <code>chrome://inspect/#devices</code>를 열고{' '}
+            <strong>Discover USB devices</strong>를 켜세요. 태블릿 이름이 보이면{' '}
+            <strong>Port forwarding</strong>을 누르세요.
+          </li>
+          <li>
+            왼쪽에는 <code>{port}</code>, 오른쪽에는 <code>127.0.0.1:{port}</code> 주소를 입력하세요.
+            <strong> Enable port forwarding</strong>을 켜고 <strong>Done</strong>을 누르세요.
+          </li>
+          <li>
+            Mac의 TabletControl에서 연결을 시작하고 <strong>Android USB</strong>를 고르세요. 갤럭시 탭의
+            Chrome에서 <code>http://localhost:{port}</code>를 열고 <strong>Mac 연결 → QR 코드 스캔</strong>
+            으로 연결하세요.
+          </li>
+        </ol>
+        <p>사용 후 포트 전달과 USB 디버깅을 끄세요. iPad에서는 Wi-Fi나 HTTPS를 이용하세요.</p>
+      </details>
+      <details onToggle={revealSteps}>
+        <summary>인터넷 · HTTPS로 연결하기</summary>
+        <ol>
+          <li>
+            두 기기를 같은 Tailscale 네트워크에 연결하세요. Mac에서 기존 서버를 중지하고 태블릿 포트만
+            공유하세요. Mac 관리 포트 <code>4173</code>은 공유하지 마세요.
+            <code className="guide-command">tailscale serve {port}</code>
+          </li>
+          <li>
+            Serve를 켜 둔 채 프로젝트 폴더에서 새 터미널을 여세요. 아래 예시 주소를 Serve에 표시된 HTTPS
+            주소로 바꾸고 끝의 슬래시는 빼세요.
+            <code className="guide-command">
+              {port !== 4174 && `TABLET_PORT=${port} `}TABLET_BIND=127.0.0.1
+              TABLET_ORIGIN=https://my-mac.example.ts.net npm start
+            </code>
+          </li>
+          <li>
+            Mac에서 <code>http://localhost:4173</code>을 다시 열고 연결을 시작하세요.{' '}
+            <strong>인터넷 · HTTPS</strong>를 고르고 태블릿으로 새 QR 코드를 스캔하세요.
+          </li>
+        </ol>
+      </details>
+      <details onToggle={revealSteps}>
+        <summary>iPad와 Android 홈 화면에 설치하기</summary>
+        <p>태블릿에서 HTTPS 주소나 Android USB의 localhost 주소로 여세요.</p>
+        <ul>
+          <li>
+            <strong>iPad</strong>는 Safari의 공유 메뉴에서 <strong>홈 화면에 추가</strong>를 누르고 웹 앱으로
+            열기를 켜세요.
+          </li>
+          <li>
+            <strong>Android</strong>는 Chrome 메뉴에서 <strong>앱 설치</strong> 또는{' '}
+            <strong>홈 화면에 추가</strong>를 누르세요.
+          </li>
+        </ul>
+        <p>
+          설치한 앱에서 연결이 풀렸다면 <strong>Mac 연결 → QR 코드 스캔</strong>으로 설치할 때와 같은 주소의
+          QR 코드를 읽으세요. 연결 주소를 붙여넣고 <strong>Mac에 연결</strong>을 눌러도 됩니다.
+        </p>
+      </details>
+    </>
+  )
+}
+
+function ScreenGuide() {
+  return (
+    <>
+      <h3>Mac에서 공유할 화면 고르기</h3>
+      <p>Mac에서 연결을 시작한 뒤 TabletControl 탭을 열어 두세요.</p>
+      <ul>
+        <li>
+          <strong>웹</strong>에서 Mac의 localhost 주소와 기기 크기를 지정하고 <strong>웹 조작 시작</strong>을
+          누르세요. 별도 Chrome 세션이 열리며 기존 로그인 상태는 가져오지 않습니다.
+        </li>
+        <li>
+          <strong>앱 · 데스크톱 → 창 목록 불러오기</strong>에서 실행 중인 앱이나 에뮬레이터 창을 고르세요.
+          <strong> 앱 조작 시작</strong>을 누른 뒤 그 창을 맨 앞으로 가져와야 입력할 수 있습니다.
+        </li>
+        <li>
+          <strong>보기 전용 → 창 공유</strong>로 탭이나 창을 고르면 Mac에서 조작하고 태블릿에서 화면을 보거나
+          고정해 편집할 수 있습니다.
+        </li>
+      </ul>
+      <p className="tip">
+        앱을 직접 조작하려면 Mac의 시스템 설정 → 개인정보 보호 및 보안에서 TabletControl을 실행한 앱에
+        <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요.
+      </p>
+      <h3>태블릿에서 조작하고 편집하기</h3>
+      <ol>
+        <li>조작 모드에서 탭하거나 스크롤하세요. 아래 도구로 드래그와 글자 입력도 가능합니다.</li>
+        <li>
+          <strong>화면 고정 후 편집</strong>을 누르고 펜으로 표시하세요. 편집 중에는 터치가 Mac에 전달되지
+          않습니다.
+        </li>
+        <li>
+          <strong>다시 조작</strong>으로 돌아가세요. 작업이 끝나면 Mac에서 <strong>조작 종료</strong>를
+          누르세요.
+        </li>
+      </ol>
+    </>
+  )
+}
+
+function AttachmentGuide() {
+  return (
+    <>
+      <h3>이미지를 받을 Mac 앱 고르기</h3>
+      <p>
+        Mac의 <strong>태블릿 연결</strong> 창에서 <strong>이미지 받을 앱</strong>을 확인하세요.
+      </p>
+      <ul>
+        <li>
+          기본값은 <strong>T3 Code</strong>입니다. Mac 클립보드로 이미지를 전달하므로 T3 Code API 연결은 필요
+          없습니다.
+        </li>
+        <li>
+          <strong>다른 앱</strong>에 첨부하려면 Mac에서 그 앱을 열고 <strong>앱 목록 불러오기</strong>를 눌러
+          선택하세요. 이미지 붙여넣기를 지원하는 앱을 고르세요.
+        </li>
+      </ul>
+      <h3>입력창에 자동으로 붙여넣기</h3>
+      <ol>
+        <li>
+          Mac에서 <strong>자동 붙여넣기</strong>를 켜세요. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운
+          사용에서 TabletControl을 실행한 앱에 권한을 허용하세요.
+        </li>
+        <li>
+          선택한 앱을 Mac에서 맨 앞으로 가져와 일반 입력창을 클릭하세요. T3 Code에서는 원하는 채팅의 입력창을
+          클릭하세요.
+        </li>
+        <li>
+          태블릿에서 <strong>T3 Code에 첨부</strong> 또는 선택한 앱 이름이 표시된 첨부 버튼을 누르세요.
+          TabletControl은 메시지를 자동 전송하지 않습니다. 이미지를 확인한 뒤 직접 보내세요.
+        </li>
+      </ol>
+      <p className="tip">
+        <strong>직접 붙여넣으려면</strong> 자동 붙여넣기를 끄고 태블릿에서 <strong>Mac에 복사</strong>를
+        누르세요. 자동 첨부가 안 되고 복사만 됐을 때도 Mac 입력창에서 <kbd>⌘V</kbd>를 누르세요.
+      </p>
+    </>
+  )
+}
+
+export function Guide({
+  close,
+  connect,
+  guestPort = 4174,
+}: {
+  close: () => void
+  connect: () => void
+  guestPort?: number
+}) {
+  const [current, setCurrent] = useState(0)
+  const topics = [
+    { label: '태블릿 연결', icon: Tablet, content: <TabletGuide port={guestPort || 4174} /> },
+    { label: '화면 조작', icon: MousePointer2, content: <ScreenGuide /> },
+    { label: 'T3 Code · 앱 첨부', icon: Paperclip, content: <AttachmentGuide /> },
+  ]
+  return (
+    <Modal title="연결 가이드" close={close}>
+      <div className="guide-topics" role="group" aria-label="가이드 주제">
+        {topics.map(({ label, icon }, index) => (
+          <Button
+            key={label}
+            label={label}
+            icon={icon}
+            active={current === index}
+            onClick={() => setCurrent(index)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      <section className="guide" key={current} aria-label={topics[current].label} tabIndex={0}>
+        {topics[current].content}
+      </section>
+      <Button label="연결 설정 열기" icon={Link2} className="primary full" onClick={connect}>
+        연결 설정 열기
+      </Button>
+    </Modal>
+  )
+}
