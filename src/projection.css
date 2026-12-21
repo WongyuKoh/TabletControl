@@ -1,0 +1,136 @@
+.top button.output-settings,
+.live button.output-settings {
+  background: #40385b;
+  color: #e4dbff;
+  box-shadow: inset 0 0 0 1px #66598e;
+}
+.live button.output-on,
+.top button.output-on,
+.live button.projection,
+.top button.projection {
+  color: #99e7cc;
+  background: #223c37;
+}
+.live button.projection.paused,
+.top button.projection.paused {
+  color: var(--muted);
+  background: var(--panel);
+}
+.live header {
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.live .live-title {
+  margin-right: auto;
+  white-space: nowrap;
+}
+.projection span {
+  max-width: 135px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.live header .projection,
+.live header .output-settings {
+  font-size: 13px;
+  padding: 0 12px;
+}
+@media (max-width: 1299px) {
+  .top .action.guide-button span {
+    display: none;
+  }
+  .top .action.guide-button {
+    width: 38px;
+    padding: 0;
+  }
+}
+@media (max-width: 930px) {
+  .top .action.output-settings span {
+    display: inline;
+  }
+  .top .action.output-settings {
+    width: auto;
+    padding: 0 7px;
+  }
+}
+@media (max-width: 759px) {
+  .live header .projection span {
+    display: none;
+  }
+  .live header .projection {
+    width: 40px;
+    padding: 0;
+  }
+}
+@media (max-width: 440px) {
+  .top:not(:has(.live-actions)) .action.output-settings svg {
+    display: none;
+  }
+  .top:not(:has(.live-actions)) .action.output-settings {
+    width: 34px;
+    padding: 0;
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+@media (max-width: 580px) {
+  .live .waiting {
+    max-height: 100%;
+    overflow-y: auto;
+    padding: 12px;
+    touch-action: pan-y;
+  }
+  .live header button {
+    padding: 10px;
+    font-size: 13px;
+  }
+  .top:has(.projection, .output-settings) .filename {
+    display: none;
+  }
+  .live .live-title > span {
+    display: none;
+  }
+}
+@media (max-width: 1440px) {
+  .top .projection span {
+    display: none;
+  }
+  .top .projection {
+    width: 38px;
+    padding: 0;
+  }
+}
+@media (max-width: 1220px) {
+  .top:has(.projection) .stylus span {
+    display: none;
+  }
+}
+@media (max-width: 850px) {
+  .top:has(.projection) .action.resume span {
+    display: none;
+  }
+  .top:has(.projection) .action.resume {
+    width: 36px;
+    padding: 0;
+  }
+  .top:has(.projection) .filename {
+    display: none;
+  }
+}
+@media (max-width: 610px) {
+  .top:has(.projection) .stylus {
+    display: none;
+  }
+}
+@media (max-width: 385px) {
+  .top:has(.projection) .icon,
+  .top:has(.projection) > button.action:not(.output-settings) {
+    width: 28px;
+  }
+}
+@media (max-width: 340px) {
+  .top:has(.projection) {
+    gap: 0;
+    padding-inline: 3px;
+  }
+}

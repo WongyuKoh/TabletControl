@@ -1,0 +1,684 @@
+import { useEffect, useRef, useState, useMemo, type PointerEvent as PE } from 'react'
+import {
+  ArrowLeft,
+  ArrowLeftToLine,
+  ArrowRight,
+  RotateCw,
+  PenLine,
+  Keyboard,
+  MousePointer2,
+  ArrowUpDown,
+  Move,
+  MousePointerClick,
+  Mouse,
+  Monitor,
+  Copy,
+  ClipboardPaste,
+  Scissors,
+  TextSelect,
+  Undo2,
+  Redo2,
+  Send,
+  CornerDownLeft,
+  Delete,
+  ChevronLeft,
+  ChevronRight,
+  Wifi,
+  BookOpen,
+  Users,
+} from 'lucide-react'
+import { Button } from './controls'
+import { request, reason, type Link, type Capture, type Target } from './Link'
+import { devices, type Device } from './example'
+import { remoteKey, type RemoteKey } from './remoteKeyboard'
+import { clamp, decode, type Tool } from './model'
+import type { Team } from './useTeam'
+import './live.css'
+
+type Shot = { src: string; blob: Blob; width: number; height: number; target?: Target; preview: boolean }
+type Point = { x: number; y: number }
+type Action = 'scroll' | 'drag' | 'double' | 'secondary'
+type Input =
+  | ({ type: 'tap' | 'double' | 'secondary' } & Point)
+  | ({ type: 'scroll'; dx: number; dy: number } & Point)
+  | ({ type: 'drag'; toX: number; toY: number; duration: number } & Point)
+  | RemoteKey
+  | { type: 'back' | 'forward' | 'reload' }
+
+function useFrame(link: Link) {
+  const [frame, setFrame] = useState<Shot>()
+  const [error, setError] = useState('')
+  const refresh = useRef(() => {})
+  const token = link.live ? link.session.token : ''
+  const readOnly = !!link.participant
+  useEffect(() => {
+    setFrame(undefined)
+    setError('')
+    if (!token) return
+    let etag: string | undefined
+    let timer = 0,
+      reading = false,
+      again = false
+    const ctl = new AbortController()
+    async function poll() {
+      clearTimeout(timer)
+      if (ctl.signal.aborted || document.hidden) return
+      if (reading) {
+        again = true
+        return
+      }
+      reading = true
+      let delay = 400
+      try {
+        const res = await request('frame?live=1', token, 'GET', undefined, etag, ctl.signal)
+        const id = readOnly ? null : res.headers.get('X-Control-Id')
+        const stream = res.headers.has('X-Frame-Stream')
+        // Stream requests wait for Chrome's next change on the server.
+        if (stream) delay = 0
+        else if (id) delay = 95
+        if (ctl.signal.aborted) return
+        if (res.status !== 304) {
+          if (res.status === 204) {
+            setFrame(undefined)
+          } else {
+            const target: Target | undefined = id
+              ? {
+                  id,
+                  kind: res.headers.get('X-Control-Kind') === 'mac' ? 'mac' : 'web',
+                  device: res.headers.get('X-Control-Device') as Device,
+                }
+              : undefined
+            const blob = await res.blob()
+            const src = URL.createObjectURL(blob)
+            let image
+            try {
+              image = await decode(src)
+            } catch {
+              URL.revokeObjectURL(src)
+              throw Error('화면을 불러오지 못했습니다.')
+            }
+            if (ctl.signal.aborted) {
+              URL.revokeObjectURL(src)
+              return
+            }
+            setFrame({
+              blob,
+              src,
+              target,
+              width: image.naturalWidth,
+              height: image.naturalHeight,
+              preview: stream && blob.type === 'image/jpeg',
+            })
+          }
+          etag = res.headers.get('etag') || undefined
+        }
+        setError('')
+      } catch (e) {
+        if (ctl.signal.aborted) return
+        setError(reason(e))
+        delay = 1300
+      } finally {
+        reading = false
+        if (!ctl.signal.aborted) timer = window.setTimeout(poll, again ? 0 : delay)
+        again = false
+      }
+    }
+    refresh.current = poll
+    document.addEventListener('visibilitychange', poll)
+    void poll()
+    return () => {
+      ctl.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', poll)
+    }
+  }, [token, readOnly])
+  useEffect(
+    () => () => {
+      if (frame) URL.revokeObjectURL(frame.src)
+    },
+    [frame],
+  )
+  return { frame, error, refresh }
+}
+
+function bounds(img: HTMLImageElement) {
+  const r = img.getBoundingClientRect()
+  const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight)
+  const w = scale * img.naturalWidth,
+    h = scale * img.naturalHeight
+  return { w, h, left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2 }
+}
+function local(r: ReturnType<typeof bounds>, e: { clientX: number; clientY: number }, clip = false) {
+  const x = (e.clientX - r.left) / r.w,
+    y = (e.clientY - r.top) / r.h
+  if (!Number.isFinite(x + y) || (!clip && (x < 0 || x > 1 || y < 0 || y > 1))) return
+  return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) }
+}
+type Gesture = {
+  id: number
+  start: Point
+  previous: Point
+  bounds: ReturnType<typeof bounds>
+  action: Action
+  time: number
+  moved: boolean
+}
+
+export async function changeWebDevice(token: string, id: string, device: Device, signal?: AbortSignal) {
+  await request('input', token, 'POST', { id, event: { type: 'device', device } }, undefined, signal)
+}
+
+// The editor owns one stage. Only the pixels and input handlers change between modes.
+export function useLive(
+  link: Link,
+  team: Team,
+  guide: () => void,
+  capture: Capture,
+  notify: (s: string) => void,
+) {
+  const { frame, error: offline, refresh } = useFrame(link)
+  const target = frame?.target
+  const changed = !!target && !!link.lastControl && link.lastControl !== target.id
+  const token = link.session.token
+  const [mode, setMode] = useState<Action>('scroll')
+  const [keyboard, setKeyboard] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [resizing, setResizing] = useState<Device>()
+  const [bare, setBare] = useState(false)
+  const pointer = useRef<Gesture | undefined>(undefined)
+  const screen = useRef<HTMLImageElement>(null)
+  const web = target?.kind === 'web'
+  const controls = !!target && !busy && !offline && !changed && !resizing && link.live
+  const channel = useMemo(
+    () => ({ controller: new AbortController(), queue: [] as Input[], active: false }),
+    [token, target?.id, link.live],
+  )
+  useEffect(() => {
+    setMode('scroll')
+    setKeyboard(false)
+    setValue('')
+    setError('')
+    setSending(false)
+    setResizing(undefined)
+    setBare(false)
+    return () => {
+      channel.controller.abort()
+      channel.queue.length = 0
+    }
+  }, [channel])
+  useEffect(() => {
+    pointer.current = undefined
+    if (
+      controls &&
+      screen.current &&
+      !document.querySelector('dialog[open]') &&
+      document.activeElement === document.body
+    )
+      screen.current.focus({ preventScroll: true })
+  }, [controls, target?.device])
+  useEffect(() => {
+    if (link.live && target && !link.lastControl) link.setLastControl(target.id)
+  }, [target, link.live, link.lastControl, link.setLastControl])
+  useEffect(() => {
+    if (!resizing) return
+    if (target?.device === resizing) {
+      setResizing(undefined)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setResizing(undefined)
+      setError('기기 화면이 갱신되지 않았습니다. Mac에서 서버를 다시 시작했는지 확인하세요.')
+    }, 10000)
+    return () => clearTimeout(timer)
+  }, [resizing, target?.device])
+
+  async function onDevice(device: Device) {
+    if (!controls || !web || sending) return
+    setBare(device === 'original')
+    if (device === 'original' || device === target.device) return
+    setError('')
+    setResizing(device)
+    try {
+      await changeWebDevice(token, target.id, device, channel.controller.signal)
+      if (!channel.controller.signal.aborted) refresh.current()
+    } catch (e) {
+      if (!channel.controller.signal.aborted) {
+        setResizing(undefined)
+        setError(reason(e))
+      }
+    }
+  }
+  async function send(event: Input) {
+    const {
+      queue: pending,
+      controller: { signal },
+    } = channel
+    if (!controls || signal.aborted) return
+    const last = pending.at(-1)
+    if (event.type === 'scroll' && last?.type === 'scroll') {
+      last.dx = clamp(last.dx + event.dx, -2400, 2400)
+      last.dy = clamp(last.dy + event.dy, -2400, 2400)
+    } else if (
+      event.type === 'text' &&
+      last?.type === 'text' &&
+      event.text.length + last.text.length <= 512
+    ) {
+      last.text += event.text
+    } else if (pending.length < 64) pending.push(event)
+    else {
+      setError('입력이 밀렸습니다. 잠시 후 다시 입력하세요.')
+      return
+    }
+    if (channel.active) return
+    channel.active = true
+    setSending(true)
+    setError('')
+    try {
+      while (pending.length) {
+        const item = pending.shift()!
+        await request('input', token, 'POST', { id: target.id, event: item }, undefined, signal)
+        if (signal.aborted) return
+        if (item.type === 'text') setValue((v) => (v === item.text ? '' : v))
+        refresh.current()
+      }
+    } catch (e) {
+      pending.length = 0
+      if (!signal.aborted) setError(reason(e))
+    } finally {
+      channel.active = false
+      if (!signal.aborted) setSending(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!controls) return
+    function keydown(e: KeyboardEvent) {
+      if (
+        document.hidden ||
+        document.querySelector('dialog[open]') ||
+        (e.target !== screen.current && e.target !== document.body)
+      )
+        return
+      const input = remoteKey(e)
+      if (!input) return
+      e.preventDefault()
+      void send(input)
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  })
+  function down(e: PE<HTMLImageElement>) {
+    // PenWebView maps the S Pen barrel to the eraser tip, including on a live screen.
+    const secondary =
+      e.button === 2 || (e.pointerType === 'pen' && (e.button === 5 || !!(e.buttons & (2 | 32))))
+    if (!controls || !e.isPrimary || (e.button !== 0 && !secondary)) return
+    const r = bounds(e.currentTarget)
+    const p = local(r, e)
+    if (!p) return
+    e.currentTarget.focus({ preventScroll: true })
+    e.currentTarget.setPointerCapture(e.pointerId)
+    pointer.current = {
+      id: e.pointerId,
+      start: p,
+      previous: p,
+      bounds: r,
+      action: secondary ? 'secondary' : mode,
+      time: performance.now(),
+      moved: false,
+    }
+  }
+  function move(e: PE<HTMLImageElement>) {
+    const g = pointer.current
+    if (!g || g.id !== e.pointerId) return
+    const p = local(g.bounds, e, true)
+    if (!p) return
+    const distance = Math.hypot((g.start.x - p.x) * g.bounds.w, (g.start.y - p.y) * g.bounds.h)
+    if (!g.moved && distance < 6) return
+    g.moved = true
+    if (g.action === 'scroll' && target) {
+      const { width, height } = devices[target.device]
+      const dx = Math.round((g.previous.x - p.x) * (width || g.bounds.w))
+      const dy = Math.round((g.previous.y - p.y) * (height || g.bounds.h))
+      if (dx || dy) {
+        g.previous = p
+        void send({ type: 'scroll', ...g.start, dx: clamp(dx, -2400, 2400), dy: clamp(dy, -2400, 2400) })
+      }
+    }
+  }
+  function up(e: PE<HTMLImageElement>) {
+    const g = pointer.current
+    if (!g || g.id !== e.pointerId) return
+    move(e)
+    pointer.current = undefined
+    const p = local(g.bounds, e, true)
+    if (!p) return
+    if (!g.moved) {
+      void send({ type: g.action === 'double' || g.action === 'secondary' ? g.action : 'tap', ...p })
+      if (g.action === 'double' || g.action === 'secondary') setMode('scroll')
+    } else if (g.action === 'drag') {
+      void send({
+        type: 'drag',
+        ...g.start,
+        toX: p.x,
+        toY: p.y,
+        duration: clamp(Math.round(performance.now() - g.time), 60, 1200),
+      })
+    }
+  }
+  const nav = web && (
+    <>
+      <Button label="웹 뒤로" icon={ArrowLeft} onClick={() => send({ type: 'back' })} />
+      <Button label="웹 앞으로" icon={ArrowRight} onClick={() => send({ type: 'forward' })} />
+      <Button label="웹 새로고침" icon={RotateCw} onClick={() => send({ type: 'reload' })} />
+    </>
+  )
+  const tools = [
+    ['scroll', '스크롤', ArrowUpDown],
+    ['drag', '드래그', Move],
+    ['double', '더블 클릭', MousePointerClick],
+    ['secondary', '우클릭', Mouse],
+  ] as const
+
+  async function freeze(tool: Tool = 'pen') {
+    if (!frame || busy || sending || changed || resizing) return
+    setBusy(true)
+    try {
+      let blob = frame.blob
+      if (frame.preview) {
+        const res = await request('frame', token, 'GET', undefined, undefined, channel.controller.signal)
+        if (
+          res.headers.get('Content-Type') !== 'image/png' ||
+          (target &&
+            (res.headers.get('X-Control-Id') !== target.id ||
+              res.headers.get('X-Control-Device') !== target.device))
+        )
+          throw Error('조작할 화면이 바뀌었습니다. 새 화면을 확인하세요.')
+        blob = await res.blob()
+      }
+      await capture(
+        blob,
+        web ? '웹 화면' : 'Mac 화면',
+        target?.device,
+        web ? { id: target.id } : undefined,
+        tool,
+      )
+      link.setLive(false)
+    } catch (e) {
+      notify(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (!link.live) return
+  const collaboration = team.summary?.board && !team.active && (
+    <Button
+      className="join-team"
+      icon={Users}
+      label="공동 편집 열기"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await team.join()
+        } catch (e) {
+          notify(reason(e))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      공동 편집 열기
+    </Button>
+  )
+  const waiting = changed ? (
+    <div className="waiting">
+      <Monitor size={30} />
+      <h2>Mac에서 조작할 화면을 변경했습니다</h2>
+      <p>{target.kind === 'web' ? '새 웹 페이지' : '새 앱 창'}를 확인한 후 조작을 계속하세요.</p>
+      <img className="changed-preview" src={frame.src} alt="새 조작 화면 미리보기" />
+      <div className="wait-actions">
+        <Button
+          label="새 화면 조작"
+          icon={MousePointer2}
+          disabled={!!offline}
+          className="primary"
+          onClick={() => link.setLastControl(target.id)}
+        >
+          새 화면 조작
+        </Button>
+      </div>
+    </div>
+  ) : frame ? null : (
+    <div className="waiting">
+      <Wifi size={30} />
+      <h2>{offline ? '연결을 확인하세요' : collaboration ? '공동 편집에 참여하세요' : 'Mac 화면 대기 중'}</h2>
+      <p>
+        {offline ||
+          (collaboration
+            ? team.summary?.board?.name
+            : link.participant
+              ? '메인이 공유를 시작하면 이곳에 화면이 표시됩니다.'
+              : 'Mac에서 웹 조작이나 앱 조작을 시작하세요. 보기 전용 창도 공유할 수 있습니다.')}
+      </p>
+      <div className="wait-actions">
+        {collaboration}
+        <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
+          연결 가이드
+        </Button>
+      </div>
+    </div>
+  )
+  const shortcuts = [
+    ['selectAll', '전체 선택', TextSelect],
+    ['cut', '잘라내기', Scissors],
+    ['copy', '복사', Copy],
+    ['paste', '붙여넣기', ClipboardPaste],
+    ['undo', '실행 취소', Undo2],
+    ['redo', '다시 실행', Redo2],
+  ] as const
+  function runShortcut(key: (typeof shortcuts)[number][0]) {
+    void send({ type: 'shortcut', key })
+    screen.current?.focus({ preventScroll: true })
+  }
+  const toolButtons = target && !changed && (
+    <div className="remote-tools">
+      {web && <div className="remote-nav">{nav}</div>}
+      {tools.map(([action, label, Icon]) => (
+        <Button
+          key={action}
+          icon={Icon}
+          label={label}
+          active={action === mode}
+          onClick={() => {
+            setMode(action)
+            screen.current?.focus({ preventScroll: true })
+          }}
+        >
+          <span>{label}</span>
+        </Button>
+      ))}
+      <Button
+        className="dock-paste"
+        label="붙여넣기"
+        icon={ClipboardPaste}
+        disabled={!controls}
+        onClick={() => runShortcut('paste')}
+      >
+        <span>붙여넣기</span>
+      </Button>
+      <Button label="키보드" active={keyboard} icon={Keyboard} onClick={() => setKeyboard(!keyboard)}>
+        <span>키보드</span>
+      </Button>
+    </div>
+  )
+  const canFreeze = !!frame && !changed && !busy && !sending && !resizing
+  return {
+    frame: changed ? undefined : frame,
+    device: bare ? ('original' as const) : (target?.device ?? 'original'),
+    onDevice: web ? onDevice : undefined,
+    deviceDisabled: !controls || sending,
+    resizing,
+    canFreeze,
+    freeze,
+    waiting,
+    collaboration,
+    toolButtons,
+    title:
+      !frame || changed
+        ? '공유 화면'
+        : link.participant
+          ? '실시간 화면'
+          : !target
+            ? '보기 전용'
+            : web
+              ? '웹 화면'
+              : 'Mac 앱',
+    content: frame && !changed && (
+      <div className="screen">
+        <img
+          className={target ? 'controllable' : ''}
+          ref={screen}
+          tabIndex={target ? 0 : -1}
+          draggable={false}
+          src={frame.src}
+          alt="Mac 공유 화면"
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={() => {
+            pointer.current = undefined
+          }}
+          onLostPointerCapture={() => {
+            pointer.current = undefined
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) return
+            e.stopPropagation()
+            const p = local(bounds(e.currentTarget), e)
+            if (p)
+              void send({
+                type: 'scroll',
+                ...p,
+                dx: clamp(e.deltaX, -2400, 2400),
+                dy: clamp(e.deltaY, -2400, 2400),
+              })
+          }}
+        />
+        {offline ? (
+          <button className="live-error" onClick={() => refresh.current()} role="alert">
+            {offline} · 다시 연결 중
+          </button>
+        ) : (
+          error && (
+            <button className="live-error" onClick={() => setError('')} role="alert">
+              {error}
+            </button>
+          )
+        )}
+      </div>
+    ),
+    keyboard: target && keyboard && !changed && (
+      <form
+        className="remote-keyboard"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value) void send({ type: 'text', text: value })
+        }}
+      >
+        <input
+          aria-label="전달할 글자"
+          autoFocus
+          autoComplete="off"
+          placeholder="입력할 내용을 적어 주세요"
+          maxLength={512}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <Button label="글자 입력" type="submit" disabled={sending || !value || !controls} icon={Send}>
+          입력
+        </Button>
+        <Button
+          label="한 글자 지우기"
+          icon={Delete}
+          onClick={() => send({ type: 'key', key: 'Backspace' })}
+        />
+        <Button label="Enter 키" icon={CornerDownLeft} onClick={() => send({ type: 'key', key: 'Enter' })} />
+        <Button label="왼쪽 키" icon={ChevronLeft} onClick={() => send({ type: 'key', key: 'ArrowLeft' })} />
+        <Button
+          label="오른쪽 키"
+          icon={ChevronRight}
+          onClick={() => send({ type: 'key', key: 'ArrowRight' })}
+        />
+      </form>
+    ),
+    inspector: (
+      <aside className="remote-panel">
+        <div className="properties">
+          <div className="section-title">
+            <MousePointer2 size={18} />
+            <h2>{toolButtons ? '화면 조작' : '공유 화면'}</h2>
+          </div>
+          {toolButtons}
+          <p className="tip">
+            {link.participant
+              ? '그리기 도구를 누르면 개인 캡처를 편집합니다. 개인 작업이 있으면 공동 편집 열기로 참여하세요.'
+              : toolButtons
+                ? '화면을 클릭하면 키보드 입력이 선택한 웹이나 앱으로 전달됩니다.'
+                : '공유된 화면을 고정하면 그 위에 그릴 수 있습니다.'}
+          </p>
+        </div>
+        {toolButtons && (
+          <div className="properties">
+            <h2>편집 단축키</h2>
+            <div className="remote-shortcuts">
+              {shortcuts.map(([key, label, Icon]) => (
+                <Button
+                  key={key}
+                  label={label}
+                  disabled={!controls}
+                  icon={Icon}
+                  onClick={() => runShortcut(key)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <p className="tip">
+              {web
+                ? '입력란을 누르고 ⌘V 또는 Ctrl+V로 Mac이나 이 웹 화면에서 마지막으로 복사한 내용을 붙여넣으세요.'
+                : '복사와 붙여넣기는 Mac 클립보드를 사용합니다.'}
+            </p>
+          </div>
+        )}
+      </aside>
+    ),
+    actions: (
+      <div className="live-actions">
+        <Button
+          icon={ArrowLeftToLine}
+          label="편집기로 돌아가기"
+          disabled={busy}
+          onClick={() => link.setLive(false)}
+        >
+          <span>편집기로 돌아가기</span>
+        </Button>
+        {frame && !changed && (
+          <Button
+            label="화면 고정 후 편집"
+            className="primary"
+            icon={PenLine}
+            disabled={!canFreeze}
+            onClick={() => void freeze()}
+          >
+            화면 고정 후 편집
+          </Button>
+        )}
+      </div>
+    ),
+  }
+}
+export type Live = NonNullable<ReturnType<typeof useLive>>

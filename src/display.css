@@ -1,0 +1,108 @@
+dialog:has(.display-settings) {
+  width: min(520px, 95vw);
+}
+dialog header button.display-refresh {
+  margin: 0 6px 0 auto;
+  background: transparent;
+  color: var(--lavender);
+  font-size: 13px;
+}
+.display-settings {
+  overflow-wrap: anywhere;
+}
+.display-map {
+  padding: 16px;
+  border-radius: 12px;
+  background:
+    radial-gradient(circle, var(--rule) 0.85px, transparent 1px) center/20px 20px,
+    var(--bg);
+}
+.display-map > div {
+  position: relative;
+  margin: auto;
+}
+.display-map button {
+  position: absolute;
+  container-type: size;
+  border: 2px solid var(--bg);
+  box-shadow: inset 0 0 0 1px #707180;
+  background: #33343b;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.display-map button span {
+  font-size: min(19px, 70cqh, 85cqw);
+}
+.display-settings .display-map button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--lavender);
+  background: var(--violet);
+  color: white;
+}
+.display-map button:focus-visible {
+  z-index: 1;
+}
+.display-list {
+  display: grid;
+  gap: 4px;
+}
+.display-list button {
+  min-height: 54px;
+  padding: 7px 12px;
+  gap: 12px;
+  text-align: left;
+}
+.display-settings .display-list button[aria-pressed='true'] {
+  background: #413958;
+  color: var(--light);
+}
+.display-index {
+  flex: none;
+  width: 32px;
+  line-height: 26px;
+  text-align: center;
+  border-radius: 6px;
+  background: #3b3c45;
+}
+[aria-pressed='true'] > .display-index {
+  background: var(--violet);
+  color: white;
+}
+.display-name {
+  flex: 1;
+  min-width: 0;
+  word-break: keep-all;
+}
+.display-name small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.display-active {
+  flex: none;
+  color: #80e3bd;
+  font-size: 13px;
+}
+.display-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+}
+.display-actions button.action {
+  flex: 1 0 auto;
+  height: 44px;
+}
+.workspace-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 14px;
+  background: var(--bg);
+  color: var(--muted);
+}

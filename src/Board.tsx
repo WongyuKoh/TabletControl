@@ -1,0 +1,681 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as PE } from 'react'
+import {
+  Globe,
+  Smartphone,
+  Tablet,
+  Monitor,
+  Scan,
+  Minus,
+  Plus,
+  ScanLine,
+  Columns2,
+  RotateCw,
+  Maximize2,
+  SquareStack,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { type Device, devices } from './example'
+import type { Live } from './Live'
+import { Button } from './controls'
+import { activeId, addMark, transformLayer } from './layers'
+import {
+  clamp,
+  eraseLayers,
+  hit,
+  pixel,
+  render,
+  box,
+  stroke,
+  layer,
+  extract,
+  flood,
+  type Doc,
+  type LayerStack,
+  type Tool,
+  type Ink,
+  type EraserMode,
+  type Pt,
+  type Layer,
+  type Rect,
+} from './model'
+
+const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor, original: Scan }
+type Props = {
+  live?: Live
+  switching?: boolean
+  crop?: { area?: Rect; select: (area?: Rect) => void }
+  region: { area?: Rect; select: (area?: Rect) => void; remove: () => void; disabled: boolean }
+  removeSelected: () => void
+  onPaint: (node: HTMLCanvasElement) => void
+  onPreview: (layer?: Layer) => void
+  remotePreview?: Layer
+  groups: LayerStack
+  actions: React.ReactNode
+  doc: Doc
+  commit: (doc: Doc, selection?: string) => void
+  tool: Tool
+  choose: (tool: Tool) => void
+  device: Device
+  onDevice: (d: Device) => void
+  ink: Ink
+  eraserInk: Ink
+  eraserMode: EraserMode
+  setPenErasing: (active: boolean) => void
+  penOnly: boolean
+  copyMode: boolean
+  tolerance: number
+  selected?: Layer
+  select: (id: string) => void
+  canDraw: () => boolean
+  pick: (color: string) => void
+  addText: (p: Pt) => void
+  original: boolean
+  setOriginal: (b: boolean) => void
+  togglePanel: () => void
+  panelVisible: boolean
+}
+type Gesture = {
+  id: number
+  mode: Tool | 'rotate' | 'scale' | 'drag' | 'crop' | 'moveRegion'
+  start: Pt
+  origin: Pt
+  points: Pt[]
+  layers?: Layer[]
+  eraserButton?: number
+  item?: Layer
+  targetId?: string
+  initial: View
+}
+type View = { x: number; y: number; z: number }
+const reset = { x: 0, y: 0, z: 1 }
+const freehand = (mode: Gesture['mode']) => mode === 'pen' || mode === 'marker' || mode === 'eraser'
+// The barrel button can be held in the air. Only the tip, eraser end or pressure indicates contact.
+const penContact = (e: PE | PointerEvent) => !!(e.buttons & (1 | 32)) || e.pressure > 0
+const eraserHeld = (e: PE | PointerEvent) => !!(e.buttons & (2 | 32))
+const distance = (p: Pt, q: Pt) => Math.hypot(p[0] - q[0], p[1] - q[1])
+const midpoint = (p: Pt, q: Pt): Pt => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, 0.5]
+export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: Device) => void }) {
+  return (
+    <div className="devices" role="group" aria-label="기기 모양">
+      {(Object.keys(frames) as Device[]).map((d) => (
+        <Button
+          key={d}
+          icon={frames[d]}
+          label={devices[d].title}
+          active={device === d}
+          onClick={() => onDevice(d)}
+        >
+          {d === device ? <span>{d === 'original' ? '원본' : devices[d].title}</span> : null}
+        </Button>
+      ))}
+    </div>
+  )
+}
+export function Board({
+  live,
+  switching,
+  crop,
+  region,
+  removeSelected,
+  onPaint,
+  onPreview,
+  remotePreview,
+  groups,
+  actions,
+  doc,
+  commit,
+  tool,
+  choose,
+  ink,
+  eraserInk,
+  eraserMode,
+  setPenErasing,
+  penOnly,
+  copyMode,
+  tolerance,
+  device: editorDevice,
+  onDevice,
+  selected,
+  select,
+  canDraw,
+  pick,
+  addText,
+  original,
+  setOriginal,
+  togglePanel,
+  panelVisible,
+}: Props) {
+  const panelLabel = panelVisible ? '패널 접기' : '패널 펼치기'
+  const canvas = useRef<HTMLCanvasElement>(null),
+    stage = useRef<HTMLDivElement>(null)
+  const [view, setView] = useState(reset)
+  const [bounds, setBounds] = useState({ width: 1, height: 1 })
+  const [marquee, setMarquee] = useState<Rect>()
+  const [preview, setPreview] = useState<Layer>()
+  const [pendingLayers, setPendingLayers] = useState<Layer[]>()
+  const draft = useRef<Layer | undefined>(undefined)
+  const gesture = useRef<Gesture | undefined>(undefined)
+  const hovering = useRef<number | undefined>(undefined)
+  const touches = useRef(new Map<number, Pt>())
+  const pinch = useRef<{ center: Pt; len: number; initial: View } | undefined>(undefined)
+  const [space, setSpace] = useState(false)
+  const device = live?.frame ? live.device : editorDevice
+  const { width, height } = live?.frame ?? doc.base
+  const phone = device === 'phone' || device === 'tablet'
+  const chrome = device === 'web' || device === 'desktop'
+  const natural = devices[device]
+  const aspect = device === 'original' ? width / height : natural.width / natural.height
+  // Fit leaves room for controls. The full workspace remains available when panning or zooming.
+  const availableH = Math.max(20, bounds.height - (chrome ? 172 : 154))
+  const availableW = Math.max(20, bounds.width - (bounds.width > 850 ? 88 : 32))
+  const frameW = Math.min(availableW, availableH * aspect) * view.z,
+    frameH = frameW / aspect
+  const zoom = Math.min(frameW / width, frameH / height)
+  const active = preview?.kind === 'eraser' && preview.id !== selected?.id ? selected : (preview ?? selected)
+  const activeTool = crop ? 'crop' : tool
+  const selectedVisible =
+    active &&
+    active.items?.length !== 0 &&
+    !active.hidden &&
+    !active.locked &&
+    activeTool === 'select' &&
+    !original
+  useLayoutEffect(() => {
+    // The side panels disappear during a crop. Fit the canvas before the first pointer event.
+    setBounds(stage.current!.getBoundingClientRect())
+    const observer = new ResizeObserver(([entry]) => setBounds(entry.contentRect))
+    observer.observe(stage.current!)
+    return () => observer.disconnect()
+  }, [!!crop])
+  useEffect(() => {
+    if (live) {
+      setSpace(false)
+      return
+    }
+    function key(e: KeyboardEvent) {
+      if (e.code === 'Space' && e.target === document.body) {
+        e.preventDefault()
+        setSpace(e.type === 'keydown')
+      }
+    }
+    function blur() {
+      setSpace(false)
+      resetPointers()
+    }
+    window.addEventListener('keyup', key)
+    window.addEventListener('keydown', key)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keyup', key)
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('blur', blur)
+    }
+  }, [!!live])
+  function cancel() {
+    hovering.current = undefined
+    setPenErasing(false)
+    gesture.current = undefined
+    draft.current = undefined
+    setPendingLayers(undefined)
+    setMarquee(undefined)
+    setPreview(undefined)
+  }
+  function resetPointers() {
+    cancel()
+    touches.current.clear()
+    pinch.current = undefined
+  }
+  const previousDevice = useRef(device)
+  useLayoutEffect(() => {
+    if (live?.waiting) return
+    if (previousDevice.current !== device) setView(reset)
+    previousDevice.current = device
+  }, [device, !!live?.waiting])
+  useLayoutEffect(resetPointers, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
+  useLayoutEffect(() => {
+    onPreview(preview)
+  }, [preview, onPreview])
+  useLayoutEffect(() => {
+    if (!canvas.current) return
+    const drawing = preview ?? remotePreview
+    const baseLayers = pendingLayers ?? doc.layers
+    let layers = baseLayers
+    if (drawing) {
+      if (drawing.targetLayerId) layers = addMark(baseLayers, drawing, drawing.targetLayerId)
+      else if (baseLayers.some((l) => l.id === drawing.id))
+        layers = baseLayers.map((l) => (l.id === drawing.id ? drawing : l))
+      else layers = addMark(baseLayers, drawing)
+    }
+    render(canvas.current!, { ...doc, layers }, original, groups)
+    onPaint(canvas.current!)
+  }, [doc, pendingLayers, preview, remotePreview, original, onPaint, groups, !!live])
+  function local(x: number, y: number, pressure: number): Pt {
+    const r = canvas.current!.getBoundingClientRect()
+    return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]
+  }
+  function cropBox(start: Pt, end: Pt) {
+    const edge = ([x, y]: Pt): Pt => [clamp(Math.round(x), 0, width), clamp(Math.round(y), 0, height), 0.5]
+    return box(edge(start), edge(end))
+  }
+  function stagePoint(e: { clientX: number; clientY: number }): Pt {
+    const r = stage.current!.getBoundingClientRect()
+    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2 - (chrome ? 16 : 0), 0.5]
+  }
+  function magnify(ratio: number, p: Pt = [0, 0, 0.5], initial = view, q = p) {
+    const z = clamp(initial.z * ratio, 0.2, 8)
+    setView({
+      x: q[0] - ((p[0] - initial.x) * z) / initial.z,
+      y: q[1] - ((p[1] - initial.y) * z) / initial.z,
+      z,
+    })
+  }
+  function begin(e: PE) {
+    const pen = !live && !crop && e.pointerType === 'pen'
+    const fromHover = hovering.current === e.pointerId && e.button !== 2
+    const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e) || fromHover)
+    if (e.button !== 0 && e.button !== 1 && !erasing) return
+    if (switching || (e.target as Element).closest('button, .region-actions, .viewbar, .waiting, input'))
+      return
+    if (live && e.button !== 1 && (e.target as Element).closest('.screen')) return
+    if (pen) {
+      hovering.current = undefined
+      if (erasing && e.button !== 5 && !penContact(e)) {
+        hovering.current = e.pointerId
+        setPenErasing(!original && !space)
+        return
+      }
+    }
+    const stageEl = stage.current!
+    const origin = stagePoint(e)
+    if (e.pointerType === 'touch') {
+      // A new primary touch starts a fresh sequence even if Android dropped the previous up.
+      if (e.isPrimary && touches.current.size) resetPointers()
+      if (gesture.current && touches.current.size === 0) return
+      touches.current.set(e.pointerId, origin)
+      if (touches.current.size > 1) {
+        stageEl.setPointerCapture(e.pointerId)
+        cancel()
+        const [p, q] = touches.current.values()
+        pinch.current = { len: distance(p, q) || 1, center: midpoint(p, q), initial: view }
+        return
+      }
+    } else if (e.pointerType === 'pen') resetPointers()
+    stageEl.setPointerCapture(e.pointerId)
+    if (live) {
+      gesture.current = { mode: 'hand', id: e.pointerId, start: origin, origin, points: [], initial: view }
+      return
+    }
+    const start = local(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure : 0.5)
+    const [x, y] = start
+    let mode: Gesture['mode'] =
+      space || original || e.button === 1 || (penOnly && e.pointerType === 'touch')
+        ? 'hand'
+        : erasing
+          ? 'eraser'
+          : activeTool
+    let item: Layer | undefined
+    if (mode === 'crop') {
+      crop?.select()
+    } else if (mode === 'select') {
+      const handle = (e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle
+      item = handle ? selected : [...doc.layers].reverse().find((l) => hit(l, start))
+      if (!item) return
+      select(item.id)
+      mode = handle === 'rotate' ? 'rotate' : handle === 'scale' ? 'scale' : 'drag'
+    } else if (mode !== 'hand' && (x < 0 || y < 0 || x >= width || y >= height)) return
+    if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) mode = 'moveRegion'
+    if (mode === 'picker') return pick(pixel(canvas.current!, x, y))
+    if (
+      !item &&
+      mode !== 'hand' &&
+      mode !== 'crop' &&
+      mode !== 'region' &&
+      mode !== 'moveRegion' &&
+      !(mode === 'eraser' && eraserMode === 'layer') &&
+      !canDraw()
+    )
+      return
+    if (mode === 'text') return addText(start)
+    if (mode === 'bucket') {
+      const fill = flood(canvas.current!, start, ink, tolerance)
+      if (fill) commit({ ...doc, layers: addMark(doc.layers, fill, selected?.id) }, selected?.id ?? fill.id)
+      return
+    }
+    const targetId = selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined)
+    gesture.current = { mode, id: e.pointerId, start, origin, points: [], initial: view, item, targetId }
+    // Some pens report the button only on pointerdown, leaving just the tip bit on moves.
+    if (erasing && !eraserHeld(e)) gesture.current.eraserButton = fromHover ? 2 : e.button
+    if (freehand(mode)) update(e)
+  }
+  function move(e: PE) {
+    if (!live && !crop && e.pointerType === 'pen') {
+      const g = gesture.current
+      // A held barrel can turn tip-down into a move, even without a prior event on the stage.
+      if (!g || g.id !== e.pointerId) {
+        if (penContact(e)) {
+          if (eraserHeld(e) || hovering.current === e.pointerId) begin(e)
+        } else if (eraserHeld(e) || hovering.current === e.pointerId) {
+          hovering.current = eraserHeld(e) ? e.pointerId : undefined
+          setPenErasing(eraserHeld(e) && !original && !space)
+        }
+        return
+      }
+      if ((freehand(g.mode) || g.mode === 'hand') && !penContact(e)) {
+        commitDraft(g)
+        cancel()
+        if (e.buttons & 2) {
+          hovering.current = e.pointerId
+          setPenErasing(!original && !space)
+        }
+        return
+      }
+    }
+    update(e)
+  }
+  function update(e: PE) {
+    if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) {
+      touches.current.set(e.pointerId, stagePoint(e))
+      if (pinch.current) {
+        const [p, q] = touches.current.values()
+        const { center, len, initial } = pinch.current
+        if (p && q) magnify(distance(p, q) / len, center, initial, midpoint(p, q))
+        return
+      }
+    }
+    const g = gesture.current
+    if (!g || g.id !== e.pointerId) return
+    const { mode, start, origin, initial } = g
+    const screen = stagePoint(e)
+    if (mode === 'hand') {
+      setView({ ...initial, x: initial.x + screen[0] - origin[0], y: initial.y + screen[1] - origin[1] })
+      return
+    }
+    const end = local(e.clientX, e.clientY, e.pressure || 0.5)
+    let next: Layer | undefined
+    // Merely drawing a box (or tapping inside it) must not create image layers.
+    if (mode === 'moveRegion' && !g.item) {
+      if (!region.area || distance(start, end) * zoom <= 2) return
+      const parts = extract(canvas.current!, region.area, copyMode ? 'copy' : 'move')
+      g.layers = [...doc.layers, ...parts]
+      g.item = parts.at(-1)
+      setPendingLayers(g.layers)
+    }
+    const { item } = g
+    if (item) {
+      const center: Pt = [item.x + item.w / 2, item.y + item.h / 2, 0.5]
+      if (mode === 'rotate') {
+        const a = (p: Pt) => Math.atan2(p[1] - center[1], p[0] - center[0])
+        next = { ...item, angle: item.angle + a(end) - a(start) }
+      } else if (mode === 'scale') {
+        const factor = clamp(distance(end, center) / (distance(start, center) || 1), 0.05, 25)
+        const w = Math.max(2, item.w * factor),
+          h = Math.max(2, item.h * factor)
+        next = { ...item, w, h, x: center[0] - w / 2, y: center[1] - h / 2 }
+      } else next = { ...item, x: item.x + end[0] - start[0], y: item.y + end[1] - start[1] }
+      next = transformLayer(item, next)
+    } else if (mode === 'crop' || mode === 'region') {
+      setMarquee(cropBox(start, end))
+      return
+    } else if (mode === 'mosaic') {
+      setMarquee(box(start, end))
+      return
+    } else if (mode === 'ellipse' || mode === 'rect') {
+      const r = box(start, end)
+      if (!r.w || !r.h) return
+      next = layer(mode, r, ink)
+    } else if (mode === 'arrow' || mode === 'line') next = stroke(mode, [start, end], ink)
+    else if (freehand(mode)) {
+      let brush = mode
+      const byLayer = () => brush === 'eraser' && eraserMode === 'layer'
+      const segment = () => stroke(brush, g.points, brush === 'eraser' ? eraserInk : ink)
+      const samples = e.nativeEvent.getCoalescedEvents?.()
+      for (const p of samples?.length ? samples : [e.nativeEvent]) {
+        if (e.pointerType === 'pen' && e.type === 'pointermove') {
+          if (!penContact(p)) continue
+          if (p.button === g.eraserButton || eraserHeld(p)) g.eraserButton = undefined
+          const current = eraserHeld(p) || g.eraserButton !== undefined ? 'eraser' : tool
+          if (!freehand(current)) {
+            // A released barrel button must not trigger a one-shot tool such as text or fill.
+            commitDraft(g)
+            cancel()
+            return
+          }
+          if (current !== brush) {
+            // All additions and deletions in one contact share a single undo step.
+            if (!byLayer() && g.points.length) {
+              const mark = segment()
+              g.layers = addMark(g.layers ?? doc.layers, mark, g.targetId)
+              if (!g.targetId && g.layers.includes(mark)) g.targetId = mark.id
+            }
+            brush = current
+            g.points = []
+          }
+        }
+        const pt = local(p.clientX, p.clientY, p.pointerType === 'pen' ? p.pressure || 0.12 : 0.5)
+        const last = g.points.at(-1)
+        if (last && distance(last, pt) <= 0.3) continue
+        if (byLayer() && groups.includes(null)) {
+          g.layers = eraseLayers(g.layers ?? doc.layers, last ?? pt, pt, eraserInk.size, doc.base)
+          if (!g.layers.some((l) => l.id === g.targetId)) g.targetId = undefined
+        }
+        g.points.push(pt)
+      }
+      g.mode = brush
+      if (e.pointerType === 'pen') setPenErasing(brush === 'eraser')
+      setPendingLayers(g.layers)
+      if (!byLayer() && g.points.length) next = segment()
+    } else return
+    draft.current = next
+    if (next && !item && g.targetId) {
+      // Send just the new mark during a normal stroke. After an S Pen tool
+      // switch the receiver also needs the earlier segments of this contact.
+      const target = g.layers?.find((l) => l.id === g.targetId)
+      setPreview(target ? addMark([target], next, target.id)[0] : { ...next, targetLayerId: g.targetId })
+    } else setPreview(next)
+  }
+  function commitDraft(g: Gesture) {
+    const l = draft.current
+    let layers = g.layers ?? doc.layers
+    if (l) layers = g.item ? layers.map((old) => (old.id === l.id ? l : old)) : addMark(layers, l, g.targetId)
+    if (
+      layers === doc.layers ||
+      (!l && layers.length === doc.layers.length && layers.every((item, i) => item === doc.layers[i]))
+    )
+      return
+    commit({ ...doc, layers }, activeId(layers, g.item?.id ?? g.targetId ?? l?.id))
+  }
+  function finish(e: PE) {
+    if (hovering.current === e.pointerId) {
+      hovering.current = undefined
+      setPenErasing(false)
+    }
+    touches.current.delete(e.pointerId)
+    if (touches.current.size < 2) pinch.current = undefined
+    const g = gesture.current
+    if (!g || g.id !== e.pointerId) return
+    if (e.type === 'pointerup' && g.mode !== 'hand' && !live) {
+      const end = local(e.clientX, e.clientY, 0.5)
+      if (g.mode === 'crop' || g.mode === 'region') {
+        const r = cropBox(g.start, end)
+        const selection = g.mode === 'crop' ? crop : region
+        selection?.select(r.w > 3 && r.h > 3 ? r : undefined)
+      } else if (g.mode === 'mosaic') {
+        const r = box(g.start, end)
+        if (r.w > 3 && r.h > 3) {
+          const [patch] = extract(canvas.current!, r, 'mosaic')
+          commit({ ...doc, layers: addMark(doc.layers, patch, g.targetId) }, g.targetId ?? patch.id)
+        }
+      } else if (g.mode === 'moveRegion') {
+        if (distance(end, g.start) * zoom > 2) {
+          update(e)
+          commitDraft(g)
+          choose('select')
+        }
+      } else {
+        if (!g.item || distance(end, g.start) > 0.5) update(e)
+        commitDraft(g)
+      }
+    }
+    cancel()
+  }
+  const style = (r: Rect) => ({ width: r.w * zoom, height: r.h * zoom, left: r.x * zoom, top: r.y * zoom })
+  const selectedArea =
+    activeTool === 'region' && !original && !live && !marquee && !preview ? region.area : undefined
+  const area = marquee ?? crop?.area ?? selectedArea
+  function actionPosition(r: Rect, angle?: number) {
+    const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
+    const y = bounds.height / 2 + view.y + (chrome ? 16 : 0) + (r.y + r.h / 2 - height / 2) * zoom
+    const h = angle ? r.w * Math.abs(Math.sin(angle)) + r.h * Math.abs(Math.cos(angle)) : r.h
+    const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24)
+    const above = y - (h * zoom) / 2 - (angle == null ? 62 : 96)
+    // Float outside the clipped device frame, clear of the zoom controls even when panned.
+    const bottomLimit = bounds.height - 122
+    return {
+      left: clamp(center, 76, bounds.width - 76),
+      top: clamp(below <= bottomLimit ? below : above, 8, bottomLimit),
+    }
+  }
+  return (
+    <main
+      className={'workspace' + (live ? ' live' : '')}
+      role={live ? 'region' : undefined}
+      aria-label={live ? '공유 화면' : undefined}
+    >
+      <div
+        ref={stage}
+        className={
+          'stage ' + (live || space || activeTool === 'hand' ? 'pan' : activeTool === 'select' ? 'move' : '')
+        }
+        onPointerDown={begin}
+        onPointerMove={move}
+        onPointerUp={finish}
+        onPointerLeave={(e) => {
+          if (hovering.current === e.pointerId) finish(e)
+        }}
+        onPointerCancel={finish}
+        onLostPointerCapture={finish}
+        onContextMenu={(e) => e.preventDefault()}
+        onWheel={(e) => {
+          if (!(e.target as Element).closest('.viewbar,.waiting'))
+            magnify(Math.exp(-e.deltaY * 0.0015), stagePoint(e))
+        }}
+      >
+        {live?.waiting ?? (
+          <div
+            className={'device ' + device}
+            style={{
+              width: frameW,
+              height: frameH,
+              transform: 'translate(' + view.x + 'px,' + view.y + 'px)',
+            }}
+          >
+            <div className="viewbar">
+              {(!live || live.onDevice) && (
+                <fieldset disabled={switching || live?.deviceDisabled} className="device-options">
+                  <DeviceBar device={device} onDevice={live?.onDevice ?? onDevice} />
+                </fieldset>
+              )}
+              {live?.collaboration || actions}
+            </div>
+            {chrome && (
+              <div className="titlebar">
+                <i />
+                <i />
+                <i />
+                <span>{live?.title ?? (device === 'web' && doc.sample ? 'altura.example' : doc.name)}</span>
+              </div>
+            )}
+            <div className={'viewport ' + (phone ? 'rounded' : '')}>
+              {live ? (
+                live.content
+              ) : (
+                <div className="art" style={{ width: width * zoom, height: height * zoom }}>
+                  <canvas aria-label="디자인 편집 화면" ref={canvas} />
+                  {area &&
+                    (crop ? (
+                      <div className="crop-mask">
+                        <div className="crop-area" style={style(area)} />
+                      </div>
+                    ) : (
+                      <div className="marquee" style={style(area)} />
+                    ))}
+                  {selectedVisible && (
+                    <div
+                      className="selection"
+                      style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
+                      data-handle="drag"
+                    >
+                      <i />
+                      <i />
+                      <i />
+                      <span className="rotate" data-handle="rotate">
+                        <RotateCw size={15} />
+                      </span>
+                      <span className="scale" data-handle="scale">
+                        <Maximize2 size={14} />
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        {selectedArea && (
+          <div
+            className="region-actions"
+            role="group"
+            aria-label="선택 영역 작업"
+            style={actionPosition(selectedArea)}
+          >
+            <Button label="선택 영역 삭제" icon={Trash2} disabled={region.disabled} onClick={region.remove}>
+              삭제
+            </Button>
+            <b />
+            <Button label="선택 취소" icon={X} onClick={() => region.select()} />
+          </div>
+        )}
+        {selectedVisible && selected && !preview && !live && (
+          <div className="region-actions" style={actionPosition(selected, selected.angle)}>
+            <Button label="선택 레이어 삭제" icon={Trash2} onClick={removeSelected}>
+              레이어 삭제
+            </Button>
+          </div>
+        )}
+      </div>
+      {(switching || live?.resizing) && (
+        <div className="switching" role="status">
+          기기 화면을 불러오는 중…
+        </div>
+      )}
+      {live && (
+        <div className="remote-dock">
+          {live.keyboard}
+          {!panelVisible && live.toolButtons}
+        </div>
+      )}
+      <div className="viewfooter">
+        {live ? (
+          <span />
+        ) : (
+          <Button label="원본 비교" icon={Columns2} active={original} onClick={() => setOriginal(!original)}>
+            <span>{original ? '수정본 보기' : '원본 비교'}</span>
+          </Button>
+        )}
+        <div className="zoom">
+          <Button label="축소" icon={Minus} onClick={() => magnify(1 / 1.2)} />
+          <button className="number" title="확대 초기화" onClick={() => setView(reset)}>
+            {Math.round(view.z * 100)}%
+          </button>
+          <Button label="확대" icon={Plus} onClick={() => magnify(1.2)} />
+          <b />
+          <Button label="화면에 맞추기" icon={ScanLine} onClick={() => setView(reset)} />
+        </div>
+        <Button icon={SquareStack} label={panelLabel} active={!panelVisible} onClick={togglePanel}>
+          <span>{panelLabel}</span>
+        </Button>
+      </div>
+    </main>
+  )
+}

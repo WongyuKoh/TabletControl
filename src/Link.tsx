@@ -1,0 +1,1134 @@
+import { useState, useEffect, useRef } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  MonitorUp,
+  Monitor,
+  Camera,
+  Unplug,
+  Globe,
+  Link2,
+  Copy,
+  Square,
+  ChevronDown,
+  Wifi,
+  MousePointer2,
+  RefreshCw,
+  AppWindow,
+  BookOpen,
+  Save,
+  FolderOpen,
+  Trash2,
+} from 'lucide-react'
+import { Button, Modal, Switch } from './controls'
+import { type Device, devices } from './example'
+import { Scanner } from './Scanner'
+import { InvitationTabs, invitationUrl } from './Invitation'
+import { surface, type Tool } from './model'
+import type { Output } from './DisplaySettings'
+import { useProjection } from './Projection'
+
+export type Target = { kind: 'web' | 'mac'; id: string; device: Device; viewOnly?: boolean }
+type WindowOption = { id: number; title: string; app: string }
+export type Shortcut =
+  { kind: 'web'; url: string; device: Device } | { kind: 'mac'; appId: string; name: string }
+type Choice = Shortcut | { kind: 'mac'; windowId: number; viewOnly?: boolean }
+type PasteTarget = { id: string; name: string }
+const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
+interface Session {
+  participant?: { id: string; name: string }
+  desktop?: boolean
+  screenId?: number
+  output?: Output
+  pasteTarget?: PasteTarget
+  control?: Target
+  role: 'host' | 'guest'
+  token: string
+  urls: string[]
+  guestPort: number
+  pairKey?: string
+  origin: string
+  enabled: boolean
+  autoPaste: boolean
+}
+const empty: Session = {
+  role: 'guest',
+  token: '',
+  urls: [],
+  guestPort: 0,
+  origin: '',
+  enabled: false,
+  autoPaste: false,
+}
+export const reason = (e: unknown) => (e instanceof Error ? e.message : '작업을 완료하지 못했습니다.')
+// The tablet apps own the scanner. A reload may reuse this window's key, a new window may not.
+export const nativeTablet = /\bTabletControlTablet\/1\.0\b/.test(navigator.userAgent)
+const pairing = nativeTablet ? sessionStorage : localStorage
+const fragment = new URLSearchParams(location.hash.slice(1)).get('key')
+if (fragment) history.replaceState(null, '', location.pathname)
+const initialKey = fragment || pairing.getItem('paired') || ''
+export function returnToScanner() {
+  if (!nativeTablet) return
+  pairing.removeItem('paired')
+  window.location.assign('tabletcontrol://connect')
+}
+class ExpiredSession extends Error {}
+export async function request(
+  path: string,
+  token = '',
+  method = 'GET',
+  body?: Blob | object,
+  etag?: string,
+  signal?: AbortSignal,
+  destination?: string,
+) {
+  const headers = new Headers()
+  if (token) headers.set('Authorization', 'Bearer ' + token)
+  if (destination) headers.set('X-Attachment-Target', destination)
+  if (etag) headers.set('If-None-Match', etag)
+  if (body && !(body instanceof Blob)) headers.set('Content-Type', 'application/json')
+  let res: Response
+  try {
+    res = await fetch('/api/' + path, {
+      method,
+      headers,
+      signal,
+      body: body instanceof Blob ? body : JSON.stringify(body),
+      cache: 'no-store',
+    })
+  } catch {
+    throw Error('Mac에 연결할 수 없습니다. 네트워크와 실행 상태를 확인하세요.')
+  }
+  if (!res.ok && res.status !== 304) {
+    const data = await res.json().catch(() => ({}))
+    if (res.status === 401 && pairing.getItem('paired') === token) pairing.removeItem('paired')
+    if (res.status === 401)
+      throw new ExpiredSession('연결이 만료되었습니다. 태블릿으로 Mac의 새 QR 코드를 스캔하세요.')
+    throw Object.assign(Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.'), {
+      status: res.status,
+    })
+  }
+  return res
+}
+async function getSession(key: string, inviteOnly = false, signal?: AbortSignal) {
+  const s: Session = await (await request('session', '', 'GET', undefined, undefined, signal)).json()
+  if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
+  if (s.role === 'host') return s
+  if (!key) return empty
+  const status = await (await request('status', key, 'GET', undefined, undefined, signal)).json()
+  if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
+  pairing.setItem('paired', key)
+  return {
+    ...empty,
+    token: key,
+    participant: status.participant,
+    desktop: status.desktop,
+    screenId: status.screenId,
+    autoPaste: status.autoPaste ?? false,
+    pasteTarget: status.pasteTarget,
+    output: status.output,
+    enabled: true,
+  }
+}
+// Resolve the invitation before restoring a local draft. A shared tablet may scan links
+// for several people on the same Mac, each with a different unsent drawing.
+export async function tabletStartup() {
+  if (!nativeTablet) return
+  const session = await getSession(initialKey, false, AbortSignal.timeout(10000))
+  if (session.role !== 'guest' || !session.enabled)
+    throw Error('Mac의 태블릿 연결 QR 코드를 다시 스캔하세요.')
+  return { session, workKey: 'tablet/' + (session.participant?.id ?? 'main') }
+}
+export type TabletStartup = Awaited<ReturnType<typeof tabletStartup>>
+
+export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
+  const [shortcuts, setShortcuts] = useState<Shortcut[]>(() => {
+    try {
+      const list = JSON.parse(localStorage.getItem('shortcuts') || '[]')
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  })
+  function saveShortcut(shortcut: Shortcut, remove = false) {
+    const rest = shortcuts.filter((v) =>
+      v.kind === 'web'
+        ? shortcut.kind !== 'web' || v.url !== shortcut.url || v.device !== shortcut.device
+        : shortcut.kind !== 'mac' || v.appId !== shortcut.appId,
+    )
+    const list = remove ? rest : [shortcut, ...rest].slice(0, 12)
+    localStorage.setItem('shortcuts', JSON.stringify(list))
+    setShortcuts(list)
+  }
+  const [session, setSession] = useState<Session>(tablet?.session ?? empty)
+  const [initializing, setInitializing] = useState(!tablet)
+  const [online, setOnline] = useState(!!tablet)
+  const [sharing, setSharing] = useState(false)
+  const [hasFrame, setHasFrame] = useState(false)
+  const [live, setLive] = useState(!!tablet?.session.participant)
+  const [lastControl, setLastControl] = useState('')
+  const owner = useRef('')
+  const starting = useRef<AbortController | null>(null)
+  const stream = useRef<MediaStream | null>(null)
+  const uploads = useRef<AbortController | null>(null)
+  const { token, role } = session
+  const activeToken = useRef(initialKey)
+  if (token) activeToken.current = token
+  const projection = useProjection(token, live, role === 'guest' ? session.output : undefined)
+  const displayVersion = useRef(0)
+  function setOutput(output?: Output) {
+    displayVersion.current++
+    setSession((prev) => ({ ...prev, output }))
+  }
+  async function connect(key: string, inviteOnly = false) {
+    const s = await getSession(key, inviteOnly)
+    setSession(s)
+    setOnline(true)
+    setLastControl('')
+    if (s.role === 'guest' && s.enabled) setLive(!!s.participant)
+  }
+  useEffect(() => {
+    if (!tablet)
+      connect(initialKey)
+        .catch((e) => {
+          if (initialKey) notify(reason(e))
+        })
+        .finally(() => setInitializing(false))
+    const reconnect = () => {
+      // A different tab can join with a different role. Never adopt its credential.
+      getSession(activeToken.current)
+        .then((s) => {
+          setSession(s)
+          setOnline(true)
+        })
+        .catch(() => setOnline(false))
+    }
+    window.addEventListener('online', reconnect)
+    return () => window.removeEventListener('online', reconnect)
+  }, [])
+  useEffect(() => {
+    function close() {
+      starting.current?.abort()
+      const id = owner.current
+      owner.current = ''
+      if (id)
+        void fetch('/api/control', {
+          method: 'DELETE',
+          keepalive: true,
+          body: JSON.stringify({ id }),
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        }).catch(() => {})
+      uploads.current?.abort()
+      stream.current?.getTracks().forEach((t) => t.stop())
+      if (stream.current)
+        fetch('/api/frame', {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer ' + token },
+          keepalive: true,
+        }).catch(() => {})
+    }
+    window.addEventListener('pagehide', close)
+    return () => window.removeEventListener('pagehide', close)
+  }, [token])
+  // Keep the attachment label in sync and drop a revoked pairing even while drawing.
+  useEffect(() => {
+    if (!session.enabled || !token) return
+    const controller = new AbortController()
+    let checking = false
+    async function sync() {
+      if (checking || document.hidden) return
+      checking = true
+      const version = displayVersion.current
+      try {
+        const status = await (
+          await request('status', token, 'GET', undefined, undefined, controller.signal)
+        ).json()
+        if (controller.signal.aborted || version !== displayVersion.current) return
+        if (role === 'host' && !status.sharing) {
+          setSession(await getSession(''))
+          return
+        }
+        setSession((prev) =>
+          prev.token !== token ||
+          (prev.autoPaste === (status.autoPaste ?? false) &&
+            prev.pasteTarget?.id === status.pasteTarget?.id &&
+            prev.pasteTarget?.name === status.pasteTarget?.name &&
+            prev.screenId === status.screenId &&
+            prev.output?.session === status.output?.session)
+            ? prev
+            : {
+                ...prev,
+                autoPaste: status.autoPaste ?? false,
+                pasteTarget: status.pasteTarget,
+                output: status.output,
+                screenId: status.screenId,
+              },
+        )
+        setOnline(true)
+      } catch (e) {
+        if (controller.signal.aborted) return
+        if (e instanceof ExpiredSession) {
+          if (role === 'host') {
+            void getSession('')
+              .then(setSession)
+              .catch(() => setOnline(false))
+            return
+          }
+          activeToken.current = ''
+          setSession(empty)
+          setLastControl('')
+          setLive(false)
+          notify(reason(e))
+        } else setOnline(false)
+      } finally {
+        checking = false
+      }
+    }
+    const timer = window.setInterval(sync, 2500)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [role, token, session.enabled])
+  const controlId = session.control?.id
+  useEffect(() => {
+    if (!controlId || role !== 'host') return
+    let cancelled = false
+    const heartbeat = async () => {
+      try {
+        if (owner.current === controlId) await request('control', token, 'PUT', { id: controlId })
+        else {
+          const next = await getSession('')
+          if (!cancelled) setSession(next)
+        }
+      } catch {
+        try {
+          const next = await getSession('')
+          if (!cancelled) setSession(next)
+        } catch {
+          if (!cancelled) setOnline(false)
+        }
+      }
+    }
+    const timer = window.setInterval(heartbeat, 25000)
+    window.addEventListener('pageshow', heartbeat)
+    return () => {
+      cancelled = true
+      window.removeEventListener('pageshow', heartbeat)
+      clearInterval(timer)
+    }
+  }, [token, controlId, role])
+  async function beginControl(spec: Choice) {
+    const controller = new AbortController()
+    starting.current = controller
+    try {
+      const control: Target = await (
+        await request('control', token, 'POST', spec, undefined, controller.signal)
+      ).json()
+      if (controller.signal.aborted) return
+      owner.current = control.id
+      await request('control', token, 'PUT', { id: control.id }, undefined, controller.signal)
+      if (controller.signal.aborted) return
+      setSession((prev) => ({ ...prev, control }))
+      setHasFrame(false)
+      setLive(true)
+    } finally {
+      starting.current = null
+    }
+  }
+  async function endControl() {
+    if (!controlId) return
+    try {
+      await request('control', token, 'DELETE', { id: controlId })
+    } finally {
+      setSession(await getSession(''))
+      setLastControl('')
+      setLive(false)
+      owner.current = ''
+    }
+  }
+  async function stop() {
+    const old = stream.current
+    stream.current = null
+    uploads.current?.abort()
+    old?.getTracks().forEach((t) => t.stop())
+    setSharing(false)
+    setHasFrame(false)
+    setLive(false)
+    await request('frame', token, 'DELETE')
+  }
+  async function configure(enabled: boolean, autoPaste: boolean, pasteTarget = t3.id) {
+    if (!enabled && sharing) await stop()
+    const next = await (await request('session', token, 'POST', { enabled, autoPaste, pasteTarget })).json()
+    setSession(next)
+    if (!enabled) setLive(false)
+    if (!enabled || !session.enabled) {
+      setHasFrame(false)
+      setLastControl('')
+    }
+  }
+  async function share() {
+    if (!navigator.mediaDevices?.getDisplayMedia)
+      throw Error('Mac의 Chrome에서 localhost 주소로 열어 주세요.')
+    let source: MediaStream
+    try {
+      source = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 4 }, audio: false })
+    } catch {
+      throw Error('창 공유를 시작하지 못했습니다. 공유할 창과 Mac의 화면 기록 권한을 확인하세요.')
+    }
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.srcObject = source
+    stream.current = source
+    const controller = new AbortController()
+    uploads.current = controller
+    const c = surface(1, 1)
+    source.getVideoTracks()[0].onended = () => {
+      if (stream.current === source) stop().catch((e) => notify(reason(e)))
+    }
+    async function push() {
+      if (source !== stream.current) return
+      try {
+        if (!source.active) {
+          await stop()
+          return
+        }
+        if (video.videoWidth > 0) {
+          const k = Math.min(1, 2560 / video.videoWidth, 2560 / video.videoHeight)
+          c.width = Math.round(video.videoWidth * k)
+          c.height = Math.round(video.videoHeight * k)
+          c.getContext('2d')!.drawImage(video, 0, 0, c.width, c.height)
+          const blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, 'image/jpeg', 0.92))
+          if (blob && source === stream.current)
+            await request('frame', token, 'PUT', blob, undefined, controller.signal)
+        }
+        window.setTimeout(push, 330)
+      } catch (e) {
+        if (source === stream.current) {
+          notify(reason(e))
+          await stop().catch(() => {})
+        }
+      }
+    }
+    try {
+      await video.play()
+      setSharing(true)
+      setLive(true)
+      void push()
+    } catch {
+      await stop()
+      throw Error('선택한 화면을 재생할 수 없습니다. 다른 창을 선택하세요.')
+    }
+  }
+  async function publish(url: string, device: Device) {
+    const res = await request('preview', token, 'POST', { url, device })
+    const png = await res.blob()
+    await request('frame', token, 'PUT', png)
+    setHasFrame(true)
+    return png
+  }
+  const target = session.pasteTarget ?? t3
+  const copyOnly = session.enabled && !session.autoPaste
+  const attachLabel = copyOnly ? 'Mac에 복사' : target.name + '에 첨부'
+  async function attach(blob: Blob) {
+    return (
+      await request('attach', token, 'POST', blob, undefined, undefined, copyOnly ? 'clipboard' : target.id)
+    ).json() as Promise<{
+      status: string
+      message: string
+    }>
+  }
+  function forget() {
+    activeToken.current = ''
+    if (pairing.getItem('paired') === token) pairing.removeItem('paired')
+    setSession(empty)
+    setLastControl('')
+    setLive(false)
+    if (nativeTablet) returnToScanner()
+  }
+  return {
+    session,
+    initializing,
+    participant: session.participant,
+    shortcuts,
+    saveShortcut,
+    projection,
+    setOutput,
+    lastControl,
+    setLastControl,
+    beginControl,
+    endControl,
+    attachLabel,
+    copyOnly,
+    online,
+    sharing,
+    hasFrame,
+    live,
+    setLive,
+    connect,
+    forget,
+    stop,
+    configure,
+    share,
+    publish,
+    attach,
+    host: role === 'host',
+  }
+}
+export type Link = ReturnType<typeof useLink>
+export type WebSource = { id: string } | { url: string }
+export type Capture = (
+  blob: Blob,
+  name: string,
+  device?: Device,
+  source?: WebSource,
+  tool?: Tool,
+) => Promise<void>
+export function Connection({
+  direct,
+  guide,
+  displaySettings,
+  link,
+  close,
+  capture,
+  device,
+}: {
+  direct: boolean
+  link: Link
+  guide: () => void
+  displaySettings: () => void
+  close: () => void
+  capture: Capture
+  device: Device
+}) {
+  const { session: s, host, sharing } = link
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [key, setKey] = useState('')
+  const [scan, setScan] = useState(false)
+  const [joining, setJoining] = useState(false)
+  const [method, setMethod] = useState('0')
+  const [tab, setTab] = useState<'web' | 'mac'>('web')
+  const [windows, setWindows] = useState<WindowOption[]>([])
+  const [windowId, setWindowId] = useState(0)
+  async function refreshWindows() {
+    const list: WindowOption[] = await (await request('windows', s.token)).json()
+    setWindows(list)
+    setWindowId(0)
+    if (!list.length) throw Error('선택할 수 있는 창이 없습니다. 앱을 열고 다시 불러오세요.')
+  }
+  const [chosen, setChosen] = useState<Extract<Shortcut, { kind: 'mac' }>>()
+  const [url, setUrl] = useState('http://localhost:3000')
+  const [mode, setMode] = useState<Device>(device === 'original' ? 'web' : device)
+  const web = { kind: 'web' as const, url: url.trim(), device: mode }
+  const saved = link.shortcuts.some((v) => v.kind === 'web' && v.url === web.url && v.device === mode)
+  function saveWeb() {
+    if (!URL.canParse(web.url)) throw Error('http:// 또는 https://로 시작하는 웹 주소를 입력하세요.')
+    const target = new URL(web.url)
+    if (
+      target.username ||
+      target.password ||
+      !['https:', 'http:'].includes(target.protocol) ||
+      (target.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
+    )
+      throw Error('localhost 또는 HTTPS 주소를 입력하세요.')
+    link.saveShortcut(web)
+  }
+  const [auto, setAuto] = useState(s.autoPaste || !s.enabled)
+  const [selected, setSelected] = useState(s.pasteTarget ?? t3)
+  const [apps, setApps] = useState<PasteTarget[]>([])
+  const target = s.enabled ? (s.pasteTarget ?? t3) : selected
+  const options = [t3, ...apps]
+  if (!options.some((a) => a.id === target.id)) options.push(target)
+  async function refreshApps() {
+    const running: PasteTarget[] = await (await request('paste-targets', s.token)).json()
+    setApps(running)
+    if (!running.length) throw Error('다른 앱을 실행한 후 목록을 다시 불러오세요.')
+  }
+  const [copied, setCopied] = useState(false)
+  const urls = [
+    ...(s.origin ? [s.origin + '/#key=' + s.pairKey] : []),
+    ...s.urls,
+    'http://localhost:' + s.guestPort + '/#key=' + s.pairKey,
+  ]
+  const address = urls[Number(method)]
+  async function run(fn: () => Promise<void>) {
+    setError('')
+    setBusy(true)
+    try {
+      await fn()
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function begin(choice: Choice) {
+    if (direct) return quick(choice)
+    await link.beginControl(choice)
+  }
+  async function quick(choice: Choice) {
+    if (!s.enabled) await link.configure(true, auto, target.id)
+    await link.beginControl(choice)
+    link.setLive(true)
+    close()
+  }
+  function pair(address: string) {
+    setScan(false)
+    void run(async () => {
+      if (joining) {
+        const url = invitationUrl(address.trim())
+        if (url.origin !== location.origin)
+          throw Error('다른 서버의 초대입니다. 받은 링크를 브라우저에서 직접 여세요.')
+        await link.connect(url.hash.slice('#key='.length), true)
+        close()
+        return
+      }
+      if (address.includes('://') && new URL(address).origin !== location.origin)
+        throw Error('설치한 앱과 같은 주소의 QR 코드를 사용하세요.')
+      const token = address.split('#key=').pop()?.trim()
+      if (!token || !/^[-_a-zA-Z0-9]{43}$/.test(token)) throw Error('Mac에 표시된 연결 주소를 입력하세요.')
+      await link.connect(token)
+      close()
+    })
+  }
+  return (
+    <Modal
+      title={direct ? '서비스 연결' : host ? '태블릿 연결' : 'Mac 연결'}
+      close={close}
+      action={
+        <Button icon={BookOpen} label="연결 가이드" className="guide-link" disabled={busy} onClick={guide}>
+          연결 가이드
+        </Button>
+      }
+    >
+      {!link.online && (
+        <p>연결을 확인하지 못했습니다. Mac에서 TabletControl을 실행하고 연결 주소를 확인하세요.</p>
+      )}
+      {host ? (
+        <fieldset disabled={busy} className={direct ? 'direct-settings' : s.enabled ? 'mac-settings' : ''}>
+          {!direct && (
+            <div className="pairing-settings">
+              {!s.control && !sharing && link.shortcuts.length > 0 && (
+                <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+              )}
+              {!s.enabled ? (
+                <p>
+                  메인 태블릿은 이 화면의 원본과 숨긴 레이어까지 보고 편집할 수 있습니다. Mac 클립보드로
+                  이미지를 보내거나 조작 중인 웹과 앱에 붙여넣을 수 있으니 신뢰하는 기기만 연결하세요.
+                </p>
+              ) : (
+                <>
+                  <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
+                  <p className="small">
+                    태블릿에서 이 작업을 함께 편집합니다. 다른 사람은 ‘화면 공유’에서 초대하세요. QR 코드는
+                    공유하지 마세요.
+                  </p>
+                  <div className="pair">
+                    <QRCodeSVG value={address} size={148} marginSize={2} />
+                    <div>
+                      <strong>
+                        {address.includes('://localhost:')
+                          ? 'USB 포트 전달 후 스캔하세요'
+                          : '태블릿 앱 또는 카메라로 스캔하세요'}
+                      </strong>
+                      <label className="selectbox">
+                        <select
+                          aria-label="연결 경로"
+                          value={method}
+                          onChange={(e) => {
+                            setMethod(e.target.value)
+                            setCopied(false)
+                          }}
+                        >
+                          {urls.map((url, i) => (
+                            <option value={i} key={i}>
+                              {url.includes('://localhost:')
+                                ? 'Android USB'
+                                : url.startsWith('https:')
+                                  ? '인터넷 · HTTPS'
+                                  : 'Wi-Fi'}{' '}
+                              · {new URL(url).host}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} />
+                      </label>
+                      <Button
+                        label="연결 주소 복사"
+                        icon={Copy}
+                        onClick={() =>
+                          run(async () => {
+                            await navigator.clipboard.writeText(address)
+                            setCopied(true)
+                          })
+                        }
+                      >
+                        {copied ? '복사됨' : '주소 복사'}
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="paste-options">
+                <Switch
+                  label="자동 붙여넣기"
+                  value={s.enabled ? s.autoPaste : auto}
+                  onChange={(v) => {
+                    setAuto(v)
+                    if (s.enabled) void run(() => link.configure(true, v, target.id))
+                  }}
+                />
+                {(s.enabled ? s.autoPaste : auto) ? (
+                  <>
+                    <label htmlFor="paste-target">이미지 받을 앱</label>
+                    <div className="row">
+                      <select
+                        id="paste-target"
+                        value={target.id}
+                        onChange={(e) => {
+                          const choice = options.find((a) => a.id === e.target.value)!
+                          setSelected(choice)
+                          if (s.enabled) void run(() => link.configure(true, true, choice.id))
+                        }}
+                      >
+                        {options.map((app) => (
+                          <option value={app.id} key={app.id}>
+                            {app.name}
+                          </option>
+                        ))}
+                      </select>
+                      <Button label="앱 목록 불러오기" icon={RefreshCw} onClick={() => run(refreshApps)}>
+                        {apps.length ? '새로고침' : '앱 목록 불러오기'}
+                      </Button>
+                    </div>
+                    <p className="small">
+                      Mac에서 {target.id === t3.id ? 'T3 Code 채팅' : target.name} 입력창을 클릭해 두세요.
+                      입력창을 확인할 수 없으면 클립보드에만 복사합니다.
+                    </p>
+                  </>
+                ) : (
+                  <p className="small">Mac 클립보드에만 복사합니다. 원하는 앱에서 ⌘V로 붙여넣으세요.</p>
+                )}
+              </div>
+            </div>
+          )}
+          {!s.enabled && !direct ? (
+            <Button
+              label="연결 시작"
+              className="primary full"
+              icon={Link2}
+              onClick={() => run(() => link.configure(true, auto, target.id))}
+            >
+              연결 시작
+            </Button>
+          ) : (
+            <>
+              <div className="control-settings">
+                {s.control ? (
+                  <>
+                    <div className="row">
+                      <strong>
+                        {s.control.viewOnly
+                          ? '창 공유 중 · 보기 전용'
+                          : s.control.kind === 'web'
+                            ? '웹 조작 중'
+                            : '앱 창 조작 중'}
+                      </strong>
+                      <Button
+                        label={s.control.viewOnly ? '공유 중지' : '조작 종료'}
+                        className="stop"
+                        icon={Square}
+                        onClick={() => run(link.endControl)}
+                      >
+                        {s.control.viewOnly ? '공유 중지' : '조작 종료'}
+                      </Button>
+                    </div>
+                    <p className="small">
+                      {s.control.viewOnly
+                        ? 'Mac에서 직접 조작하세요. 연결한 기기는 화면을 보고 캡처할 수 있습니다.'
+                        : s.control.kind === 'web'
+                          ? '조작을 시작한 Mac 탭을 열어 두세요. 편집하는 동안에도 페이지가 유지됩니다.'
+                          : '선택한 앱 창을 Mac에서 맨 앞으로 가져오세요. 다른 창이 가리면 입력이 차단됩니다.'}
+                    </p>
+                  </>
+                ) : sharing ? (
+                  <div className="row">
+                    <strong>창 공유 중 · 보기 전용</strong>
+                    <Button label="공유 중지" icon={Square} className="stop" onClick={() => run(link.stop)}>
+                      공유 중지
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    {direct ? (
+                      <p className="small">
+                        웹 주소나 Mac 앱을 저장해 두면 편집기에서 바로 연결할 수 있습니다. 조작을 시작하면
+                        기기 연결도 켜집니다.
+                      </p>
+                    ) : (
+                      <strong>태블릿에서 직접 조작</strong>
+                    )}
+                    <div className="source-tabs">
+                      <Button
+                        label="웹"
+                        icon={Globe}
+                        active={tab === 'web'}
+                        onClick={() => {
+                          setTab('web')
+                          setError('')
+                        }}
+                      >
+                        웹
+                      </Button>
+                      <Button
+                        label="앱 · 데스크톱"
+                        icon={AppWindow}
+                        active={tab === 'mac'}
+                        onClick={() => {
+                          setTab('mac')
+                          setError('')
+                        }}
+                      >
+                        앱 · 데스크톱
+                      </Button>
+                    </div>
+                    {tab === 'web' ? (
+                      <>
+                        <input
+                          aria-label="localhost 웹 주소 또는 HTTPS 주소"
+                          value={url}
+                          onChange={(e) => setUrl(e.target.value)}
+                          type="url"
+                          placeholder="http://localhost:3000"
+                        />
+                        <div className="row">
+                          <select
+                            aria-label="캡처 기기"
+                            value={mode}
+                            onChange={(e) => setMode(e.target.value as Device)}
+                          >
+                            {Object.entries(devices)
+                              .filter(([k]) => k !== 'original')
+                              .map(([k, d]) => (
+                                <option key={k} value={k}>
+                                  {d.title} · {d.width} × {d.height}
+                                </option>
+                              ))}
+                          </select>
+                          <Button
+                            label="웹 조작 시작"
+                            className="primary"
+                            icon={MousePointer2}
+                            onClick={() => run(() => begin(web))}
+                          >
+                            {busy ? '불러오는 중' : '웹 조작 시작'}
+                          </Button>
+                        </div>
+                        <Button
+                          label="웹 주소 저장"
+                          icon={Save}
+                          disabled={saved || !web.url}
+                          onClick={() => run(async () => saveWeb())}
+                        >
+                          {saved ? '바로 연결에 저장됨' : '웹 주소 저장'}
+                        </Button>
+                        <p className="small">
+                          localhost 또는 HTTPS 주소를 사용하세요. 저장한 주소는 이 Mac 화면에서 바로 열 수
+                          있습니다.
+                        </p>
+                        <p className="small">
+                          별도 Chrome 창에서 이 주소만 엽니다. 기존 로그인이나 외부 서비스가 필요하면 앱 창을
+                          선택하세요.
+                        </p>
+                        {!direct && (
+                          <details>
+                            <summary>localhost 웹을 기기 크기로 캡처</summary>
+                            <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
+                            <Button
+                              label="웹 캡처"
+                              icon={Camera}
+                              onClick={() =>
+                                run(async () => {
+                                  const blob = await link.publish(url, mode)
+                                  await capture(blob, '웹 캡처', mode, { url })
+                                  close()
+                                })
+                              }
+                            >
+                              웹 캡처
+                            </Button>
+                          </details>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          label="앱 파일 선택"
+                          icon={FolderOpen}
+                          onClick={() =>
+                            run(async () => {
+                              const app = await (await request('choose-app', s.token, 'POST')).json()
+                              const item = { kind: 'mac' as const, appId: app.id, name: app.name }
+                              link.saveShortcut(item)
+                              setChosen(item)
+                            })
+                          }
+                        >
+                          앱 파일 선택 · .app
+                        </Button>
+                        {chosen && (
+                          <Button
+                            className="primary"
+                            icon={AppWindow}
+                            label="선택한 앱 연결"
+                            onClick={() => run(() => quick(chosen))}
+                          >
+                            {chosen.name} 연결
+                          </Button>
+                        )}
+                        <p className="small">
+                          선택한 앱은 바로 연결에 저장됩니다. 창이 여럿이면 아래 목록에서 골라 주세요.
+                        </p>
+                        <p className="small">
+                          Mac에서 앱이나 에뮬레이터를 연 뒤 창을 고르세요. 화면 기록과 손쉬운 사용 권한이
+                          필요합니다. 보기 전용 공유에는 화면 기록 권한만 사용합니다.
+                        </p>
+                        <div className="row">
+                          {windows.length > 0 && (
+                            <select
+                              aria-label="조작할 창"
+                              value={windowId}
+                              onChange={(e) => setWindowId(Number(e.target.value))}
+                            >
+                              <option value={0}>창 선택</option>
+                              {windows.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.app}
+                                  {w.title ? ' · ' + w.title : ''}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <Button
+                            label="창 목록 불러오기"
+                            icon={RefreshCw}
+                            onClick={() => run(refreshWindows)}
+                          >
+                            {windows.length ? '새로고침' : busy ? '창 확인 중' : '창 목록 불러오기'}
+                          </Button>
+                        </div>
+                        {windows.length > 0 && (
+                          <div className="row">
+                            <Button
+                              label="보기 전용 창 공유"
+                              icon={MonitorUp}
+                              disabled={!windowId}
+                              onClick={() => run(() => begin({ kind: 'mac', windowId, viewOnly: true }))}
+                            >
+                              보기 전용 공유
+                            </Button>
+                            <Button
+                              label="앱 조작 시작"
+                              icon={MousePointer2}
+                              className="primary"
+                              disabled={!windowId}
+                              onClick={() => run(() => begin({ kind: 'mac', windowId }))}
+                            >
+                              앱 조작 시작
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {!direct && (
+                      <div className="row">
+                        <span>보기 전용</span>
+                        <Button
+                          label="창 공유"
+                          icon={MonitorUp}
+                          onClick={() => {
+                            if (typeof navigator.mediaDevices?.getDisplayMedia === 'function')
+                              return run(link.share)
+                            setTab('mac')
+                            return run(refreshWindows)
+                          }}
+                        >
+                          창 공유
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+              {!direct && (
+                <div className="row connection-actions">
+                  <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                    화면 설정
+                  </Button>
+                  <Button
+                    label="연결 해제"
+                    className="stop"
+                    icon={Unplug}
+                    onClick={() => run(() => link.configure(false, false))}
+                  >
+                    연결 해제
+                  </Button>
+                  {(sharing || link.hasFrame || s.control) && (
+                    <Button
+                      label={s.control && !s.control.viewOnly ? '화면 조작' : '공유 화면 보기'}
+                      icon={Camera}
+                      onClick={() => {
+                        link.setLive(true)
+                        close()
+                      }}
+                    >
+                      {s.control && !s.control.viewOnly ? '화면 조작' : '공유 화면 보기'}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </fieldset>
+      ) : s.enabled ? (
+        <>
+          <p>
+            {link.participant ? (
+              <>
+                {link.participant.name} 님은 참여자입니다. 화면을 보고 캡처하거나 공동 편집에서 내 레이어를
+                수정할 수 있습니다.
+              </>
+            ) : (
+              <>
+                Mac에 연결했습니다.{' '}
+                {s.autoPaste ? (
+                  <>
+                    이미지를 받을 앱은 <strong>{target.name}</strong>입니다. Mac에서 입력창을 선택하세요.
+                  </>
+                ) : (
+                  '이미지는 Mac 클립보드에 복사됩니다.'
+                )}{' '}
+                메시지는 직접 전송하세요.
+              </>
+            )}
+          </p>
+          <div className="row connection-actions">
+            {!link.participant && (
+              <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                화면 설정
+              </Button>
+            )}
+            <Button
+              label={nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+              icon={Unplug}
+              onClick={() => {
+                link.forget()
+                close()
+              }}
+            >
+              {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+            </Button>
+            <Button
+              label="공유 화면 열기"
+              className="primary"
+              icon={Wifi}
+              onClick={() => {
+                close()
+                link.setLive(true)
+              }}
+            >
+              공유 화면 열기
+            </Button>
+          </div>
+        </>
+      ) : nativeTablet ? (
+        <>
+          <p>Mac에서 새 QR 코드를 열거나 참여자 초대 링크를 준비하세요.</p>
+          <Button label="다시 연결" icon={Camera} className="primary full" onClick={returnToScanner}>
+            다시 연결
+          </Button>
+        </>
+      ) : (
+        <>
+          <InvitationTabs
+            label="내 Mac 연결"
+            joining={joining}
+            select={(join) => {
+              setJoining(join)
+              setScan(false)
+              setError('')
+              setKey('')
+            }}
+          />
+          <p>
+            {joining
+              ? '받은 참여자 초대 링크를 붙여넣거나 QR 코드를 스캔하세요. 공동 편집에서 내 레이어에 그릴 수 있습니다.'
+              : 'Mac의 TabletControl에서 ‘태블릿 연결’을 켜고 QR 코드를 스캔하거나 연결 주소를 붙여넣으세요.'}
+          </p>
+          {window.isSecureContext && navigator.mediaDevices && (
+            <Button icon={Camera} label="QR 코드 스캔" onClick={() => setScan(!scan)}>
+              {scan ? '스캔 중지' : 'QR 코드 스캔'}
+            </Button>
+          )}
+          {scan && (
+            <Scanner
+              done={pair}
+              fail={(e) => {
+                setError(e)
+                setScan(false)
+              }}
+            />
+          )}
+          <input
+            type="password"
+            autoComplete="off"
+            aria-label={joining ? '참여자 초대 링크' : '연결 주소'}
+            placeholder={joining ? '참여자 초대 링크' : 'Mac에서 복사한 연결 주소'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <Button
+            label={joining ? '참여하기' : 'Mac에 연결'}
+            className="primary full"
+            icon={Link2}
+            disabled={busy || !key.trim()}
+            onClick={() => pair(key)}
+          >
+            {joining ? '참여하기' : 'Mac에 연결'}
+          </Button>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </Modal>
+  )
+}
+
+export function Shortcuts({ link, start }: { link: Link; start: (choice: Shortcut) => void }) {
+  return (
+    <div className="shortcuts">
+      <strong>바로 연결</strong>
+      {link.shortcuts.map((entry, i) => {
+        const name = entry.kind === 'web' ? entry.url + ' · ' + devices[entry.device].title : entry.name
+        return (
+          <div className="row" key={i}>
+            <Button
+              icon={entry.kind === 'web' ? Globe : AppWindow}
+              label={name + ' 바로 연결'}
+              onClick={() => start(entry)}
+            >
+              <span>{name}</span>
+            </Button>
+            <Button
+              icon={Trash2}
+              label={name + ' 저장 삭제'}
+              onClick={() => link.saveShortcut(entry, true)}
+            />
+          </div>
+        )
+      })}
+    </div>
+  )
+}

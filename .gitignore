@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+.DS_Store
+playwright-report/
+test-results/
+.impeccable/questions/
+.impeccable/mocks/
+.impeccable/reference/
+*.tsbuildinfo
+.impeccable/review/
