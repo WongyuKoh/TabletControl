@@ -16,7 +16,7 @@ const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
 
 function webSpec(input, blockedPorts) {
   try {
-    const spec = previewSpec(input, blockedPorts)
+    const spec = previewSpec(input, blockedPorts, true)
     const target = new URL(spec.url)
     const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80))
     if (!blockedPorts.includes(port)) return { ...spec, target, port }
@@ -77,11 +77,12 @@ async function isolate(page, cdp, origin) {
   // 다시 전달한 문서는 Chrome이 로컬로 인식하지 않는다. 개발 서버의 WebSocket에 필요한
   // 루프백 권한만 선택한 출처에 부여한다. 실제 연결 대상은 위 정책과 프록시에서 제한한다.
   const { targetInfo } = await cdp.send('Target.getTargetInfo')
-  await cdp.send('Browser.grantPermissions', {
-    browserContextId: targetInfo.browserContextId,
-    origin,
-    permissions: ['loopbackNetwork'],
-  })
+  if (['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname))
+    await cdp.send('Browser.grantPermissions', {
+      browserContextId: targetInfo.browserContextId,
+      origin,
+      permissions: ['loopbackNetwork'],
+    })
   await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true, mode: 'cancel' })
   page.on('popup', (popup) => popup.close().catch(() => {}))
   // about:blank, blob: 등 네트워크 요청이 없는 이동도 현재 화면에서 막는다.

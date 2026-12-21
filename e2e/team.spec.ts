@@ -1,0 +1,163 @@
+import { test, expect, type Page } from '@playwright/test'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { resolve } from 'node:path'
+import { createHandler } from '../server/relay.mjs'
+
+const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
+const canvas = (p: Page) => p.locator('.art canvas')
+const pixel = (p: Page) =>
+  canvas(p).evaluate((c: HTMLCanvasElement) =>
+    Array.from(c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data),
+  )
+const picture = readFileSync('src/alpine.jpg')
+let host: Server, guest: Server, admin: string
+let texts: string[], inputs: number, apps: string[], urls: string[]
+test.beforeEach(async ({ page }) => {
+  texts = []
+  inputs = 0
+  apps = []
+  urls = []
+  guest = createServer().listen(0, '127.0.0.1')
+  await once(guest, 'listening')
+  const guestPort = (guest.address() as { port: number }).port
+  const adapter = {
+    frame: async () => picture,
+    input: async () => {
+      inputs++
+    },
+    close: async () => {},
+  }
+  const handler = createHandler({
+    dist: resolve('dist'),
+    guestPort,
+    lan: false,
+    pasteText: async (text: string) => {
+      texts.push(text)
+      return { status: 'pasted', message: '문구 붙여넣기 확인' }
+    },
+    controllers: {
+      chooseApp: async () => ({ id: 'app42', name: 'Sketch' }),
+      openApp: async ({ appId }: { appId: string }) => {
+        apps.push(appId)
+        return adapter
+      },
+      openWeb: async ({ url }: { url: string }) => {
+        urls.push(url)
+        return adapter
+      },
+    },
+  })
+  guest.on('request', handler)
+  host = createServer(handler).listen(0, '127.0.0.1')
+  await once(host, 'listening')
+  admin = 'http://127.0.0.1:' + (host.address() as { port: number }).port
+  await page.goto(admin)
+  await expect(button(page, '화면 공유')).toBeVisible()
+})
+test.afterEach(() => {
+  guest.close()
+  host.close()
+})
+
+async function invite(p: Page) {
+  await button(p, '화면 공유').click()
+  await p.getByLabel('참여자 이름').fill('소라')
+  await button(p, '초대 링크 만들기').click()
+  return p.getByLabel('참여자 초대 주소').inputValue()
+}
+test('공동 화면에서 참여자별 표시, 한 항목 가져오기와 독립적인 실행 취소, 초대 해제', async ({
+  page,
+  browser,
+}) => {
+  await button(page, '화면 공유').click()
+  await button(page, '공유 연결 켜기').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  const url = await invite(page)
+  await button(page, '닫기').click()
+  const t = await browser.newPage({ viewport: { width: 820, height: 1180 } })
+  await t.goto(url)
+  await button(t, '공동 편집 열기').click()
+  await expect(button(t, '메인 레이어')).toContainText('2')
+  await expect(button(t, 'T3 Code에 첨부')).toHaveCount(0)
+  await expect(button(t, 'T3 Code 문구 작성')).toHaveCount(0)
+  await expect(button(t, 'PNG 저장')).toBeVisible()
+  const before = await pixel(page)
+  await canvas(t).click()
+  await expect(button(page, '소라 레이어')).toContainText('1')
+  await expect.poll(() => pixel(page)).not.toEqual(before)
+  await button(page, '숨기기 · 소라 레이어').click()
+  await expect.poll(() => pixel(page)).toEqual(before)
+  await button(page, '표시 · 소라 레이어').click()
+  await button(page, '소라 레이어').click()
+  await button(page, '가져오기 · 소라 · 펜').click()
+  await expect(page.locator('.layer')).toHaveCount(4)
+  await expect(button(t, '메인 레이어')).toContainText('3')
+  await button(t, '실행 취소').click()
+  await expect(button(page, '소라 레이어')).toContainText('0')
+  await expect.poll(() => pixel(page)).not.toEqual(before)
+  await button(page, '실행 취소').click()
+  await expect.poll(() => pixel(page)).toEqual(before)
+  await button(page, '다시 실행').click()
+  await button(page, 'T3 Code 문구 작성').click()
+  await page.getByLabel('T3 Code 요청 문구').fill('테스트 문구\n줄 바꿈')
+  await button(page, 'T3 Code에 문구 붙여넣기').click()
+  await expect(page.getByText('문구 붙여넣기 확인')).toBeVisible()
+  expect(texts).toEqual(['테스트 문구\n줄 바꿈'])
+  await button(page, '닫기').click()
+  await button(page, '화면 공유').click()
+  await button(page, '소라 초대 해제').click()
+  await button(page, '소라 초대 해제').click()
+  await expect(t.getByText(/연결이 만료되었습니다/)).toBeVisible({ timeout: 6500 })
+  await expect(button(page, '소라 초대 해제')).toHaveCount(0)
+  await button(page, '닫기').click()
+  await expect(page.locator('.layer')).toHaveCount(4)
+  await t.close()
+})
+
+test('연결 파일과 웹 주소 저장 후 바로 연결, 참여자 실시간 화면은 캡처와 편집만 가능', async ({
+  page,
+  browser,
+}) => {
+  await button(page, '기기 연결').click()
+  await button(page, '연결 시작').click()
+  await page.getByLabel('localhost 웹 주소').fill('https://example.org/test')
+  await button(page, '웹 주소 저장').click()
+  await button(page, '닫기').click()
+  await page.reload()
+  await button(page, '바로 연결').click()
+  await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
+  expect(urls).toEqual(['https://example.org/test'])
+  await button(page, '편집기로 돌아가기').click()
+  await button(page, '기기 연결').click()
+  await button(page, '조작 종료').click()
+  await button(page, '앱 · 데스크톱').click()
+  await button(page, '앱 파일 선택').click()
+  await button(page, '선택한 앱 연결').click()
+  await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
+  await button(page, '편집기로 돌아가기').click()
+  const url = await invite(page)
+  await button(page, '닫기').click()
+  const t = await browser.newPage()
+  await t.goto(url)
+  await expect(button(t, '키보드')).toHaveCount(0)
+  await t.getByAltText('Mac 공유 화면').click()
+  await expect(t.getByText('보기 전용')).toBeVisible()
+  await button(t, '화면 고정 후 편집').click()
+  await canvas(t).click()
+  await expect(t.locator('.layer')).toHaveCount(2)
+  await expect(button(t, 'T3 Code에 첨부')).toHaveCount(0)
+  expect(inputs).toBe(0)
+  const download = t.waitForEvent('download')
+  await button(t, 'PNG 저장').click()
+  expect((await download).suggestedFilename()).toMatch(/png$/)
+  await t.close()
+  await button(page, '기기 연결').click()
+  await button(page, '조작 종료').click()
+  await button(page, '닫기').click()
+  await page.reload()
+  await button(page, '바로 연결').click()
+  await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
+  expect(apps).toEqual(['app42', 'app42'])
+})

@@ -1,10 +1,10 @@
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { createHandler } from './relay.mjs'
-import { paste, listPasteTargets } from './paste.mjs'
+import { paste, pasteText, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
-import { openMac, listWindows } from './mac-control.mjs'
+import { openMac, listWindows, chooseApp, openApp } from './mac-control.mjs'
 import { openDisplay, listDisplays } from './monitor.mjs'
 
 const port = Number(process.env.PORT || 4173),
@@ -19,11 +19,12 @@ const bind = process.env.TABLET_BIND || '0.0.0.0'
 const handler = createHandler({
   dist,
   paste,
+  pasteText,
   listPasteTargets,
   preview,
   guestPort,
   origin,
-  controllers: { openWeb, openMac, listWindows },
+  controllers: { openWeb, openMac, listWindows, chooseApp, openApp },
   displays: { listDisplays, openDisplay },
   lan: bind !== '127.0.0.1',
 })

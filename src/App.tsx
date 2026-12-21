@@ -20,6 +20,9 @@ import {
   FilePlus2,
   Lightbulb,
   Trash2,
+  Users,
+  MessageSquareText,
+  Link2,
 } from 'lucide-react'
 import {
   type Tool,
@@ -41,7 +44,9 @@ import { type Device, example } from './example'
 import { Board } from './Board'
 import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
-import { Connection, reason, useLink } from './Link'
+import { TeamDialog, People } from './Team'
+import { useTeam } from './useTeam'
+import { Connection, reason, request, useLink } from './Link'
 import { Live } from './Live'
 import { Guide } from './Guide'
 import { DisplaySettings } from './DisplaySettings'
@@ -54,7 +59,7 @@ const presets: Partial<Record<Tool, Partial<Ink>>> = {
   arrow: { size: 7 },
 }
 type Page = { doc: Doc; device: Device }
-type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help'
+type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose'
 type History = { back: Page[]; current: Page; forward: Page[] }
 
 export function App({ initial, warn }: { initial: Page; warn?: string }) {
@@ -102,11 +107,29 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }, [])
   const [busy, setBusy] = useState(false)
   const [text, setText] = useState('')
+  const [draft, setDraft] = useState('')
+  const [response, setResponse] = useState('')
   const [target, setTarget] = useState<{ point: Pt; old?: Layer }>({ point: [0, 0, 0.5] })
   const file = useRef<HTMLInputElement>(null)
   const adding = useRef(false)
   const [saved, setSaved] = useState(true)
   const dirty = useRef(!initial.doc.sample || initial.doc.pristine !== true)
+  const team = useTeam(
+    link,
+    doc,
+    device,
+    (next, frame) => {
+      dirty.current = true
+      setHistory({ back: [], current: { doc: next, device: frame }, forward: [] })
+      select(undefined)
+      setOriginal(false)
+      setTool('pen')
+    },
+    notify,
+  )
+  const canWrite =
+    link.session.enabled && !link.participant && (!link.session.autoPaste || !link.session.pasteTarget)
+  const shortcut = link.host && !link.session.control && !link.sharing && link.shortcuts[0]
   const lastPatch = useRef({ key: '', time: 0 })
   useEffect(() => {
     localStorage.setItem('device', device)
@@ -137,6 +160,44 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }))
     select(id)
     setOriginal(false)
+  }
+  function take(items: Layer[]) {
+    const copies = items.map((l) => ({
+      ...l,
+      id: uid(),
+      locked: false,
+      hidden: items.length === 1 ? false : l.hidden,
+    }))
+    commit({ ...doc, layers: [...doc.layers, ...copies] }, copies.at(-1)?.id)
+    choose('select')
+    notify('내 레이어에 ' + copies.length + '개를 복사했습니다. 이 화면에서 원래 항목은 숨겼습니다.')
+  }
+  async function quickConnect() {
+    if (!shortcut) return
+    setBusy(true)
+    try {
+      if (!link.session.enabled) await link.configure(true, true)
+      await link.beginControl(shortcut)
+      link.setLive(true)
+    } catch (e) {
+      notify(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function writeDraft() {
+    if (!canWrite || !draft.trim()) return
+    setBusy(true)
+    try {
+      const result = await (
+        await request('text', link.session.token, 'POST', { text: draft, autoPaste: link.session.autoPaste })
+      ).json()
+      setResponse(result.message)
+    } catch (e) {
+      setResponse(reason(e))
+    } finally {
+      setBusy(false)
+    }
   }
   function moveHistory(redo: boolean) {
     const dest = redo ? forward : back
@@ -227,7 +288,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   async function importPicture(f: File, add: boolean) {
     try {
-      if (!add) return await capture(f, f.name)
+      if (!add && !team.active) return await capture(f, f.name)
       const asset = await loadFile(f)
       const k = Math.min(1, (doc.base.width * 0.7) / asset.width, (doc.base.height * 0.7) / asset.height)
       const w = asset.width * k,
@@ -281,13 +342,14 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     close()
   }
   async function send(download = false) {
+    if (!download && link.participant) return
     if (!download && (!link.session.token || (link.host && !link.session.enabled))) {
       setDialog('connect')
       return
     }
     setBusy(true)
     try {
-      const png = await exportPng(doc)
+      const png = await exportPng(doc, team.visible)
       if (download) {
         const url = URL.createObjectURL(png)
         const a = document.createElement('a')
@@ -427,7 +489,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           <ProjectionButton projection={link.projection} />
         )}
         {link.session.enabled &&
-          (link.lastControl || link.session.control ? (
+          (link.lastControl || (link.session.control && !link.session.control.viewOnly) ? (
             <Button
               label="다시 조작"
               className="resume"
@@ -446,30 +508,52 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           onClick={() => setDialog('connect')}
         >
           <span>
-            {link.session.control
-              ? '조작 관리'
-              : link.sharing
-                ? '공유 중'
-                : link.session.enabled
-                  ? link.host
-                    ? '연결 관리'
-                    : 'Mac 연결됨'
-                  : link.host
-                    ? '태블릿 연결'
-                    : 'Mac 연결'}
+            {link.participant ? (
+              <span className="participant-name">{link.participant.name} · 참여자</span>
+            ) : link.session.control?.viewOnly ? (
+              '공유 중'
+            ) : link.session.control ? (
+              '조작 관리'
+            ) : link.sharing ? (
+              '공유 중'
+            ) : link.session.enabled ? (
+              link.host ? (
+                '연결 관리'
+              ) : (
+                'Mac 연결됨'
+              )
+            ) : link.host ? (
+              '태블릿 연결'
+            ) : (
+              'Mac 연결'
+            )}
           </span>
         </Button>
         <b />
         <Button label="PNG 저장" icon={Download} disabled={busy || original} onClick={() => send(true)} />
-        <Button
-          label={link.attachLabel}
-          icon={link.copyOnly ? Copy : Paperclip}
-          className="primary attach"
-          disabled={busy || original}
-          onClick={() => send()}
-        >
-          <span>{busy ? '처리 중' : link.attachLabel}</span>
-        </Button>
+        {canWrite && (
+          <Button
+            label="T3 Code 문구 작성"
+            className="compose"
+            icon={MessageSquareText}
+            disabled={busy}
+            onClick={() => {
+              setResponse('')
+              setDialog('compose')
+            }}
+          />
+        )}
+        {!link.participant && (
+          <Button
+            label={link.attachLabel}
+            icon={link.copyOnly ? Copy : Paperclip}
+            className="primary attach"
+            disabled={busy || original}
+            onClick={() => send()}
+          >
+            <span>{busy ? '처리 중' : link.attachLabel}</span>
+          </Button>
+        )}
         <Button
           label="속성 패널"
           icon={PanelRight}
@@ -483,6 +567,43 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       <div className="body" inert={link.live} aria-hidden={link.live || undefined}>
         <Toolbar {...{ tool, choose }} />
         <Board
+          groups={team.visible}
+          actions={
+            <>
+              {shortcut && (
+                <Button
+                  label="바로 연결"
+                  className="quick"
+                  disabled={busy}
+                  icon={Link2}
+                  title={'바로 연결 · ' + (shortcut.kind === 'web' ? shortcut.url : shortcut.name)}
+                  onClick={() => void quickConnect()}
+                >
+                  <span>바로 연결</span>
+                </Button>
+              )}
+              {(link.host || link.session.enabled) && (
+                <Button
+                  label="화면 공유"
+                  active={!!team.summary?.board || (team.summary?.people.length ?? 0) > 1}
+                  className={'collab' + (team.error ? ' warning' : '')}
+                  icon={Users}
+                  onClick={() => setDialog('team')}
+                >
+                  <span>
+                    {team.error
+                      ? '동기화 확인'
+                      : team.active
+                        ? '공동 편집'
+                        : team.summary?.board
+                          ? '공동 편집 열기'
+                          : '화면 공유'}
+                  </span>
+                  {(team.summary?.people.length ?? 0) > 1 && team.summary?.people.length}
+                </Button>
+              )}
+            </>
+          }
           onPaint={link.projection.paint}
           {...{
             doc,
@@ -511,6 +632,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         />
         {panelVisible && (
           <Inspector
+            people={team.active && <People team={team} take={take} />}
             {...{
               tool,
               ink,
@@ -543,7 +665,46 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         </button>
       )}
       {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide, displaySettings }} />}
-      {link.live && <Live {...{ link, capture, guide }} />}
+      {link.live && <Live {...{ link, capture, guide }} team={team} />}
+      {dialog === 'team' && (
+        <TeamDialog link={link} team={team} close={close} connect={() => setDialog('connect')} />
+      )}
+      {dialog === 'compose' && (
+        <Modal title="T3 Code 문구 작성" close={close}>
+          <p>
+            요청 문구는 참여자에게 보이지 않습니다.{' '}
+            {link.copyOnly
+              ? 'Mac에 복사한 뒤 원하는 입력창에 붙여넣으세요.'
+              : 'Mac에서 T3 Code 채팅 입력창을 선택하세요.'}{' '}
+            메시지는 직접 전송하세요.
+          </p>
+          <textarea
+            aria-label="T3 Code 요청 문구"
+            placeholder="수정할 내용과 이유를 적어 주세요"
+            autoFocus
+            value={draft}
+            maxLength={8000}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              setResponse('')
+            }}
+          />
+          <Button
+            className="primary"
+            icon={MessageSquareText}
+            label={link.copyOnly ? '문구 복사' : 'T3 Code에 문구 붙여넣기'}
+            disabled={busy || !canWrite || !draft.trim()}
+            onClick={() => void writeDraft()}
+          >
+            {link.copyOnly ? '문구 복사' : 'T3 Code에 문구 붙여넣기'}
+          </Button>
+          {!canWrite ? (
+            <p role="alert">기기 연결과 T3 Code 붙여넣기 설정을 확인하세요.</p>
+          ) : (
+            response && <p role="status">{response}</p>
+          )}
+        </Modal>
+      )}
       {displayOpen && link.host && (
         <DisplaySettings
           token={link.session.token}
@@ -577,13 +738,19 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             <Button label="Mac 화면 연결" icon={MonitorSmartphone} onClick={() => setDialog('connect')}>
               Mac 화면 연결
             </Button>
-            <Button label="이미지 열기" icon={FileImage} onClick={() => openFile(false)}>
+            <Button
+              disabled={team.active}
+              label="이미지 열기"
+              icon={FileImage}
+              onClick={() => openFile(false)}
+            >
               이미지 열기
             </Button>
             <Button label="이미지 겹치기" icon={ImagePlus} onClick={() => openFile(true)}>
               이미지 겹치기
             </Button>
             <Button
+              disabled={team.active}
               label="빈 화면 만들기"
               icon={FilePlus2}
               onClick={() => {

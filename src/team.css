@@ -1,0 +1,220 @@
+.viewbar {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.viewbar .action.collab,
+.viewbar .action.quick {
+  font-size: 13px;
+  background: #292a31;
+  border: 1px solid #3b3c44;
+  border-radius: 12px;
+  height: 44px;
+}
+.viewbar .collab[aria-pressed='true'] {
+  color: #99e7cc;
+  background: #223c37;
+}
+.viewbar .collab.warning {
+  color: #ff969e;
+}
+.team-board,
+.invite {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #202127;
+}
+.team-board strong,
+.invite strong,
+.person span {
+  overflow-wrap: anywhere;
+}
+.invite {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+.invite svg:first-child {
+  border-radius: 7px;
+}
+.invite div,
+.shortcuts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.invite input,
+.invite select {
+  font-size: 12px;
+  padding: 7px;
+}
+.team .person {
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+}
+.team .row {
+  flex-wrap: wrap;
+}
+.team .row input {
+  flex: 1;
+  min-width: 120px;
+}
+.shortcuts .action {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.shortcuts span,
+.person-row span,
+.person-row strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.people {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.people .action {
+  font-size: 12px;
+  min-width: 0;
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+}
+.person-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  background: #303139;
+  padding: 0 4px;
+  border-radius: 8px;
+  margin-bottom: 3px;
+}
+.person-row .action {
+  flex: 1;
+  justify-content: flex-start;
+  padding: 0 4px;
+  font-size: 13px;
+}
+.person-row .icon {
+  width: 32px;
+  height: 36px;
+}
+.person-row svg,
+.take-all svg {
+  width: 16px;
+}
+.person-row.entry {
+  background: transparent;
+  padding-left: 15px;
+}
+.person-row.entry i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.person-row.entry span {
+  flex: 1;
+}
+.person-row.entry .icon:last-child,
+.people .take-all {
+  color: var(--lavender);
+}
+.person-row.self {
+  background: none;
+  padding-inline: 9px;
+  justify-content: space-between;
+  color: #d8ceff;
+}
+.person-row.self small {
+  flex-shrink: 0;
+}
+.people .take-all {
+  width: 100%;
+  margin-bottom: 4px;
+}
+.live .join-team {
+  color: #dfd5ff;
+  background: #40385b;
+}
+@media (max-width: 1040px) {
+  .viewbar .action.quick span {
+    display: none;
+  }
+}
+@media (max-width: 780px) {
+  .viewbar {
+    gap: 5px;
+    padding-inline: 2px;
+  }
+  .viewbar .action.collab,
+  .viewbar .action.quick {
+    padding-inline: 9px;
+  }
+  .viewbar .action.collab span {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  .viewbar .action.collab,
+  .viewbar .action.quick {
+    padding-inline: 6px;
+    height: 38px;
+  }
+  .viewbar .devices button.action span {
+    display: none;
+  }
+  .viewbar .devices button.action {
+    width: 31px;
+    padding: 0;
+  }
+  .viewbar .devices {
+    gap: 0;
+  }
+  .top:has(.compose) .filename {
+    display: none;
+  }
+}
+@media (max-width: 475px) {
+  .top:has(.compose) .stylus {
+    display: none;
+  }
+  .top:has(.compose) .action.resume {
+    padding: 0;
+    width: 32px;
+  }
+  .invite {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+  .invite div {
+    width: 100%;
+  }
+}
+.participant-name {
+  max-width: 130px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+@media (max-width: 355px) {
+  .top:has(.compose) .icon {
+    width: 28px;
+  }
+  .top:has(.compose) .brand {
+    padding-inline: 0;
+  }
+}
+@media (max-width: 560px) {
+  .live header:has(.join-team) {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .live header:has(.join-team) button {
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+}

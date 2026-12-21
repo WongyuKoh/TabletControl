@@ -1,0 +1,163 @@
+import { randomUUID, randomBytes } from 'node:crypto'
+import { RequestError } from './control.mjs'
+
+const main = { id: 'main', name: '메인' }
+const bad = () => new RequestError(400, '공유할 화면과 레이어 형식을 확인하세요.')
+const stale = () => new RequestError(409, '공동 편집 화면이 변경되었습니다. 다시 열어 주세요.')
+const line = ['pen', 'marker', 'eraser', 'arrow', 'line']
+const image = ['image', 'bucket', 'mosaic']
+const kinds = [...line, ...image, 'text', 'ellipse', 'rect']
+const finite = (n) => Number.isFinite(n) && Math.abs(n) <= 1e6
+const string = (v, limit) => typeof v === 'string' && v.length <= limit
+
+// Only canvas PNGs and bounded, editable shape data cross the client boundary.
+function picture(input, validPng) {
+  const { src, width, height } = input ?? {}
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    width > 4096 ||
+    height > 4096 ||
+    width * height > 8500000 ||
+    typeof src !== 'string' ||
+    !src.startsWith('data:image/png;base64,')
+  )
+    throw bad()
+  const bytes = Buffer.from(src.slice(22), 'base64')
+  if (!validPng(bytes) || bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height) throw bad()
+  return { src: 'data:image/png;base64,' + bytes.toString('base64'), width, height }
+}
+
+function validateLayers(list, validPng) {
+  if (!Array.isArray(list) || list.length > 1000) throw bad()
+  const ids = new Set()
+  let pointsLeft = 120000
+  let pixelsLeft = 12000000
+  return list.map((item) => {
+    const { id, name, kind, x, y, w, h, originalW, originalH, angle, opacity, size, color, points, text } =
+      item ?? {}
+    if (
+      !string(id, 96) ||
+      !/^[\w-]+$/.test(id) ||
+      ids.has(id) ||
+      !string(name, 512) ||
+      !kinds.includes(kind) ||
+      ![x, y, w, h, originalW, originalH, angle, opacity, size].every(finite) ||
+      Math.min(w, h, originalW, originalH, size) <= 0 ||
+      size > 200 ||
+      opacity < 0 ||
+      opacity > 1 ||
+      !string(color, 7) ||
+      !/^#[a-f0-9]{6}$/i.test(color)
+    )
+      throw bad()
+    ids.add(id)
+    const result = { id, name, kind, x, y, w, h, originalW, originalH, angle, opacity, size, color }
+    for (const key of ['hidden', 'locked', 'fill', 'pressure']) result[key] = item[key] === true
+    if (line.includes(kind)) {
+      if (
+        !Array.isArray(points) ||
+        !points.length ||
+        (pointsLeft -= points.length) < 0 ||
+        points.some((p) => !Array.isArray(p) || p.length !== 3 || !p.every(finite) || p[2] < 0 || p[2] > 1)
+      )
+        throw bad()
+      result.points = points
+    } else if (image.includes(kind)) {
+      const asset = picture(item.asset, validPng)
+      if ((pixelsLeft -= asset.width * asset.height) < 0) throw bad()
+      result.asset = asset
+    } else if (kind === 'text') {
+      if (!string(text, 500)) throw bad()
+      result.text = text
+    }
+    return result
+  })
+}
+
+export function createTeam(validPng) {
+  const guests = new Map()
+  const members = () => [main, ...guests.values()]
+  let board
+  const group = (id) => board?.groups.get(id) ?? { version: 0, layers: [] }
+  function current(id) {
+    if (!board || board.id !== id) throw stale()
+    return board
+  }
+  return {
+    reset() {
+      guests.clear()
+      board = undefined
+    },
+    member: (token) => guests.get(token),
+    invite(name) {
+      if (!string(name, 24) || !name.trim() || /[\p{Cc}\p{Bidi_Control}]/u.test(name))
+        throw new RequestError(400, '참여자 이름을 24자 이내로 입력하세요.')
+      name = name.trim()
+      if (members().some((m) => m.name === name)) throw new RequestError(409, '이미 사용 중인 이름입니다.')
+      if (guests.size >= 8) throw new RequestError(409, '참여자는 최대 8명까지 초대할 수 있습니다.')
+      const key = randomBytes(32).toString('base64url')
+      const member = { id: randomUUID(), name }
+      guests.set(key, member)
+      return { ...member, key }
+    },
+    revoke(id) {
+      for (const [key, guest] of guests) {
+        if (guest.id === id) {
+          guests.delete(key)
+          board?.groups.delete(id)
+          return
+        }
+      }
+      throw new RequestError(404, '이미 초대가 해제되었습니다.')
+    },
+    summary(member = main) {
+      return {
+        self: member.id,
+        people: members().map((person) => {
+          const { version, layers } = group(person.id)
+          return { ...person, version, count: layers.length }
+        }),
+        ...(board && { board: { id: board.id, name: board.name, device: board.device } }),
+      }
+    },
+    start(data) {
+      if (board) throw new RequestError(409, '기존 공동 편집을 종료한 후 다시 시작하세요.')
+      const { base, name, device, layers } = data ?? {}
+      if (!string(name, 512) || !['web', 'desktop', 'tablet', 'phone', 'original'].includes(device))
+        throw bad()
+      board = {
+        id: randomUUID(),
+        name,
+        device,
+        base: picture(base, validPng),
+        groups: new Map([[main.id, { version: 1, layers: validateLayers(layers, validPng) }]]),
+      }
+      return this.summary()
+    },
+    stop(id) {
+      current(id)
+      board = undefined
+    },
+    base: (id) => current(id).base,
+    layers(id, owner) {
+      current(id)
+      if (!members().some((person) => person.id === owner)) throw stale()
+      return group(owner)
+    },
+    update(data, member = main) {
+      const { board: id, version, layers } = data ?? {}
+      const { groups } = current(id)
+      if (Object.keys(data).some((key) => !['board', 'version', 'layers'].includes(key))) throw bad()
+      if (version !== group(member.id).version)
+        throw new RequestError(
+          409,
+          '다른 기기에서 내 레이어를 수정했습니다. PNG를 저장하고 공동 편집을 다시 여세요.',
+        )
+      groups.set(member.id, { version: version + 1, layers: validateLayers(layers, validPng) })
+      return { version: version + 1 }
+    },
+  }
+}

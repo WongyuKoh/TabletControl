@@ -189,20 +189,40 @@ function paint(ctx: Ctx, l: Layer) {
   }
   ctx.restore()
 }
-export function render(c: HTMLCanvasElement, doc: Doc, original = false) {
+// null marks the local author's slot, including any stroke currently being drawn.
+export type LayerStack = Array<Layer[] | null>
+const scratchPads = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>()
+export function render(c: HTMLCanvasElement, doc: Doc, original = false, groups: LayerStack = [null]) {
   const { base, layers } = doc
   if (c.width !== base.width) c.width = base.width
   if (c.height !== base.height) c.height = base.height
   const ctx = c.getContext('2d')!
   ctx.clearRect(0, 0, c.width, c.height)
-  if (!original) for (const l of layers) paint(ctx, l)
+  // Compose each author's edits separately so erasing never removes another person's ink.
+  for (const slot of original ? [] : groups) {
+    const group = slot ?? layers
+    if (!group.length) continue
+    if (groups.length === 1 || !group.some((l) => l.kind === 'eraser')) {
+      for (const l of group) paint(ctx, l)
+      continue
+    }
+    let scratch = scratchPads.get(c)
+    if (!scratch || scratch.width !== c.width || scratch.height !== c.height) {
+      scratch = surface(c.width, c.height)
+      scratchPads.set(c, scratch)
+    }
+    const ink = scratch.getContext('2d')!
+    ink.clearRect(0, 0, c.width, c.height)
+    for (const l of group) paint(ink, l)
+    ctx.drawImage(scratch, 0, 0)
+  }
   ctx.globalCompositeOperation = 'destination-over'
   ctx.drawImage(pictures.get(base)!, 0, 0)
   ctx.globalCompositeOperation = 'source-over'
 }
-export function exportPng(doc: Doc) {
+export function exportPng(doc: Doc, groups?: LayerStack) {
   const c = surface(doc.base.width, doc.base.height)
-  render(c, doc)
+  render(c, doc, false, groups)
   return new Promise<Blob>((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(Error('PNG를 만들 수 없습니다.'))), 'image/png'),
   )
@@ -324,11 +344,13 @@ export async function restore() {
     read.onerror = () => reject(read.error)
     db.close()
   })
-  if (doc)
-    await Promise.all(
-      [doc.base, ...doc.layers.map((l) => l.asset)].map(async (p) => {
-        if (p) pictures.set(p, await decode(p.src))
-      }),
-    )
+  if (doc) await hydrate([doc.base, ...doc.layers.map((l) => l.asset)])
   return doc
+}
+export async function hydrate(items: (Picture | undefined)[]) {
+  await Promise.all(
+    items.map(async (p) => {
+      if (p && !pictures.has(p)) pictures.set(p, await decode(p.src))
+    }),
+  )
 }

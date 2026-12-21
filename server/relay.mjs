@@ -5,6 +5,7 @@ import os from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { createControl, RequestError } from './control.mjs'
+import { createTeam } from './team.mjs'
 import { createDisplay } from './display.mjs'
 
 const t3 = 'com.t3tools.t3code'
@@ -177,8 +178,8 @@ async function readImage(req, limit, ...types) {
   return image
 }
 
-async function readJSON(req) {
-  const { bytes } = await readBody(req, 8192, 'application/json')
+async function readJSON(req, limit = 8192) {
+  const { bytes } = await readBody(req, limit, 'application/json')
   try {
     return JSON.parse(bytes.toString())
   } catch {
@@ -215,6 +216,7 @@ export function createRelay(options) {
 export function createHandler({
   dist,
   paste,
+  pasteText,
   listPasteTargets,
   preview,
   guestPort,
@@ -223,6 +225,7 @@ export function createHandler({
   controllers = {},
   displays,
 }) {
+  const team = createTeam(isPng)
   const control = createControl(controllers)
   const display = createDisplay(displays)
   const output = () => (display.info ? { output: display.info } : {})
@@ -258,8 +261,24 @@ export function createHandler({
   function authorize(req, hostOnly = false) {
     const token = /^Bearer +([\w-]+)$/i.exec(req.headers.authorization)?.[1]
     if (token === hostKey && local(req)) return
-    if (!guestKey || token !== guestKey) throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
+    const participant = team.member(token)
+    if (!guestKey || (token !== guestKey && !participant))
+      throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
     if (hostOnly) throw new RequestError(403, '호스트만 사용할 수 있습니다.')
+    // Participants have an explicit allowlist, including when new routes are added.
+    if (
+      participant &&
+      ![
+        'GET /api/status',
+        'GET /api/frame',
+        'GET /api/team',
+        'GET /api/board',
+        'GET /api/layers',
+        'PUT /api/layers',
+      ].includes(req.method + ' ' + req.url.split('?', 1)[0])
+    )
+      throw new RequestError(403, '참여자는 화면 보기, 캡처와 내 레이어 편집만 가능합니다.')
+    return participant
   }
 
   function clearFrame() {
@@ -277,9 +296,12 @@ export function createHandler({
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
     if (route === 'GET /api/session') return json(res, session(req))
-    authorize(
+    const participant = authorize(
       req,
       [
+        'POST /api/invitations',
+        'DELETE /api/invitations',
+        'POST /api/choose-app',
         'GET /api/displays',
         'POST /api/display',
         'DELETE /api/display',
@@ -296,7 +318,67 @@ export function createHandler({
     )
 
     const isTablet = guestKey && req.headers.authorization === 'Bearer ' + guestKey
+    const query = new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1))
+    const connection = guestKey
+    async function readShared(limit) {
+      const data = await readJSON(req, limit)
+      authorize(req)
+      if (!connection || connection !== guestKey) throw new RequestError(409, '기기 연결을 다시 확인하세요.')
+      return data
+    }
     switch (route) {
+      case 'POST /api/choose-app':
+        try {
+          return json(res, await controllers.chooseApp())
+        } catch (e) {
+          throw new RequestError(
+            400,
+            /^(?:[가-힣]|Mac |macOS )/.test(e?.message) ? e.message : 'Mac에서 연결할 앱을 선택하세요.',
+          )
+        }
+      case 'GET /api/team':
+        return json(res, team.summary(participant))
+      case 'POST /api/invitations':
+        return json(res, team.invite((await readShared())?.name))
+      case 'DELETE /api/invitations':
+        team.revoke((await readShared())?.id)
+        return res.writeHead(204).end()
+      case 'POST /api/board':
+        return json(res, team.start(await readShared(64 * MiB)))
+      case 'DELETE /api/board':
+        team.stop((await readShared())?.id)
+        return res.writeHead(204).end()
+      case 'GET /api/board':
+        return json(res, team.base(query.get('id')))
+      case 'GET /api/layers':
+        return json(res, team.layers(query.get('board'), query.get('owner')))
+      case 'PUT /api/layers':
+        return json(res, team.update(await readShared(16 * MiB), participant))
+      case 'POST /api/text': {
+        if (attaching) throw new RequestError(429, '이전 붙여넣기가 끝나면 다시 시도하세요.')
+        attaching = true
+        try {
+          const data = await readShared(48 * 1024)
+          const value = data?.text
+          if (
+            typeof value !== 'string' ||
+            !value.trim() ||
+            [...value].length > 8000 ||
+            !value.isWellFormed() ||
+            value.includes('\0')
+          )
+            throw new RequestError(400, '요청 문구를 8,000자 이내로 작성하세요.')
+          if (data.autoPaste !== autoPaste || (autoPaste && destination() !== t3))
+            throw new RequestError(409, '붙여넣기 설정을 확인하세요. 문구는 T3 Code에만 입력할 수 있습니다.')
+          try {
+            return json(res, await pasteText(value, { autoPaste }))
+          } catch {
+            throw new RequestError(500, '문구를 Mac에 복사하지 못했습니다.')
+          }
+        } finally {
+          attaching = false
+        }
+      }
       case 'GET /api/displays':
         return json(res, await display.list())
       case 'POST /api/display': {
@@ -398,11 +480,13 @@ export function createHandler({
           clearFrame()
           control.stop()
           void display.stop()
+          team.reset()
           guestKey = settings.enabled ? newKey() : undefined
         }
         return json(res, session(req))
       }
       case 'GET /api/status':
+        if (participant) return json(res, { sharing: true, participant })
         return json(res, { sharing: Boolean(guestKey), ...pasteSettings(), ...output() })
       case 'PUT /api/frame': {
         if (control.info || control.pending) throw new RequestError(409, '먼저 직접 조작을 종료하세요.')
@@ -423,11 +507,12 @@ export function createHandler({
         authorize(req)
         // Use the same frame as the tablet, including 304 responses. Never request another capture.
         if (mirror) {
-          const confirmed = !source?.info || req.headers['x-display-control'] === source.info.id
+          const confirmed =
+            !source?.info || source.info.viewOnly || req.headers['x-display-control'] === source.info.id
           mirror('live', confirmed ? source : undefined)
         }
         if (!source) return res.writeHead(204).end()
-        if (source.info) {
+        if (source.info && !source.info.viewOnly && !participant) {
           res.setHeader('X-Control-Id', source.info.id)
           res.setHeader('X-Control-Kind', source.info.kind)
           res.setHeader('X-Control-Device', source.info.device)

@@ -19,12 +19,14 @@ import {
   ChevronRight,
   Wifi,
   BookOpen,
+  Users,
 } from 'lucide-react'
 import { Button } from './controls'
 import { request, reason, type Link, type Capture, type Target } from './Link'
 import { devices, type Device } from './example'
 import { clamp, decode } from './model'
 import { ProjectionButton } from './Projection'
+import type { Team } from './useTeam'
 import './live.css'
 
 type Shot = { src: string; blob: Blob; target?: Target }
@@ -72,7 +74,7 @@ function useFrame(link: Link) {
           undefined,
           displayHeaders ? { ...displayHeaders(), 'X-Display-Control': accepted.current } : undefined,
         )
-        const id = res.headers.get('X-Control-Id')
+        const id = link.participant ? null : res.headers.get('X-Control-Id')
         if (id) delay = 95
         if (res.status !== 304) {
           if (res.status === 204) {
@@ -155,6 +157,7 @@ type Gesture = {
 
 // The rendered image can have letterboxing on either axis. Only its content accepts taps.
 function Remote({
+  collaboration,
   projection,
   frame,
   token,
@@ -164,6 +167,7 @@ function Remote({
   exit,
   offline,
 }: {
+  collaboration: React.ReactNode
   projection: Link['projection']
   frame: Shot
   token: string
@@ -306,6 +310,7 @@ function Remote({
           {target && <span>{web ? devices[target.device].title : 'Mac 앱'}</span>}
           <ProjectionButton projection={projection} />
         </div>
+        {collaboration}
         <button onClick={exit} disabled={busy}>
           편집기로 돌아가기
         </button>
@@ -423,7 +428,17 @@ function Remote({
     </>
   )
 }
-export function Live({ link, capture, guide }: { link: Link; capture: Capture; guide: () => void }) {
+export function Live({
+  link,
+  capture,
+  guide,
+  team,
+}: {
+  team: Team
+  link: Link
+  capture: Capture
+  guide: () => void
+}) {
   const { frame, error, refresh } = useFrame(link)
   const target = frame?.target
   const changed = target && link.lastControl && link.lastControl !== target.id
@@ -435,6 +450,25 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
   function exit() {
     link.setLive(false)
   }
+  const collaboration = team.summary?.board && !team.active && (
+    <Button
+      className="join-team"
+      icon={Users}
+      label="공동 편집 열기"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await team.join()
+        } catch (e) {
+          setFailure(reason(e))
+          setBusy(false)
+        }
+      }}
+    >
+      공동 편집 열기
+    </Button>
+  )
   async function freeze() {
     if (!frame || busy) return
     setBusy(true)
@@ -473,6 +507,7 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
         </div>
       ) : frame ? (
         <Remote
+          collaboration={collaboration}
           projection={link.projection}
           offline={error}
           key={frame.target?.id || 'view'}
@@ -486,10 +521,20 @@ export function Live({ link, capture, guide }: { link: Link; capture: Capture; g
       ) : (
         <div className="waiting">
           <Wifi size={30} />
-          <h2>{error ? '연결을 확인하세요' : 'Mac 화면 대기 중'}</h2>
-          <p>{error || 'Mac에서 웹 조작이나 앱 조작을 시작하세요. 보기 전용 창도 공유할 수 있습니다.'}</p>
+          <h2>
+            {error ? '연결을 확인하세요' : collaboration ? '공동 편집에 참여하세요' : 'Mac 화면 대기 중'}
+          </h2>
+          <p>
+            {error ||
+              (collaboration
+                ? team.summary?.board?.name
+                : link.participant
+                  ? '메인이 공유를 시작하면 이곳에 화면이 표시됩니다.'
+                  : 'Mac에서 웹 조작이나 앱 조작을 시작하세요. 보기 전용 창도 공유할 수 있습니다.')}
+          </p>
           <div className="wait-actions">
             <ProjectionButton projection={link.projection} />
+            {collaboration}
             <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
               연결 가이드
             </Button>

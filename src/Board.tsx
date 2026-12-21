@@ -26,6 +26,7 @@ import {
   extract,
   flood,
   type Doc,
+  type LayerStack,
   type Tool,
   type Ink,
   type Pt,
@@ -36,6 +37,8 @@ import {
 const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor, original: Scan }
 type Props = {
   onPaint: (node: HTMLCanvasElement) => void
+  groups: LayerStack
+  actions: React.ReactNode
   doc: Doc
   commit: (doc: Doc, selection?: string) => void
   tool: Tool
@@ -87,6 +90,8 @@ export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: 
 }
 export function Board({
   onPaint,
+  groups,
+  actions,
   doc,
   commit,
   tool,
@@ -174,9 +179,9 @@ export function Board({
         ? doc.layers.map((l) => (l.id === preview.id ? preview : l))
         : [...doc.layers, preview]
       : doc.layers
-    render(canvas.current!, { ...doc, layers }, original)
+    render(canvas.current!, { ...doc, layers }, original, groups)
     onPaint(canvas.current!)
-  }, [doc, preview, original, onPaint])
+  }, [doc, preview, original, onPaint, groups])
   function local(x: number, y: number, pressure: number): Pt {
     const r = canvas.current!.getBoundingClientRect()
     return [(x - r.left) / zoom, (y - r.top) / zoom, pressure]
@@ -327,6 +332,7 @@ export function Board({
     <main className="workspace">
       <div className="viewbar">
         <DeviceBar {...{ device, onDevice }} />
+        {actions}
       </div>
       <div
         ref={stage}

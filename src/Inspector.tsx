@@ -174,6 +174,7 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
   )
 }
 type Props = {
+  people: React.ReactNode
   tool: Tool
   ink: Ink
   change: (i: Partial<Ink>) => void
@@ -192,6 +193,7 @@ type Props = {
   setTolerance: (v: number) => void
 }
 export function Inspector({
+  people,
   tool,
   ink,
   change,
@@ -286,6 +288,7 @@ export function Inspector({
           <Button label="이미지 레이어 추가" icon={Plus} onClick={add} />
         </div>
         <div className="layer-list">
+          {people}
           {[...doc.layers].reverse().map((item) => {
             const Mini = icons[item.kind]
             return (

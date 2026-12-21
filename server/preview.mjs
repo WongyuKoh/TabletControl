@@ -6,11 +6,12 @@ const sizes = {
   tablet: [1024, 1366],
   phone: [390, 844],
 }
-export function previewSpec({ url, device }, blockedPorts) {
+export function previewSpec({ url, device }, blockedPorts, allowHttps = false) {
   const target = new URL(url)
   if (
     !['http:', 'https:'].includes(target.protocol) ||
-    !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) ||
+    (!['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) &&
+      !(allowHttps && target.protocol === 'https:' && /^[a-z0-9.-]+$/i.test(target.hostname))) ||
     target.username ||
     target.password ||
     blockedPorts.includes(Number(target.port)) ||

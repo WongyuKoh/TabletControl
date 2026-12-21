@@ -65,7 +65,7 @@ function publicError(e, message, kind) {
   return new RequestError(409, message)
 }
 
-export function createControl({ openMac, openWeb, listWindows, leaseMs = 180000 }) {
+export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs = 180000 }) {
   let current, pending, timer
   async function dispose(adapter) {
     try {
@@ -97,17 +97,27 @@ export function createControl({ openMac, openWeb, listWindows, leaseMs = 180000 
   }
   async function start(spec, ports, requireConfirmation = false) {
     if (pending || current) throw new RequestError(409, '기존 조작을 종료하고 다시 시작하세요.')
-    const { kind, url, device, windowId } = spec ?? {}
+    const { kind, url, device, windowId, appId, viewOnly } = spec ?? {}
+    if (viewOnly !== undefined && (typeof viewOnly !== 'boolean' || kind !== 'mac' || appId)) throw badInput()
     if (kind === 'web') {
       if (!devices.has(device) || typeof url !== 'string') throw badInput()
-    } else if (kind !== 'mac' || !Number.isSafeInteger(windowId) || windowId <= 0) throw badInput()
+    } else if (kind !== 'mac') throw badInput()
+    else if (appId !== undefined) {
+      if (windowId !== undefined || typeof appId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(appId))
+        throw badInput()
+    } else if (!Number.isSafeInteger(windowId) || windowId <= 0) throw badInput()
     const id = randomUUID()
     pending = id
     let adapter
     try {
-      adapter = kind === 'web' ? await openWeb({ url, device }, ports) : await openMac({ windowId })
+      adapter =
+        kind === 'web'
+          ? await openWeb({ url, device }, ports)
+          : appId
+            ? await openApp({ appId })
+            : await openMac({ windowId, ...(viewOnly && { viewOnly }) })
       if (pending !== id) throw stopped()
-      const info = { kind, id, device: kind === 'web' ? device : 'original' }
+      const info = { kind, id, ...(viewOnly && { viewOnly }), device: kind === 'web' ? device : 'original' }
       current = { info, adapter, queue: Promise.resolve(), waiting: 0, revision: 0 }
       // A tab closed during launch cannot expose the new window or allow input.
       if (requireConfirmation) {
@@ -121,7 +131,7 @@ export function createControl({ openMac, openWeb, listWindows, leaseMs = 180000 
         e,
         kind === 'mac'
           ? '창을 열지 못했습니다. 화면 기록과 손쉬운 사용 권한을 확인하세요.'
-          : '웹을 열지 못했습니다. localhost 주소와 Chrome 설치 여부를 확인하세요.',
+          : '웹을 열지 못했습니다. localhost 또는 HTTPS 주소와 Chrome 설치 여부를 확인하세요.',
         kind,
       )
     } finally {
@@ -162,6 +172,7 @@ export function createControl({ openMac, openWeb, listWindows, leaseMs = 180000 
   async function input(data) {
     const target = current
     if (!target?.confirmed || data?.id !== target.info.id) throw stopped()
+    if (target.info.viewOnly) throw new RequestError(403, '보기 전용 창은 조작할 수 없습니다.')
     const event = parseEvent(data.event, target.info.kind)
     if (target.waiting >= 6) throw new RequestError(429, '이전 동작이 끝나면 다시 조작하세요.')
     target.waiting++
