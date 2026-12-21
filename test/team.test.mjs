@@ -29,6 +29,8 @@ const mark = {
 }
 const doc = { device: 'web', name: '웹 캡처', base, layers: [mark] }
 const drawing = { ...mark, kind: 'drawing', items: [] }
+const eraser = { ...mark, id: 'eraser', kind: 'eraser' }
+const area = { ...eraser, id: 'area', rectangular: true, points: undefined, angle: 0.5 }
 
 async function setup(t) {
   const portal = createServer().listen(0, '127.0.0.1')
@@ -167,6 +169,8 @@ test('공동 편집은 드로잉을 한 레이어로 세고 복제된 레이어�
     mark,
     { ...mark, id: 'label', kind: 'text', text: '메모' },
     { ...mark, id: 'picture', kind: 'image', asset: base },
+    eraser,
+    area,
   ]
   const layers = [
     { ...drawing, items },
@@ -180,11 +184,16 @@ test('공동 편집은 드로잉을 한 레이어로 세고 복제된 레이어�
     layers: [original, copy],
   } = await load(invite.id)
   assert.deepEqual(original.items, copy.items)
-  const [pen, label, picture] = original.items
+  const [pen, label, picture, freehand, rectangle] = original.items
   assert.equal(pen.id, original.id)
   assert.deepEqual(pen.points, mark.points)
   assert.equal(label.text, '메모')
   assert.deepEqual(picture.asset, base)
+  assert.deepEqual(freehand.points, eraser.points)
+  assert.equal(rectangle.kind, 'eraser')
+  assert.equal(rectangle.rectangular, true)
+  assert.equal(rectangle.angle, area.angle)
+  assert.ok(!('points' in rectangle))
   assert.ok(!('points' in original) && !('points' in label))
 })
 
@@ -200,6 +209,13 @@ test('공유 캔버스의 잘못된 도형·외부 이미지·이미지 크기�
     [{ ...drawing, items: [drawing] }],
     [{ ...drawing, items: [mark, mark] }],
     [{ ...drawing, items: [{ ...mark, points: [] }] }],
+    [area],
+    [{ ...drawing, rectangular: true }],
+    [{ ...drawing, items: [{ ...area, kind: 'rect' }] }],
+    [{ ...drawing, items: [{ ...area, rectangular: 'true' }] }],
+    [{ ...drawing, items: [{ ...eraser, rectangular: null }] }],
+    [{ ...drawing, items: [{ ...eraser, rectangular: true }] }],
+    [{ ...drawing, items: [{ ...area, points: null }] }],
     [{ ...mark, points: [] }],
     [{ ...mark, kind: '__proto__' }],
     [{ ...mark, opacity: -1 }],
