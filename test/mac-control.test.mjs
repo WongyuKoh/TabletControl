@@ -78,6 +78,12 @@ test('목록의 PID는 숨기고 목록에 없는 번호나 잘못된 입력은 
     { ...tap, type: 'drag', toX: 0, toY: 1.1, duration: 10 },
     { type: 'key', key: 'Command' },
     { type: 'key', key: 'Enter', metaKey: true },
+    { type: 'key', key: 'copy' },
+    { type: 'shortcut', key: 'Delete' },
+    { type: 'shortcut', key: 'Command+Q' },
+    { type: 'shortcut', key: ['copy'] },
+    { type: 'shortcut', key: 'paste', text: '입력' },
+    { type: 'shortcut', key: 'undo', shiftKey: true },
     ...['', '\n', '\t', '\u001b', '\u007f', '\uf700', '\ud800', 'a'.repeat(1025)].map((text) => ({
       type: 'text',
       text,
@@ -99,7 +105,12 @@ test('보기 전용 연결은 목록에서 선택한 창의 프레임만 요청�
   const frame = mac.frame()
   reply({ op: 'frame', jpeg: jpeg.toString('base64') })
   assert.deepEqual(await frame, jpeg)
-  for (const event of [tap, { type: 'key', key: 'Enter' }, { type: 'text', text: '입력' }])
+  for (const event of [
+    tap,
+    { type: 'key', key: 'Enter' },
+    { type: 'text', text: '입력' },
+    { type: 'shortcut', key: 'paste' },
+  ])
     await assert.rejects(mac.input(event), /허용되지/)
   assert.deepEqual(received, [{ op: 'frame' }])
 })
@@ -121,6 +132,8 @@ test('한 프로세스에서 프레임 중복을 합치고 화면과 입력 응�
     { ...tap, type: 'drag', toX: 1, toY: 0, duration: 100 },
     { type: 'text', text: '문자열 "한글" 👍' },
     { type: 'key', key: 'ArrowLeft' },
+    ...['Delete', 'Home', 'End', 'PageUp', 'PageDown'].map((key) => ({ type: 'key', key })),
+    ...['copy', 'paste', 'cut', 'selectAll', 'undo', 'redo'].map((key) => ({ type: 'shortcut', key })),
   ]) {
     const done = mac.input(event)
     assert.deepEqual(received.at(-1), { op: 'input', event })
@@ -172,6 +185,7 @@ final class MockWindow: WindowControl {
     let target = Window(id: 18, pid: 74, frame: CGRect(x: -200, y: 10, width: 200, height: 300), layer: 0)
     var id: CGWindowID { target.id }
     var viewOnly = false
+    var hasKeyboardFocus = true
     var lastSize: CGSize?
     var events = [CGEvent]()
     var limit = 100
@@ -182,10 +196,10 @@ final class MockWindow: WindowControl {
     }
     func verify(_ window: Window, at point: CGPoint?) throws {
         guard events.count < limit else { throw Failure.focus }
+        guard point != nil || hasKeyboardFocus else { throw Failure.focus }
         if let point { precondition(target.frame.contains(point)) }
     }
     func deliver(_ event: CGEvent) {
-        precondition(event.flags.isEmpty)
         if event.type != .keyDown && event.type != .keyUp && event.type != .scrollWheel {
             precondition(event.getIntegerValueField(.mouseEventWindowUnderMousePointer) == 18)
             precondition(event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent) == 18)
@@ -193,8 +207,9 @@ final class MockWindow: WindowControl {
         events.append(event)
     }
 
-    func run(_ json: String) async throws {
+    func run(_ json: String, flags: CGEventFlags = []) async throws {
         events = []
+        defer { precondition(events.allSatisfy { $0.flags == flags }) }
         try await input(JSONDecoder().decode(Input.self, from: Data(json.utf8)))
     }
 
@@ -231,10 +246,20 @@ final class MockWindow: WindowControl {
         _ = try await viewer.frame()
         do { try await viewer.run(#"{"type":"tap","x":0,"y":0}"#); fatalError() } catch Failure.input {}
         do { try await viewer.run(#"{"type":"key","key":"Enter"}"#); fatalError() } catch Failure.input {}
+        do { try await viewer.run(#"{"type":"shortcut","key":"paste"}"#); fatalError() } catch Failure.input {}
         precondition(viewer.events.isEmpty)
 
         do { try await run(#"{"type":"tap","x":0,"y":0}"#); fatalError() } catch Failure.changed {}
         _ = try await frame()
+        hasKeyboardFocus = false
+        do { try await run(#"{"type":"shortcut","key":"copy"}"#); fatalError() } catch Failure.focus {}
+        precondition(events.isEmpty)
+        hasKeyboardFocus = true
+        for json in [#"{"type":"shortcut","key":"Command+Q"}"#, #"{"type":"shortcut","key":"Enter"}"#,
+                     #"{"type":"key","key":"paste"}"#] {
+            do { try await run(json); fatalError() } catch Failure.input {}
+            precondition(events.isEmpty)
+        }
         try await run(#"{"type":"double","x":1,"y":1}"#)
         precondition(events.map(\.type) == [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
         precondition(events.map { $0.getIntegerValueField(.mouseEventClickState) } == [1,1,2,2])
@@ -245,9 +270,25 @@ final class MockWindow: WindowControl {
         precondition(events[0].location == CGPoint(x: -100, y: 160))
         precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -64)
         precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 12)
-        try await run(#"{"type":"key","key":"ArrowDown"}"#)
-        precondition(events.map(\.type) == [.keyDown, .keyUp])
-        precondition(events[0].getIntegerValueField(.keyboardEventKeycode) == 125)
+        let keyboard: [(String, String, Int64, CGEventFlags)] = [
+            ("shortcut", "copy", 8, .maskCommand),
+            ("shortcut", "paste", 9, .maskCommand),
+            ("shortcut", "cut", 7, .maskCommand),
+            ("shortcut", "selectAll", 0, .maskCommand),
+            ("shortcut", "undo", 6, .maskCommand),
+            ("shortcut", "redo", 6, [.maskCommand, .maskShift]),
+            ("key", "ArrowDown", 125, []),
+            ("key", "Delete", 117, []),
+            ("key", "Home", 115, []),
+            ("key", "End", 119, []),
+            ("key", "PageUp", 116, []),
+            ("key", "PageDown", 121, []),
+        ]
+        for (type, name, code, flags) in keyboard {
+            try await run(#"{"type":"\#(type)","key":"\#(name)"}"#, flags: flags)
+            precondition(events.map(\.type) == [.keyDown, .keyUp])
+            precondition(events.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == code })
+        }
         try await run(#"{"type":"text","text":"1234567890123456789📱한글"}"#)
         precondition(events.count == 4)
         var count = 0
@@ -295,7 +336,10 @@ test(
     const mac = await open()
     t.after(() => mac.close())
     await assert.rejects(mac.input(tap), /갱신/)
+    const paste = { type: 'shortcut', key: 'paste' }
+    await assert.rejects(mac.input(paste), /갱신/)
     assert.deepEqual(await mac.frame(), jpeg)
+    await mac.input(paste)
     const order = []
     const swipe = mac
       .input({ ...tap, type: 'drag', toX: 1, toY: 0, duration: 200 })

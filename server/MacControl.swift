@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
@@ -46,7 +47,18 @@ struct Input: Decodable {
 
     static let codes: [String: CGKeyCode] = [
         "Enter": 36, "Backspace": 51, "Tab": 48, "Escape": 53,
+        "Home": 115, "PageUp": 116, "Delete": 117, "End": 119, "PageDown": 121,
         "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+    ]
+
+    // 보조키는 고정 조합만 허용하고 클립보드는 선택한 앱이 직접 처리한다.
+    static let shortcuts: [String: (code: CGKeyCode, flags: CGEventFlags)] = [
+        "copy": (.init(kVK_ANSI_C), .maskCommand),
+        "paste": (.init(kVK_ANSI_V), .maskCommand),
+        "cut": (.init(kVK_ANSI_X), .maskCommand),
+        "selectAll": (.init(kVK_ANSI_A), .maskCommand),
+        "undo": (.init(kVK_ANSI_Z), .maskCommand),
+        "redo": (.init(kVK_ANSI_Z), [.maskCommand, .maskShift]),
     ]
 
     static func point(_ x: Double?, _ y: Double?, in rect: CGRect) throws -> CGPoint {
@@ -409,8 +421,8 @@ final class Session: WindowControl {
 }
 
 extension WindowControl {
-    func post(_ event: CGEvent) {
-        event.flags = []
+    func post(_ event: CGEvent, flags: CGEventFlags = []) {
+        event.flags = flags
         // 스크롤은 창 번호 필드를 지원하지 않으므로 확인한 화면 좌표와 PID를 사용한다.
         if event.type != .scrollWheel && event.type != .keyDown && event.type != .keyUp {
             event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
@@ -419,7 +431,7 @@ extension WindowControl {
         deliver(event)
     }
 
-    func key(_ code: CGKeyCode, text: [UniChar]? = nil, in window: Window) throws {
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: [UniChar]? = nil, in window: Window) throws {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw Failure.input }
         if let text {
@@ -427,8 +439,8 @@ extension WindowControl {
             up.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text)
         }
         try verify(window, at: nil)
-        post(down)
-        post(up)
+        post(down, flags: flags)
+        post(up, flags: flags)
     }
 
     func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton = .left,
@@ -483,6 +495,10 @@ extension WindowControl {
         if event.type == "key" {
             guard let name = event.key, let code = Input.codes[name] else { throw Failure.input }
             return try key(code, in: window)
+        }
+        if event.type == "shortcut" {
+            guard let name = event.key, let shortcut = Input.shortcuts[name] else { throw Failure.input }
+            return try key(shortcut.code, flags: shortcut.flags, in: window)
         }
         if event.type == "text" {
             for part in try event.chunks() {

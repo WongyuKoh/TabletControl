@@ -132,20 +132,27 @@ const fields = new Map([
   ['drag', ['x', 'y', 'toX', 'toY', 'duration']],
   ['text', ['text']],
   ['key', ['key']],
+  ['shortcut', ['key']],
 ])
 const keys = new Set([
   'Enter',
   'Backspace',
+  'Delete',
   'Tab',
   'Escape',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
   'ArrowRight',
 ])
+const shortcuts = new Set(['copy', 'paste', 'cut', 'selectAll', 'undo', 'redo'])
 
-function valid(name, value) {
-  if (name === 'key') return keys.has(value)
+function valid(type, name, value) {
+  if (name === 'key') return (type === 'shortcut' ? shortcuts : keys).has(value)
   if (name === 'text') {
     // 제어 문자와 AppKit 기능 키는 별도의 키 목록을 우회할 수 없다.
     return (
@@ -162,13 +169,14 @@ function valid(name, value) {
 }
 
 function checked(event) {
-  const names = fields.get(event?.type)
+  const type = event?.type
+  const names = fields.get(type)
   if (!names || !Object.hasOwn(event, 'type') || Object.keys(event).length !== names.length + 1)
     throw failure('input')
-  const result = { type: event.type }
+  const result = { type }
   for (const name of names) {
     const value = event[name]
-    if (!Object.hasOwn(event, name) || !valid(name, value)) throw failure('input')
+    if (!Object.hasOwn(event, name) || !valid(type, name, value)) throw failure('input')
     result[name] = value
   }
   return result
