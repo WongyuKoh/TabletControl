@@ -13,7 +13,8 @@ function TabletGuide({ port }: { port: number }) {
       <h3>같은 Wi-Fi에서 연결하기</h3>
       <ol>
         <li>
-          Mac에 Node.js 22.12 이상을 준비하세요. 터미널에서 프로젝트 폴더로 이동해 처음 한 번
+          Mac에서 이미 이 화면을 열었다면 2단계로 가세요. 처음 시작할 때는 Node.js 22.12 이상을 설치한 뒤
+          터미널에서 프로젝트 폴더로 이동해
           <code> npm ci</code>를 실행하세요. <code>npm start</code>로 서버를 켜고 브라우저에서
           <code> http://localhost:4173</code>을 열어 두세요.
         </li>
@@ -22,8 +23,9 @@ function TabletGuide({ port }: { port: number }) {
           코드 옆에서 태블릿과 같은 네트워크의 <strong>Wi-Fi</strong> 주소를 고르세요.
         </li>
         <li>
-          태블릿 카메라로 QR 코드를 스캔해 여세요. 스캔이 어려우면 Mac에서 <strong>주소 복사</strong>를 누르고
-          태블릿 브라우저의 주소창에 붙여넣으세요.
+          이미 연결이 켜져 있다면 <strong>연결 관리</strong>에서 QR 코드를 확인하세요. 태블릿 카메라로 QR
+          코드를 스캔해 여세요. 스캔이 어려우면 Mac에서 <strong>주소 복사</strong>를 누르고 태블릿 브라우저의
+          주소창에 붙여넣으세요.
         </li>
       </ol>
       <p className="tip">
@@ -34,8 +36,8 @@ function TabletGuide({ port }: { port: number }) {
         <summary>갤럭시 탭 · USB로 연결하기</summary>
         <ol>
           <li>
-            갤럭시 탭의 개발자 옵션에서 USB 디버깅을 켜세요. 데이터 전송용 케이블로 Mac에 연결하고 신뢰하는
-            Mac에만 디버깅을 허용하세요.
+            갤럭시 탭의 설정 → 태블릿 정보 → 소프트웨어 정보에서 빌드번호를 7번 눌러 개발자 옵션을 열고 USB
+            디버깅을 켜세요. 데이터 전송용 케이블로 Mac에 연결하고 신뢰하는 Mac에만 디버깅을 허용하세요.
           </li>
           <li>
             Mac의 Chrome에서 <code>chrome://inspect/#devices</code>를 열고{' '}
@@ -58,7 +60,8 @@ function TabletGuide({ port }: { port: number }) {
         <summary>인터넷 · HTTPS로 연결하기</summary>
         <ol>
           <li>
-            두 기기를 같은 Tailscale 네트워크에 연결하세요. Mac에서 기존 서버를 중지하고 태블릿 포트만
+            외부 접속에는 Tailscale Serve를 사용할 수 있습니다. Wi-Fi와 USB 연결에는 필요하지 않습니다. 두
+            기기를 같은 Tailscale 네트워크에 연결하세요. Mac에서 기존 서버를 중지하고 태블릿 포트만
             공유하세요. Mac 관리 포트 <code>4173</code>은 공유하지 마세요.
             <code className="guide-command">tailscale serve {port}</code>
           </li>
@@ -106,7 +109,8 @@ function ScreenGuide() {
       <ul>
         <li>
           <strong>웹</strong>에서 Mac의 localhost 주소와 기기 크기를 지정하고 <strong>웹 조작 시작</strong>을
-          누르세요. 별도 Chrome 세션이 열리며 기존 로그인 상태는 가져오지 않습니다.
+          누르세요. 별도 Chrome 세션이 열리며 이 주소와 다른 출처의 리소스는 차단됩니다. 기존 로그인이
+          필요하면 해당 브라우저 창을 앱으로 선택하세요.
         </li>
         <li>
           <strong>앱 · 데스크톱 → 창 목록 불러오기</strong>에서 실행 중인 앱이나 에뮬레이터 창을 고르세요.
@@ -118,7 +122,8 @@ function ScreenGuide() {
         </li>
       </ul>
       <p className="tip">
-        앱을 직접 조작하려면 Mac의 시스템 설정 → 개인정보 보호 및 보안에서 TabletControl을 실행한 앱에
+        앱 조작에는 macOS 14.2 이상과 Xcode 명령줄 도구가 필요합니다. Mac의 시스템 설정 → 개인정보 보호 및
+        보안에서 서버를 실행한 앱에
         <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요.
       </p>
       <h3>태블릿에서 조작하고 편집하기</h3>
@@ -129,8 +134,8 @@ function ScreenGuide() {
           않습니다.
         </li>
         <li>
-          <strong>다시 조작</strong>으로 돌아가세요. 작업이 끝나면 Mac에서 <strong>조작 종료</strong>를
-          누르세요.
+          다른 앱에 첨부했다면 조작할 창을 다시 맨 앞으로 가져오고 <strong>다시 조작</strong>을 누르세요.
+          작업을 마치면 Mac에서 <strong>조작 종료</strong>를 누르세요.
         </li>
       </ol>
     </>
@@ -142,7 +147,9 @@ function AttachmentGuide() {
     <>
       <h3>이미지를 받을 Mac 앱 고르기</h3>
       <p>
-        Mac의 <strong>태블릿 연결</strong> 창에서 <strong>이미지 받을 앱</strong>을 확인하세요.
+        Mac의 <strong>태블릿 연결</strong> 창에서 <strong>자동 붙여넣기</strong>를 켜고{' '}
+        <strong>이미지 받을 앱</strong>을 확인하세요. 연결 후에는 <strong>연결 관리</strong> 또는{' '}
+        <strong>조작 관리</strong>에서 바꿀 수 있습니다.
       </p>
       <ul>
         <li>
@@ -157,8 +164,8 @@ function AttachmentGuide() {
       <h3>입력창에 자동으로 붙여넣기</h3>
       <ol>
         <li>
-          Mac에서 <strong>자동 붙여넣기</strong>를 켜세요. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운
-          사용에서 TabletControl을 실행한 앱에 권한을 허용하세요.
+          Mac의 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 TabletControl을 실행한 앱에 권한을
+          허용하세요.
         </li>
         <li>
           선택한 앱을 Mac에서 맨 앞으로 가져와 일반 입력창을 클릭하세요. T3 Code에서는 원하는 채팅의 입력창을

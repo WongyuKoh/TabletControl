@@ -87,7 +87,17 @@ export function Slider({
     </label>
   )
 }
-export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+export function Modal({
+  title,
+  close,
+  children,
+  action,
+}: {
+  title: string
+  close: () => void
+  children: ReactNode
+  action?: ReactNode
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const node = ref.current!
@@ -106,6 +116,7 @@ export function Modal({ title, close, children }: { title: string; close: () => 
       <div className="dialog-content">
         <header>
           <h2>{title}</h2>
+          {action}
           <Button icon={X} label="닫기" onClick={close} />
         </header>
         {children}

@@ -3,7 +3,8 @@ ObjC.import('AppKit')
 ObjC.import('ApplicationServices')
 
 function isRegularApp(app) {
-  return app && app.activationPolicy === 0 && !app.isTerminated // NSApplicationActivationPolicyRegular
+  // JXA는 64비트 NSApplicationActivationPolicyRegular를 문자열로 반환하기도 한다.
+  return app && [0, '0'].includes(app.activationPolicy) && !app.isTerminated
 }
 
 function listTargets() {

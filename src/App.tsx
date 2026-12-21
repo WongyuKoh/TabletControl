@@ -5,6 +5,8 @@ import {
   ChevronDown,
   Download,
   Paperclip,
+  Copy,
+  BookOpen,
   ImagePlus,
   FileImage,
   Wifi,
@@ -39,7 +41,8 @@ import { Board } from './Board'
 import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
 import { Connection, reason, useLink } from './Link'
-import {Live} from './Live'
+import { Live } from './Live'
+import { Guide } from './Guide'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -63,6 +66,10 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
   const link = useLink(notify)
+  const [guideOpen, setGuideOpen] = useState(false)
+  function guide() {
+    setGuideOpen(true)
+  }
   const [dialog, setDialog] = useState<Dialog>()
   const [tool, setTool] = useState<Tool>('pen')
   const [palette, setPalette] = useState(presets)
@@ -290,7 +297,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (dialog || link.live || e.target instanceof HTMLInputElement) return
+      if (guideOpen || dialog || link.live || e.target instanceof HTMLInputElement) return
       const key = e.key.toLowerCase()
       if (e.metaKey || e.ctrlKey) {
         if (!['z', 'y', 'd', 's', 'o'].includes(key)) return
@@ -327,7 +334,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
     function paste(e: ClipboardEvent) {
       const f = e.clipboardData?.files[0]
-      if (!dialog && !link.live && f?.type.startsWith('image/')) {
+      if (!guideOpen && !dialog && !link.live && f?.type.startsWith('image/')) {
         e.preventDefault()
         void importPicture(f, false)
       }
@@ -360,7 +367,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           e.target.value = ''
         }}
       />
-      <header className="top" inert={link.live}>
+      <header className="top" inert={link.live} aria-hidden={link.live || undefined}>
         <button className="brand" aria-label="파일 메뉴" onClick={() => setDialog('file')}>
           <img src="/icon.svg" alt="" />
           <span>TabletControl</span>
@@ -396,10 +403,22 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         >
           <span>펜 전용</span>
         </Button>
-        {link.session.enabled && (link.interactive||link.session.control?
-          <Button label="다시 조작" className="resume" icon={MousePointer2} onClick={()=>link.setLive(true)}><span>다시 조작</span></Button>:
-          <Button label="공유 화면" icon={Camera} onClick={() => link.setLive(true)} />
-        )}
+        <Button label="연결 가이드" className="guide-button" icon={BookOpen} onClick={guide}>
+          <span>연결 가이드</span>
+        </Button>
+        {link.session.enabled &&
+          (link.lastControl || link.session.control ? (
+            <Button
+              label="다시 조작"
+              className="resume"
+              icon={MousePointer2}
+              onClick={() => link.setLive(true)}
+            >
+              <span>다시 조작</span>
+            </Button>
+          ) : (
+            <Button label="공유 화면" icon={Camera} onClick={() => link.setLive(true)} />
+          ))}
         <Button
           label="기기 연결"
           icon={link.session.enabled ? Wifi : MonitorSmartphone}
@@ -407,27 +426,29 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           onClick={() => setDialog('connect')}
         >
           <span>
-            {link.session.control?'조작 관리':link.sharing
-              ? '공유 중'
-              : link.session.enabled
-                ? link.host
-                  ? '연결 관리'
-                  : 'Mac 연결됨'
-                : link.host
-                  ? '태블릿 연결'
-                  : 'Mac 연결'}
+            {link.session.control
+              ? '조작 관리'
+              : link.sharing
+                ? '공유 중'
+                : link.session.enabled
+                  ? link.host
+                    ? '연결 관리'
+                    : 'Mac 연결됨'
+                  : link.host
+                    ? '태블릿 연결'
+                    : 'Mac 연결'}
           </span>
         </Button>
         <b />
         <Button label="PNG 저장" icon={Download} disabled={busy || original} onClick={() => send(true)} />
         <Button
-          label="T3 Code에 첨부"
-          icon={Paperclip}
+          label={link.attachLabel}
+          icon={link.copyOnly ? Copy : Paperclip}
           className="primary attach"
           disabled={busy || original}
           onClick={() => send()}
         >
-          <span>{busy ? '처리 중' : 'T3 Code에 첨부'}</span>
+          <span>{busy ? '처리 중' : link.attachLabel}</span>
         </Button>
         <Button
           label="속성 패널"
@@ -439,7 +460,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           }}
         />
       </header>
-      <div className="body" inert={link.live}>
+      <div className="body" inert={link.live} aria-hidden={link.live || undefined}>
         <Toolbar {...{ tool, choose }} />
         <Board
           {...{
@@ -500,8 +521,21 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           {message}
         </button>
       )}
-      {dialog === 'connect' && <Connection {...{ link, close, capture, device }} />}
-      {link.live && <Live {...{ link, capture }} />}
+      {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide }} />}
+      {link.live && <Live {...{ link, capture, guide }} />}
+      {guideOpen && (
+        <Guide
+          close={() => setGuideOpen(false)}
+          connect={() => {
+            setGuideOpen(false)
+            link.setLive(false)
+            setDialog('connect')
+          }}
+          guestPort={
+            link.session.guestPort || (location.protocol === 'http:' && Number(location.port)) || 4174
+          }
+        />
+      )}
       {dialog === 'file' && (
         <Modal title="화면 가져오기" close={close}>
           <div className="file-menu">
@@ -537,6 +571,9 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             >
               모든 표시 지우기
             </Button>
+            <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
+              연결 가이드
+            </Button>
             <Button label="사용 방법" icon={Lightbulb} onClick={() => setDialog('help')}>
               사용 방법
             </Button>
@@ -566,7 +603,8 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       {dialog === 'help' && (
         <Modal title="사용 방법" close={close}>
           <p>
-            ① Mac에서 웹 또는 앱 조작을 시작하세요. 태블릿에서 직접 조작하다가 펜 버튼으로 화면을 고정하고, 다시 조작을 눌러 돌아갑니다.
+            ① Mac에서 웹 또는 앱 조작을 시작하세요. 태블릿에서 직접 조작하다가 펜 버튼으로 화면을 고정하고,
+            다시 조작을 눌러 돌아갑니다.
           </p>
           <p>
             ② ‘영역 옮기기’로 버튼을 감싼 뒤 드래그하세요. 빈자리는 왼쪽 위 픽셀 색으로 채웁니다. 펜과 도형은
@@ -577,8 +615,8 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             확인하세요.
           </p>
           <p>
-            ④ T3 Code 입력창을 클릭한 뒤 태블릿에서 첨부하세요. Mac의 클립보드가 바뀝니다. 채팅 전송은 직접
-            합니다.
+            ④ Mac에서 이미지를 받을 앱의 입력창을 클릭한 뒤 태블릿에서 첨부하세요. 클립보드의 내용이 이미지로
+            바뀝니다. 메시지는 직접 전송하세요.
           </p>
           <p>
             단축키는 F 패널 접기·펼치기, V 선택, M 영역 옮기기, P 펜, E 지우개, T 텍스트, ⌘Z 실행 취소, ⌘D

@@ -9,7 +9,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const jpeg = Buffer.from('/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=', 'base64')
 const tablet = { host: '192.168.1.3' }
 
-async function start(t, paste = t.mock.fn()) {
+async function start(t, paste = t.mock.fn(), listPasteTargets) {
   t.mock.method(os, 'networkInterfaces', () => ({
     lan: ['192.168.1.3', '10.0.0.2', '172.16.0.1', '172.31.0.1', '172.32.0.1',
       '127.0.0.1', '203.0.113.2', '169.254.0.1'].map(address => ({ address, family: 'IPv4' })),
@@ -19,7 +19,7 @@ async function start(t, paste = t.mock.fn()) {
       { address: '::1', family: 'IPv6' },
     ],
   }))
-  const server = createRelay({ dist: import.meta.dirname, paste })
+  const server = createRelay({ dist: import.meta.dirname, paste, listPasteTargets })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
@@ -271,4 +271,38 @@ test('정적 파일은 지정한 디렉터리 안에서만 제공한다', async 
     checkError(await call('GET /' + path), 404)
   }
   checkError(await call('GET /%zz.js'), 400)
+})
+
+test('붙여넣을 앱은 Mac에서만 선택하고, 대상이 바뀐 뒤 이전 첨부는 거부한다', async (t) => {
+  const target = { id: 'com.example.canvas', name: '다른 도구' }
+  const list = t.mock.fn(async () => [target, { id: 'com.example.hidden', name: '두 번째 앱' }])
+  const paste = t.mock.fn(async () => ({ status: 'pasted', message: '이미지 수신' }))
+  const { call, host, configure } = await start(t, paste, list)
+  const token = tabletKey(await configure(true, true))
+  const settings = { enabled: true, autoPaste: true, pasteTarget: target.id }
+  const select = (key, params = settings) =>
+    call('POST /api/session', { token: key, type: 'application/json', body: JSON.stringify(params) })
+  checkError(await call('GET /api/paste-targets', { token }), 403)
+  assert.equal(list.mock.callCount(), 0)
+  checkError(await select(host.token), 400)
+  const apps = await call('GET /api/paste-targets', { token: host.token })
+  assert.deepEqual(apps.json()[0], target)
+  checkError(await select(token), 403)
+  for (const bad of [null, {}, 'unknown', 'app;', 'a/b', 'com.example.other']) {
+    checkError(await select(host.token, { ...settings, pasteTarget: bad }), 400)
+  }
+  assert.equal(tabletKey((await select(host.token)).json()), token)
+  assert.deepEqual((await call('GET /api/status', { token })).json(), {
+    sharing: true,
+    autoPaste: true,
+    pasteTarget: target,
+  })
+  const attach = (id) =>
+    call('POST /api/attach', { token, headers: { 'X-Attachment-Target': id }, body: png, type: 'image/png' })
+  checkError(await attach('com.t3tools.t3code'), 409)
+  checkError(await attach('com.example.hidden'), 409)
+  assert.equal(paste.mock.callCount(), 0)
+  assert.equal((await attach(target.id)).status, 200)
+  assert.deepEqual(paste.mock.calls[0].arguments, [png, { autoPaste: true, target }])
+  assert.equal((await configure(false)).pasteTarget, undefined)
 })

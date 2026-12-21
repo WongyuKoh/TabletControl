@@ -4,8 +4,9 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
-import {createControl,RequestError} from './control.mjs'
+import { createControl, RequestError } from './control.mjs'
 
+const t3 = 'com.t3tools.t3code'
 const MiB = 1024 * 1024
 const contentPolicy = [
   "default-src 'self'",
@@ -175,9 +176,12 @@ async function readImage(req, limit, ...types) {
 }
 
 async function readJSON(req) {
-  const {bytes}=await readBody(req,8192,'application/json')
-  try { return JSON.parse(bytes.toString()) }
-  catch { throw new RequestError(400,'요청 내용을 확인해 주세요.') }
+  const { bytes } = await readBody(req, 8192, 'application/json')
+  try {
+    return JSON.parse(bytes.toString())
+  } catch {
+    throw new RequestError(400, '요청 내용을 확인해 주세요.')
+  }
 }
 
 async function readSettings(req) {
@@ -192,7 +196,9 @@ async function readSettings(req) {
   if (
     typeof value?.enabled !== 'boolean' ||
     typeof value?.autoPaste !== 'boolean' ||
-    Object.keys(value).length !== 2
+    (value.pasteTarget !== undefined &&
+      (typeof value.pasteTarget !== 'string' || !/^[A-Za-z0-9.-]{1,255}$/.test(value.pasteTarget))) ||
+    Object.keys(value).some((key) => !['enabled', 'autoPaste', 'pasteTarget'].includes(key))
   )
     throw invalid
   return value
@@ -204,13 +210,26 @@ export function createRelay(options) {
   return createServer(createHandler(options))
 }
 
-export function createHandler({ dist, paste, preview, guestPort, origin, lan = true, controllers = {} }) {
-  const control=createControl(controllers)
+export function createHandler({
+  dist,
+  paste,
+  listPasteTargets,
+  preview,
+  guestPort,
+  origin,
+  lan = true,
+  controllers = {},
+}) {
+  const control = createControl(controllers)
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
   let guestKey
   let autoPaste = false
+  let pasteTarget
+  let apps = new Map()
+  const destination = () => (autoPaste ? (pasteTarget?.id ?? t3) : 'clipboard')
+  const pasteSettings = () => ({ autoPaste, ...(pasteTarget && { pasteTarget }) })
   let frame
   let nextRevision = 0
   let currentRevision = 0
@@ -224,9 +243,9 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
       token: hostKey,
       urls: lan ? lanUrls(guestPort || req.socket.localPort, guestKey) : [],
       ...(guestPort ? { guestPort, origin: origin || '', pairKey: guestKey } : {}),
-      ...(control.info ? {control:control.info} : {}),
+      ...(control.info ? { control: control.info } : {}),
       enabled: Boolean(guestKey),
-      autoPaste,
+      ...pasteSettings(),
     }
   }
 
@@ -254,30 +273,51 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
     if (route === 'GET /api/session') return json(res, session(req))
     authorize(
       req,
-      ['GET /api/windows','POST /api/control','PUT /api/control','DELETE /api/control','POST /api/preview', 'POST /api/session', 'PUT /api/frame', 'DELETE /api/frame'].includes(route),
+      [
+        'GET /api/paste-targets',
+        'GET /api/windows',
+        'POST /api/control',
+        'PUT /api/control',
+        'DELETE /api/control',
+        'POST /api/preview',
+        'POST /api/session',
+        'PUT /api/frame',
+        'DELETE /api/frame',
+      ].includes(route),
     )
 
     switch (route) {
+      case 'GET /api/paste-targets': {
+        try {
+          const running = await listPasteTargets()
+          apps = new Map(running.filter((app) => app.id !== t3).map(({ id, name }) => [id, { id, name }]))
+          return json(res, [...apps.values()])
+        } catch {
+          throw new RequestError(
+            503,
+            '실행 중인 앱을 확인하지 못했습니다. 자동 붙여넣기를 끄면 Mac에 복사할 수 있습니다.',
+          )
+        }
+      }
       case 'GET /api/windows':
-        return json(res,await control.windows())
+        return json(res, await control.windows())
       case 'POST /api/control': {
-        const key=guestKey
-        const spec=await readJSON(req)
-        if(!key || key!==guestKey) throw new RequestError(409,'기기 연결을 먼저 시작하세요.')
-        const opening=control.start(spec,[req.socket.localPort,guestPort])
-        const info=await opening
+        const key = guestKey
+        const spec = await readJSON(req)
+        if (!key || key !== guestKey) throw new RequestError(409, '기기 연결을 먼저 시작하세요.')
+        const info = await control.start(spec, [req.socket.localPort, guestPort], true)
         clearFrame()
-        return json(res,info)
+        return json(res, info)
       }
       case 'PUT /api/control':
       case 'DELETE /api/control': {
-        const data=await readJSON(req)
+        const data = await readJSON(req)
         control.renew(data?.id)
-        if(req.method==='DELETE')control.stop()
+        if (req.method === 'DELETE') control.stop()
         return res.writeHead(204).end()
       }
       case 'POST /api/input': {
-        const data=await readJSON(req)
+        const data = await readJSON(req)
         authorize(req)
         await control.input(data)
         return res.writeHead(204).end()
@@ -302,6 +342,14 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
       }
       case 'POST /api/session': {
         const settings = await readSettings(req)
+        const wanted = settings.pasteTarget ?? t3
+        const selected =
+          wanted === t3
+            ? undefined
+            : (apps.get(wanted) ?? (pasteTarget?.id === wanted ? pasteTarget : undefined))
+        if (settings.enabled && wanted !== t3 && !selected)
+          throw new RequestError(400, 'Mac에서 앱 목록을 불러와 받을 앱을 선택하세요.')
+        pasteTarget = settings.enabled ? selected : undefined
         autoPaste = settings.autoPaste
         if (!settings.enabled || !guestKey) {
           clearFrame()
@@ -311,9 +359,9 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
         return json(res, session(req))
       }
       case 'GET /api/status':
-        return json(res, { sharing: Boolean(guestKey), autoPaste })
+        return json(res, { sharing: Boolean(guestKey), ...pasteSettings() })
       case 'PUT /api/frame': {
-        if(control.info||control.pending) throw new RequestError(409,'먼저 직접 조작을 종료하세요.')
+        if (control.info || control.pending) throw new RequestError(409, '먼저 직접 조작을 종료하세요.')
         const revision = ++nextRevision
         const image = await readImage(req, 15 * MiB, 'image/jpeg', 'image/png')
         // 업로드 도중 화면이 지워졌거나 더 최신 화면이 도착했다면 되살리지 않는다.
@@ -326,13 +374,13 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
         clearFrame()
         return res.writeHead(204).end()
       case 'GET /api/frame': {
-        const source=control.info?await control.frame():frame
+        const source = control.info ? await control.frame() : frame
         authorize(req)
         if (!source) return res.writeHead(204).end()
-        if(source.info) {
-          res.setHeader('X-Control-Id',source.info.id)
-          res.setHeader('X-Control-Kind',source.info.kind)
-          res.setHeader('X-Control-Device',source.info.device)
+        if (source.info) {
+          res.setHeader('X-Control-Id', source.info.id)
+          res.setHeader('X-Control-Kind', source.info.kind)
+          res.setHeader('X-Control-Device', source.info.device)
         }
         res.setHeader('ETag', source.etag)
         const tags = req.headers['if-none-match']?.split(',').map((tag) => tag.trim().replace(/^W\//, ''))
@@ -346,14 +394,22 @@ export function createHandler({ dist, paste, preview, guestPort, origin, lan = t
           res.setHeader('Retry-After', '1')
           throw new RequestError(429, '잠시 후 다시 첨부해 주세요.')
         }
+        const expected = req.headers['x-attachment-target'] ?? destination()
         attaching = true
         try {
           const { bytes } = await readImage(req, 20 * MiB, 'image/png')
           authorize(req) // 업로드 중 공유가 중단되면 태블릿의 첨부도 취소한다.
+          if (expected !== destination())
+            throw new RequestError(
+              409,
+              '이미지를 받을 앱이 바뀌었습니다. 대상 이름을 확인한 뒤 다시 첨부하세요.',
+            )
           nextAttach = performance.now() + 1000
           return json(
             res,
-            await Promise.resolve(paste(bytes, { autoPaste })).catch(() => {
+            await Promise.resolve(
+              paste(bytes, { autoPaste, ...(autoPaste && pasteTarget && { target: pasteTarget }) }),
+            ).catch(() => {
               throw new RequestError(
                 500,
                 'Mac 클립보드 복사에 실패했습니다. Mac의 로그인 상태를 확인하거나 PNG로 저장하세요.',

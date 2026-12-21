@@ -112,7 +112,7 @@ test('실행 중인 GUI 앱의 유효한 번들 ID와 이름만 중복 없이 �
       { ...app, bundleIdentifier: 'com.example.Bad; $(echo test)' },
       { ...app, bundleIdentifier: 'com.example.empty', localizedName: '  ' },
       { ...app, bundleIdentifier: 'com.example.invalid', localizedName: '앱\n이름' },
-      { ...app, bundleIdentifier: 'com.example.notes', localizedName: ' 메모 ' },
+      { ...app, activationPolicy: '0', bundleIdentifier: 'com.example.notes', localizedName: ' 메모 ' },
     ],
   })
   assert.deepEqual(await listPasteTargets(), [editor, { id: 'com.example.notes', name: '메모' }])
@@ -164,7 +164,7 @@ test('채팅 입력창이 포커스된 경우 T3 PID에 ⌘V만 보내고 명령
 
 test('선택한 일반 앱에 채팅 레이블이 없어도 포커스된 입력란의 PID에 ⌘V만 보낸다', async t => {
   const { events, command } = fakeMac(t, {
-    bundle: editor.id, field: { AXRole: 'AXTextField', AXDescription: null },
+    bundle: editor.id, policy: '0', field: { AXRole: 'AXTextField', AXDescription: null },
   })
   const target = { ...editor }
   const request = paste(png, { ...auto, target })

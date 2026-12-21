@@ -1,10 +1,10 @@
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { createHandler } from './relay.mjs'
-import { paste } from './paste.mjs'
+import { paste, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
-import {openWeb} from './web-control.mjs'
-import {openMac,listWindows} from './mac-control.mjs'
+import { openWeb } from './web-control.mjs'
+import { openMac, listWindows } from './mac-control.mjs'
 
 const port = Number(process.env.PORT || 4173),
   guestPort = Number(process.env.TABLET_PORT || 4174)
@@ -15,7 +15,16 @@ if (origin && (new URL(origin).protocol !== 'https:' || new URL(origin).origin !
   throw Error('TABLET_ORIGIN에는 경로 없이 https://호스트 이름만 입력하세요.')
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const bind = process.env.TABLET_BIND || '0.0.0.0'
-const handler = createHandler({ dist, paste, preview, guestPort, origin, controllers:{openWeb,openMac,listWindows}, lan: bind !== '127.0.0.1' })
+const handler = createHandler({
+  dist,
+  paste,
+  listPasteTargets,
+  preview,
+  guestPort,
+  origin,
+  controllers: { openWeb, openMac, listWindows },
+  lan: bind !== '127.0.0.1',
+})
 const host = createServer(handler)
 const guest = createServer(handler)
 for (const server of [host, guest])

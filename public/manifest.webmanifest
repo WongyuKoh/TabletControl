@@ -3,7 +3,7 @@
   "name": "TabletControl",
   "short_name": "TabletControl",
   "lang": "ko",
-  "description": "태블릿에서 Mac 창 이미지에 펜으로 표시하고 T3 Code에 첨부합니다.",
+  "description": "태블릿에서 웹과 앱을 조작하고, 화면에 펜으로 그린 수정안을 원하는 Mac 앱에 첨부합니다.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
