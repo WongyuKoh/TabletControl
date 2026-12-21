@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Device } from './example'
 import { request, reason, type Link } from './Link'
+import { withItems } from './layers'
 import { hydrate, uid, type Doc, type Layer } from './model'
 
 type Page = { doc: Doc; device: Device; live: boolean }
@@ -27,19 +28,36 @@ type Channel = {
 const same = (a: Page, b: Page) => a.doc === b.doc && a.device === b.device && a.live === b.live
 
 // The server normalizes optional flags and property order. A live-mode change alone is not an undo step.
+function sameLayers(a: Layer[], b: Layer[]): boolean {
+  return a === b || (a.length === b.length && a.every((layer, i) => sameLayer(layer, b[i])))
+}
+
 function sameLayer(a: Layer, b: Layer) {
-  return (Object.keys(a) as (keyof Layer)[]).every((key) => {
+  if (a === b) return true
+  return (Object.keys({ ...a, ...b }) as (keyof Layer)[]).every((key) => {
+    if (key === 'items') return sameLayers(a.items ?? [], b.items ?? [])
     if (key === 'asset') return a.asset?.src === b.asset?.src
     if (key === 'points') return JSON.stringify(a.points) === JSON.stringify(b.points)
-    return a[key] === b[key] || (a[key] === false && b[key] === undefined)
+    return (a[key] ?? false) === (b[key] ?? false)
   })
+}
+
+function allLayers(layers: Layer[]) {
+  return layers.flatMap((layer) => (layer.items ? [layer, ...layer.items] : layer))
+}
+
+export function layerAssets(layers: Layer[]) {
+  return allLayers(layers).flatMap(({ asset }) => asset ?? [])
 }
 
 export function workspaceLimit(layers: Layer[]) {
   if (layers.length > 1000) return '동기화할 수 있는 레이어는 최대 1,000개입니다.'
+  const all = allLayers(layers)
+  if (all.length - layers.length > 10000)
+    return '그리기 레이어의 항목은 총 10,000개까지 동기화할 수 있습니다.'
   let pixels = 0
   let points = 0
-  for (const { asset, points: path } of layers) {
+  for (const { asset, points: path } of all) {
     if (asset) pixels += asset.width * asset.height
     if (path) points += path.length
   }
@@ -59,22 +77,37 @@ function merge(previous: Page, local: Page, remote: Page) {
     live: local.live !== previous.live ? local.live : remote.live,
   }
   if (local.doc.layers === previous.doc.layers) return next
-  const before = new Map(previous.doc.layers.map((layer) => [layer.id, layer]))
-  const incoming = new Map(remote.doc.layers.map((layer) => [layer.id, layer]))
-  const mine = new Map(local.doc.layers.map((layer) => [layer.id, layer]))
-  const kept = previous.doc.layers.filter((layer) => mine.has(layer.id))
-  const reordered = local.doc.layers
-    .filter((layer) => before.has(layer.id))
-    .some((l, i) => kept[i]?.id !== l.id)
+  const layers = mergeLayers(previous.doc.layers, local.doc.layers, remote.doc.layers)
+  return { ...next, doc: { ...remote.doc, pristine: false, layers } }
+}
+
+function mergeLayers(previous: Layer[], local: Layer[], remote: Layer[]): Layer[] {
+  if (local === previous) return remote
+  if (remote === previous) return local
+  const before = new Map(previous.map((layer) => [layer.id, layer]))
+  const incoming = new Map(remote.map((layer) => [layer.id, layer]))
+  const mine = new Map(local.map((layer) => [layer.id, layer]))
+  const kept = previous.filter((layer) => mine.has(layer.id))
+  const reordered = local.filter((layer) => before.has(layer.id)).some((l, i) => kept[i]?.id !== l.id)
   const order = reordered ? [...mine.keys(), ...incoming.keys()] : [...incoming.keys(), ...mine.keys()]
   const layers: Layer[] = []
   for (const id of new Set(order)) {
     const layer = mine.get(id)
-    if (!layer && before.has(id)) continue
-    const chosen = layer && layer !== before.get(id) ? layer : incoming.get(id)
+    const original = before.get(id)
+    const other = incoming.get(id)
+    if (!layer && original) continue
+    if (layer && layer !== original && other && (layer.items || other.items)) {
+      // The first mark keeps its ID when a layer becomes a drawing or undo turns it back.
+      const prior = original?.items ?? (original ? [original] : [])
+      const marks = layer.items ?? [layer]
+      const items = mergeLayers(prior, marks, other.items ?? [other])
+      layers.push(sameLayers(items, marks) ? layer : withItems(layer, items))
+      continue
+    }
+    const chosen = layer && layer !== original ? layer : other
     if (chosen) layers.push(chosen)
   }
-  return { ...next, doc: { ...remote.doc, pristine: false, layers } }
+  return layers
 }
 
 export function useWorkspace(
@@ -211,12 +244,13 @@ export function useWorkspace(
       joined = update.paired
       if (host && !update.version) setLoaded(token)
       const layer = update.previewClient !== client ? (update.preview ?? undefined) : undefined
+      const previewAssets = layer ? layerAssets([layer]) : []
       if (update.version > version) {
         previewReady = false
         sent = undefined
         const base = update.baseId === baseId ? confirmed?.doc.base : update.base
         if (!base) throw Error('원본 화면을 다시 불러오는 중입니다.')
-        await hydrate([base, ...update.layers.map((l) => l.asset), layer?.asset])
+        await hydrate([base, ...layerAssets(update.layers), ...previewAssets])
         if (signal.aborted) return
         // Finishing the local gesture can commit another change. Merge it against the same revision.
         while (drawing && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 30))
@@ -231,8 +265,7 @@ export function useWorkspace(
           webControl === previous.doc.webControl &&
           sample === previous.doc.sample &&
           pristine === previous.doc.pristine &&
-          layers.length === previous.doc.layers.length &&
-          layers.every((l, i) => sameLayer(l, previous.doc.layers[i]))
+          sameLayers(layers, previous.doc.layers)
         const remote = { doc: sameDoc ? previous.doc : received, device, live }
         const next = previous ? merge(previous, current, remote) : remote
         if (
@@ -250,8 +283,8 @@ export function useWorkspace(
         current = next
         latest.current.receive(next, !previous)
         setLoaded(token)
-      } else if (layer?.asset) {
-        await hydrate([layer.asset])
+      } else if (previewAssets.length) {
+        await hydrate(previewAssets)
         if (signal.aborted) return
       }
       previewVersion = update.previewVersion
