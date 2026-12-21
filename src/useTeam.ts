@@ -43,9 +43,16 @@ export function useTeam(
   const [networkError, setNetworkError] = useState('')
   const [saving, setSaving] = useState(false)
   const [revision, refresh] = useState(0)
-  const current = useRef({ doc, device, enter, token, notify })
-  current.current = { doc, device, enter, token, notify }
+  const { live, participant } = link
+  const current = useRef({ doc, device, enter, token, notify, live })
+  current.current = { doc, device, enter, token, notify, live }
   const active = room?.token === token && room.base === doc.base ? room : undefined
+  const unsaved = !!active && (saving || active.mine.layers !== doc.layers)
+  const visited = useRef('')
+  // Returning to the live feed is an explicit choice. Only follow the initial invitation.
+  useEffect(() => {
+    if (!live) visited.current = participant?.id ?? ''
+  }, [live, participant?.id])
 
   function leave() {
     setRoom(undefined)
@@ -72,6 +79,24 @@ export function useTeam(
           await request('team', token, 'GET', undefined, undefined, signal)
         ).json()
         if (signal.aborted) return
+        const draft = current.current.doc
+        if (
+          participant &&
+          state.self === participant.id &&
+          state.board &&
+          !active &&
+          current.current.live &&
+          visited.current !== state.self &&
+          (draft.pristine || draft.syncedLayer === state.board.id + '/' + state.self)
+        ) {
+          visited.current = state.self
+          try {
+            await loadBoard(state, signal, draft)
+          } catch (e) {
+            if (!signal.aborted && current.current.live) current.current.notify(reason(e))
+          }
+          if (signal.aborted) return
+        }
         setSummary((prev) => (JSON.stringify(prev) === JSON.stringify(state) ? prev : state))
         if (active) {
           if (state.board?.id !== active.id) {
@@ -134,7 +159,7 @@ export function useTeam(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [token, active, revision])
+  }, [token, active, revision, participant?.id])
 
   // Coalesce fast edits. Serialize saves and compare the per-user version on the server.
   useEffect(() => {
@@ -168,18 +193,23 @@ export function useTeam(
     setHidden([])
     setOthers(new Map())
     setFailure('')
-    enter({ base, name: state.board.name, layers: mine.layers }, state.board.device)
+    current.current.enter({ base, name: state.board.name, layers: mine.layers }, state.board.device)
     link.setLive(false)
   }
-  async function join() {
-    const state: Summary = await (await request('team', token)).json()
+  async function loadBoard(state: Summary, signal?: AbortSignal, draft?: Doc) {
     if (!state.board) throw Error('공동 편집이 종료되었습니다.')
     const [base, mine] = await Promise.all([
-      request('board?id=' + state.board.id, token).then((r) => r.json()) as Promise<Picture>,
-      readGroup(token, state.board.id, state.self),
+      request('board?id=' + state.board.id, token, 'GET', undefined, undefined, signal).then((r) =>
+        r.json(),
+      ) as Promise<Picture>,
+      readGroup(token, state.board.id, state.self, signal),
     ])
     await hydrate([base])
+    if (signal?.aborted || (draft && (!current.current.live || current.current.doc !== draft))) return
     open(state, base, mine)
+  }
+  async function join() {
+    await loadBoard(await (await request('team', token)).json())
   }
   async function start() {
     const state: Summary = await (
@@ -243,7 +273,9 @@ export function useTeam(
     join,
     stop,
     leave,
-    unsaved: !!active && (saving || active.mine.layers !== doc.layers),
+    unsaved,
+    // Never resume over private work or a local change that has not reached this participant's layer.
+    syncedLayer: active && participant && !unsaved ? active.id + '/' + participant.id : undefined,
     error: failure || networkError,
     retry: () => {
       setFailure('')

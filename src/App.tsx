@@ -130,7 +130,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   const file = useRef<HTMLInputElement>(null)
   const adding = useRef(false)
   const [saved, setSaved] = useState(true)
-  const dirty = useRef(!initial.doc.sample || initial.doc.pristine !== true)
+  const dirty = useRef(false)
   const team = useTeam(
     link,
     doc,
@@ -155,24 +155,25 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     if (!dirty.current) return
     setSaved(false)
     const timer = setTimeout(() => {
-      save(doc)
+      save(doc, team.syncedLayer)
         .then(() => setSaved(true))
         .catch(() => notify('자동 저장에 실패했습니다. PNG로 저장하세요.'))
     }, 250)
     return () => clearTimeout(timer)
-  }, [doc])
+  }, [doc, team.syncedLayer])
   useEffect(() => {
     const handler = () => {
-      if (document.visibilityState === 'hidden' && dirty.current) void save(doc).catch(() => {})
+      if (document.visibilityState === 'hidden' && dirty.current)
+        void save(doc, team.syncedLayer).catch(() => {})
     }
     document.addEventListener('visibilitychange', handler)
     return () => document.removeEventListener('visibilitychange', handler)
-  }, [doc])
+  }, [doc, team.syncedLayer])
   function commit(next: Doc, id?: string, frame = device, merge = false) {
     dirty.current = true
     setHistory((prev) => ({
       back: merge ? prev.back : [...prev.back, prev.current].slice(-70),
-      current: { doc: { ...next, pristine: false }, device: frame },
+      current: { doc: { ...next, pristine: false, syncedLayer: undefined }, device: frame },
       forward: [],
     }))
     select(id)

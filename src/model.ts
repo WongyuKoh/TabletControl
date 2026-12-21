@@ -36,7 +36,14 @@ export type Layer = Rect &
     originalW: number
     originalH: number
   }
-export type Doc = { name: string; base: Picture; layers: Layer[]; sample?: boolean; pristine?: boolean }
+export type Doc = {
+  name: string
+  base: Picture
+  layers: Layer[]
+  sample?: boolean
+  pristine?: boolean
+  syncedLayer?: string
+}
 export const defaults: Ink = { color: '#ff535e', size: 8, opacity: 1, fill: false, pressure: true }
 export const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36)
 export const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -326,11 +333,11 @@ function database() {
     open.onerror = () => reject(open.error)
   })
 }
-export async function save(doc: Doc) {
+export async function save(doc: Doc, syncedLayer?: string) {
   const db = await database()
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction('work', 'readwrite')
-    tx.objectStore('work').put(doc, 'current')
+    tx.objectStore('work').put({ ...doc, syncedLayer }, 'current')
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error)
     db.close()
