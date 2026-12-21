@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
-import { parseEvent } from './control.mjs'
+import { parseEvent, RequestError } from './control.mjs'
 import { deviceOptions, previewSpec } from './preview.mjs'
 
 const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
@@ -144,30 +147,55 @@ async function drag(page, cdp, touch, x, y, toX, toY, duration) {
   }
 }
 
-// 페이지 안에서 실행한다. 실제 복사·붙여넣기 명령은 Mac 클립보드에 접근하므로 보내지 않는다.
-function editClipboard({ key, text }) {
-  let doc = document
-  let element = doc.activeElement
+const run = promisify(execFile)
+const clipboardScript = fileURLToPath(new URL('./read-clipboard.js', import.meta.url))
+
+async function readMacClipboard(since) {
+  if (process.platform !== 'darwin') return { change: 'local' }
+  const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', clipboardScript, since ?? 'read'], {
+    timeout: 5000,
+    maxBuffer: 21 * 1024 * 1024,
+  })
+  return JSON.parse(stdout)
+}
+
+// 붙여넣기를 누른 시점의 입력 대상을 유지한다. 클립보드를 읽는 동안 다른 곳으로 이동할 수 있다.
+function focusedElement() {
+  let element = document.activeElement
   while (element) {
     if (element.shadowRoot?.activeElement) element = element.shadowRoot.activeElement
-    else if (element.tagName === 'IFRAME' && element.contentDocument) {
-      doc = element.contentDocument
-      element = doc.activeElement
-    } else break
+    else if (element.tagName === 'IFRAME' && element.contentDocument)
+      element = element.contentDocument.activeElement
+    else break
   }
-  if (!element || (key !== 'paste' && element.type === 'password')) return
+  return element
+}
+
+// 페이지에 클립보드 권한을 부여하지 않고 사용자가 요청한 편집 이벤트만 전달한다.
+function editClipboard(element, { key, text, png }) {
+  if (!element?.isConnected || (key === 'paste' && !element.matches(':focus'))) return false
+  if (key !== 'paste' && element.type === 'password') return
+  const doc = element.ownerDocument
   const clipboardData = new DataTransfer()
-  if (key === 'paste') clipboardData.setData('text/plain', text)
+  if (png) {
+    const binary = atob(png)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+    clipboardData.items.add(new File([bytes], 'image.png', { type: 'image/png' }))
+  } else if (key === 'paste') clipboardData.setData('text/plain', text)
   const event = new ClipboardEvent(key, { clipboardData, bubbles: true, cancelable: true, composed: true })
   if (!element.dispatchEvent(event)) {
     // 자체 편집기가 기본 동작을 취소했다면 직접 제공한 일반 텍스트만 사용한다.
     if (key !== 'paste') return clipboardData.getData('text/plain')
-    return
+    return true
   }
   // value를 직접 바꾸지 않아야 입력 이벤트와 실행 취소 기록이 유지된다.
   if (key === 'paste') {
-    doc.execCommand('insertText', false, text)
-    return
+    if (!element.matches(':focus')) return false
+    if (png) {
+      if (element.isContentEditable) doc.execCommand('insertImage', false, 'data:image/png;base64,' + png)
+    } else doc.execCommand('insertText', false, text)
+    return true
   }
   const selected =
     element.selectionStart != null
@@ -182,12 +210,47 @@ async function shortcut(page, key, clipboard) {
   if (key === 'selectAll') return page.keyboard.press('ControlOrMeta+a')
   if (key === 'undo') return page.keyboard.press('ControlOrMeta+z')
   if (key === 'redo') return page.keyboard.press('ControlOrMeta+Shift+z')
-  if (key === 'paste' && !clipboard.text) return
-  const copied = await page.evaluate(editClipboard, {
-    key,
-    text: key === 'paste' ? clipboard.text : undefined,
-  })
-  if (typeof copied === 'string' && copied) clipboard.text = copied
+  const target = await page.evaluateHandle(focusedElement)
+  try {
+    if (key !== 'paste') {
+      const copied = await target.evaluate(editClipboard, { key })
+      if (typeof copied === 'string' && copied) {
+        clipboard.text = copied
+        // 웹 복사본은 이 세션에만 둔다. Mac에서 이후에 복사한 경우에만 우선순위가 바뀐다.
+        clipboard.change = await clipboard.read('mark').then(
+          (item) => item.change,
+          () => undefined,
+        )
+      }
+      return
+    }
+    const editable = await target.evaluate((el) => {
+      if (!el || el.matches(':disabled,[readonly],[aria-readonly="true"]')) return false
+      if (el.tagName === 'INPUT')
+        return ['text', 'password', 'tel', 'url', 'email', 'search', 'number'].includes(el.type)
+      return el.isContentEditable || el.matches('textarea,[role="textbox"],canvas')
+    })
+    if (!editable) throw new RequestError(409, '붙여넣을 입력란을 먼저 선택하세요.')
+    // 변경 번호를 얻지 못한 경우 이전 Mac 내용을 웹에서 방금 복사한 글보다 우선하지 않는다.
+    let text = clipboard.text,
+      png
+    if (!text || clipboard.change !== undefined) {
+      const item = await clipboard.read(clipboard.change).catch(() => {
+        throw new RequestError(409, 'Mac 클립보드를 읽지 못했습니다. 복사한 뒤 다시 시도하세요.')
+      })
+      if (!text || clipboard.change !== item.change) {
+        clipboard.text = ''
+        clipboard.change = undefined
+        text = item.text
+        png = item.png
+      }
+    }
+    if (!text && !png) throw new RequestError(409, 'Mac에서 텍스트나 이미지를 복사한 뒤 붙여넣으세요.')
+    if (!(await target.evaluate(editClipboard, { key, text, png })))
+      throw new RequestError(409, '입력란이 바뀌었습니다. 다시 선택한 뒤 붙여넣으세요.')
+  } finally {
+    await target.dispose()
+  }
 }
 
 async function dispatch(page, cdp, touch, event) {
@@ -222,12 +285,12 @@ async function dispatch(page, cdp, touch, event) {
   throw Error()
 }
 
-export async function openWeb(input, blockedPorts) {
+export async function openWeb(input, blockedPorts, readClipboard = readMacClipboard) {
   const { url, target, port, options } = webSpec(input, blockedPorts)
   const { origin } = target
   const address = target.hostname + ':' + port
   const socket = target.protocol === 'https:' ? 'wss:' : 'ws:'
-  const clipboard = { text: '' }
+  const clipboard = { text: '', read: readClipboard }
   let browser
   let page
   let closing
@@ -298,7 +361,8 @@ export async function openWeb(input, blockedPorts) {
             return
           }
           await dispatch(page, cdp, current.hasTouch, event)
-        } catch {
+        } catch (error) {
+          if (error instanceof RequestError && error.status === 409) throw error
           throw Error('웹 입력을 처리하지 못했습니다.')
         }
       },

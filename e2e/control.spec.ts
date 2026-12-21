@@ -16,11 +16,13 @@ const picture = readFileSync('src/alpine.jpg')
 let host: Server, guest: Server, site: Server, admin: string, client: string, local: string
 let events: Record<string, any>[], webState: { clicks: number; text: string; scroll: number }
 let frameUnavailable = false
+let macClipboard: { change: string; text?: string }
 let deliveries: Array<{ autoPaste: boolean; target?: { id: string; name: string } }>
 let shutdown: (() => Promise<void>) | undefined
 
 test.beforeEach(async ({ page, request }) => {
   frameUnavailable = false
+  macClipboard = { change: '0' }
   deliveries = []
   events = []
   webState = { clicks: 0, text: '', scroll: 0 }
@@ -48,7 +50,9 @@ test.beforeEach(async ({ page, request }) => {
       },
       openWeb: async (spec: unknown, ports: number[]) => {
         const { openWeb } = await import('../server/web-control.mjs')
-        const adapter = await openWeb(spec, ports)
+        const adapter = await openWeb(spec, ports, async (since: string | undefined) =>
+          since === 'mark' || since === macClipboard.change ? { change: macClipboard.change } : macClipboard,
+        )
         shutdown = () => adapter.close()
         return adapter
       },
@@ -309,6 +313,36 @@ test('일시적인 화면 오류에는 원격 입력을 잠그고 입력 중이�
   await expect(field).toHaveValue('유지할 문구')
   await button(t, '글자 입력').click()
   await expect.poll(() => events).toEqual([{ type: 'text', text: '유지할 문구' }])
+  await button(page, '조작 종료').click()
+  await t.close()
+})
+
+test('Mac에서 복사한 내용을 조작 화면에 단축키와 태블릿 버튼으로 붙여넣는다', async ({ page, context }) => {
+  await page.getByLabel('localhost 웹 주소').fill(local)
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const t = await context.newPage()
+  await t.goto(client)
+  const screen = t.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const rect = (await screen.boundingBox())!
+  await screen.click({ position: { x: rect.width / 2, y: rect.height * 0.375 } })
+  macClipboard = { change: '1', text: 'Mac에서 복사' }
+  await t.keyboard.press('Meta+v')
+  await expect.poll(() => webState.text).toBe('Mac에서 복사')
+  await t.keyboard.press('Control+a')
+  await t.keyboard.press('Control+c')
+  await t.keyboard.press('ArrowRight')
+  await t.keyboard.press('Control+v')
+  await expect.poll(() => webState.text).toBe('Mac에서 복사Mac에서 복사')
+  macClipboard = { change: '2', text: '새 글' }
+  await button(t, '전체 선택').click()
+  await button(t, '붙여넣기').click()
+  await expect.poll(() => webState.text).toBe('새 글')
+  await button(t, '패널 접기').click()
+  macClipboard = { change: '3', text: ' 추가' }
+  await button(t, '붙여넣기').click()
+  await expect.poll(() => webState.text).toBe('새 글 추가')
   await button(page, '조작 종료').click()
   await t.close()
 })

@@ -35,6 +35,7 @@ type PasteTarget = { id: string; name: string }
 const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
 interface Session {
   participant?: { id: string; name: string }
+  desktop?: boolean
   output?: Output
   pasteTarget?: PasteTarget
   control?: Target
@@ -105,6 +106,7 @@ async function getSession(key: string) {
     ...empty,
     token: key,
     participant: status.participant,
+    desktop: status.desktop,
     autoPaste: status.autoPaste ?? false,
     pasteTarget: status.pasteTarget,
     output: status.output,
@@ -220,7 +222,9 @@ export function useLink(notify: (s: string) => void) {
           (prev.autoPaste === (status.autoPaste ?? false) &&
             prev.pasteTarget?.id === status.pasteTarget?.id &&
             prev.pasteTarget?.name === status.pasteTarget?.name &&
-            prev.output?.session === status.output?.session)
+            prev.output?.session === status.output?.session &&
+            prev.output?.id === status.output?.id &&
+            prev.output?.name === status.output?.name)
             ? prev
             : {
                 ...prev,
@@ -568,8 +572,8 @@ export function Connection({
               )}
               {!s.enabled ? (
                 <p>
-                  연결한 태블릿에서 Mac 클립보드로 이미지를 보낼 수 있습니다. 조작을 시작하면 선택한 웹이나
-                  앱에 입력할 수 있으니 신뢰하는 기기만 연결하세요.
+                  연결한 태블릿은 Mac 클립보드로 이미지를 보내거나 조작 중인 웹과 앱에 Mac에서 복사한 내용을
+                  붙여넣을 수 있습니다. 신뢰하는 기기만 연결하세요.
                 </p>
               ) : (
                 <>

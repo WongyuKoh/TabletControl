@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { describe, test } from 'node:test'
 import { openWeb } from '../server/web-control.mjs'
@@ -17,7 +18,13 @@ async function serve(t, handler, sockets = []) {
 }
 
 // 브라우저의 DOM이나 디버그 포트를 노출하지 않고 테스트 페이지가 관찰한 이벤트만 받는다.
-async function app(t, device, html, { request, blockedPorts = [], sockets } = {}) {
+const emptyClipboard = async () => ({ change: '0' })
+async function app(
+  t,
+  device,
+  html,
+  { request, blockedPorts = [], sockets, readClipboard = emptyClipboard } = {},
+) {
   const events = []
   const url = await serve(
     t,
@@ -37,7 +44,7 @@ async function app(t, device, html, { request, blockedPorts = [], sockets } = {}
     },
     sockets,
   )
-  const web = await openWeb({ url, device }, blockedPorts)
+  const web = await openWeb({ url, device }, blockedPorts, readClipboard)
   t.after(() => web.close())
   async function take(name) {
     const index = () => events.findIndex(([type]) => type === name)
@@ -74,6 +81,49 @@ test('잘못된 URL과 기기, 관리·태블릿 포트와 기본 포트를 Chro
   }
   await assert.rejects(openWeb({ url: 'http://localhost:3000', device: 'unknown' }, []), /기기/)
 })
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+test(
+  'Mac 전용 테스트 보드에서 변경 번호, 원문 공백과 PNG·TIFF를 읽는다',
+  { skip: process.platform !== 'darwin' },
+  () => {
+    const source = readFileSync(new URL('../server/read-clipboard.js', import.meta.url), 'utf8')
+    const script =
+      source.split('function run(')[0] +
+      `
+    function run() {
+      const board = $.NSPasteboard.pasteboardWithUniqueName
+      try {
+        board.clearContents
+        board.setStringForType($(' 한글 👋\\n두 줄\\n '), $.NSPasteboardTypeString)
+        const mark = snapshot(board, 'mark')
+        const unchanged = snapshot(board, mark.change)
+        const text = snapshot(board, 'read')
+        board.clearContents
+        const data = $.NSData.alloc.initWithBase64EncodedStringOptions($('${png}'), 0)
+        board.setDataForType(data, $.NSPasteboardTypePNG)
+        const image = snapshot(board, mark.change)
+        board.clearContents
+        board.setDataForType($.NSBitmapImageRep.imageRepWithData(data).TIFFRepresentation, $.NSPasteboardTypeTIFF)
+        const tiff = snapshot(board, image.change)
+        return JSON.stringify({ mark, unchanged, text, image, tiff })
+      } finally { board.releaseGlobally }
+    }
+  `
+    const { mark, unchanged, text, image, tiff } = JSON.parse(
+      execFileSync('/usr/bin/osascript', ['-l', 'JavaScript'], {
+        input: script,
+        encoding: 'utf8',
+        timeout: 5000,
+      }),
+    )
+    assert.deepEqual(Object.keys(mark), ['change'])
+    assert.deepEqual(unchanged, mark)
+    assert.equal(text.text, ' 한글 👋\n두 줄\n ')
+    assert.equal(image.png, png)
+    assert.ok(tiff.png.startsWith('iVBORw0KGgo'))
+  },
+)
 
 const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: !chrome }, () => {
@@ -256,9 +306,98 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await first.web.input({ type: 'key', key: 'Escape' })
     assert.deepEqual(await first.take('value'), ['편집기 복사'])
     const second = await app(t, 'web', field)
-    await second.web.input({ type: 'shortcut', key: 'paste' })
+    await assert.rejects(second.web.input({ type: 'shortcut', key: 'paste' }), /복사한 뒤/)
     await second.web.input({ type: 'key', key: 'Escape' })
     assert.deepEqual(await second.take('value'), ['메모'])
+  })
+
+  test('명시적 붙여넣기로만 Mac과 웹 중 최근 복사한 내용을 전달하고 Mac 변경과 오류를 처리한다', async (t) => {
+    const initial = '  맥에서\n복사 👋\n'
+    let item = { change: '1', text: initial }
+    const calls = []
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `
+      <textarea>웹</textarea>
+      <script>
+        const box = document.querySelector('textarea')
+        box.focus()
+        let previous = box.value
+        box.oninput = () => {
+          if (previous !== box.value) report('input', box.value)
+          previous = box.value
+        }
+        box.onpaste = e => {
+          const file = e.clipboardData.files[0]
+          if (file) {
+            e.preventDefault()
+            report('image', file.type, file.size)
+          }
+        }
+      </script>`,
+      {
+        async readClipboard(since) {
+          calls.push(since)
+          if (!item) throw Error('내부 진단 정보')
+          if (since === 'mark' || item.change === since) return { change: item.change }
+          return item
+        },
+      },
+    )
+    const shortcut = (key) => web.input({ type: 'shortcut', key })
+    await web.frame()
+    await shortcut('selectAll')
+    assert.deepEqual(calls, [])
+    await shortcut('paste')
+    assert.deepEqual(await take('input'), [initial])
+    await shortcut('selectAll')
+    await web.input({ type: 'text', text: '웹 복사' })
+    assert.deepEqual(await take('input'), ['웹 복사'])
+    await shortcut('selectAll')
+    await shortcut('copy')
+    await web.input({ type: 'key', key: 'ArrowRight' })
+    await shortcut('paste')
+    assert.deepEqual(await take('input'), ['웹 복사웹 복사'])
+    assert.deepEqual(calls, [undefined, 'mark', '1'])
+    item = { change: '2', text: '새 Mac 복사' }
+    await shortcut('selectAll')
+    await shortcut('paste')
+    assert.deepEqual(await take('input'), ['새 Mac 복사'])
+    item = { change: '3', png }
+    await shortcut('paste')
+    assert.deepEqual(await take('image'), ['image/png', Buffer.from(png, 'base64').length])
+    item = { change: '4' }
+    await assert.rejects(shortcut('paste'), /복사한 뒤/)
+    item = undefined
+    await assert.rejects(shortcut('paste'), {
+      message: 'Mac 클립보드를 읽지 못했습니다. 복사한 뒤 다시 시도하세요.',
+    })
+  })
+
+  test('입력 대상을 고르기 전에는 Mac 클립보드를 읽지 않으며 읽는 중 포커스가 바뀌어도 전달하지 않는다', async (t) => {
+    const read = t.mock.fn(async () => {
+      await web.input({ type: 'key', key: 'Tab' })
+      return { change: '2', text: '전달 금지' }
+    })
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `
+      <input><input><script>
+        let pasted = false
+        onpaste = () => pasted = true
+        onkeydown = e => { if (e.key === 'Escape') report('paste', pasted) }
+      </script>`,
+      { readClipboard: read },
+    )
+    const paste = () => web.input({ type: 'shortcut', key: 'paste' })
+    await assert.rejects(paste(), /입력란/)
+    assert.equal(read.mock.callCount(), 0)
+    await web.input({ type: 'key', key: 'Tab' })
+    await assert.rejects(paste(), /바뀌었습니다/)
+    await web.input({ type: 'key', key: 'Escape' })
+    assert.deepEqual(await take('paste'), [false])
   })
 
   test('휴대폰의 축소된 페이지에서 CSS 픽셀로 스크롤하고 현재 화면을 터치한다', async (t) => {

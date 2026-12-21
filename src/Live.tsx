@@ -454,6 +454,10 @@ export function useLive(
     ['undo', '실행 취소', Undo2],
     ['redo', '다시 실행', Redo2],
   ] as const
+  function runShortcut(key: (typeof shortcuts)[number][0]) {
+    void send({ type: 'shortcut', key })
+    screen.current?.focus({ preventScroll: true })
+  }
   const toolButtons = target && !changed && (
     <div className="remote-tools">
       {web && <div className="remote-nav">{nav}</div>}
@@ -471,6 +475,15 @@ export function useLive(
           <span>{label}</span>
         </Button>
       ))}
+      <Button
+        className="dock-paste"
+        label="붙여넣기"
+        icon={ClipboardPaste}
+        disabled={!controls}
+        onClick={() => runShortcut('paste')}
+      >
+        <span>붙여넣기</span>
+      </Button>
       <Button label="키보드" active={keyboard} icon={Keyboard} onClick={() => setKeyboard(!keyboard)}>
         <span>키보드</span>
       </Button>
@@ -603,10 +616,7 @@ export function useLive(
                   label={label}
                   disabled={!controls}
                   icon={Icon}
-                  onClick={() => {
-                    void send({ type: 'shortcut', key })
-                    screen.current?.focus({ preventScroll: true })
-                  }}
+                  onClick={() => runShortcut(key)}
                 >
                   {label}
                 </Button>
@@ -614,7 +624,7 @@ export function useLive(
             </div>
             <p className="tip">
               {web
-                ? '복사한 텍스트는 이 웹 조작 세션 안에서 붙여넣을 수 있습니다.'
+                ? '입력란을 누르고 ⌘V 또는 Ctrl+V로 Mac이나 이 웹 화면에서 마지막으로 복사한 내용을 붙여넣으세요.'
                 : '복사와 붙여넣기는 Mac 클립보드를 사용합니다.'}
             </p>
           </div>

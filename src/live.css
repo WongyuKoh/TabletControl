@@ -92,6 +92,9 @@
 .remote-panel .remote-tools .action:last-child {
   grid-column: 1/-1;
 }
+.remote-panel .dock-paste {
+  display: none;
+}
 .remote-dock {
   display: flex;
   flex-direction: column;
