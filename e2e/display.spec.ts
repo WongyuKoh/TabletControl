@@ -80,6 +80,28 @@ test.afterEach(() => {
   tablet.close()
 })
 
+test('좁은 창에서도 화면 설정이 보이고 미연결 태블릿의 바로가기는 Mac 연결을 안내한다', async ({ page }) => {
+  const path = '/?settings=display'
+  const settings = page.getByRole('dialog', { name: '화면 설정' })
+  await page.goto(admin + path)
+  await expect(settings.getByRole('button', { name: '3번 모니터 선택' })).toBeVisible()
+  expect(active).toBeUndefined()
+  await settings.getByRole('button', { name: '닫기' }).click()
+  const button = btn(page, '화면 설정')
+  for (const width of [390, 600, 820]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect(button.getByText('화면 설정')).toBeVisible()
+    await expect(button).toBeInViewport({ ratio: 1 })
+  }
+  await button.click()
+  await expect(settings).toBeVisible()
+  await page.goto(guest + path)
+  await expect(settings.getByRole('button', { name: 'Mac 연결' })).toBeVisible()
+  await expect(settings.getByRole('button', { name: '모니터에 표시' })).toHaveCount(0)
+  await settings.getByRole('button', { name: '닫기' }).click()
+  await expect(button.getByText('화면 설정')).toBeVisible()
+})
+
 test('선택한 모니터에 조작 화면과 펜을 떼기 전 획을 표시하고 일시 정지·재개·종료', async ({
   page,
   context,

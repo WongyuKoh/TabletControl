@@ -32,7 +32,7 @@ const headers = (output, n, source = 'a') => ({
   'x-display-sequence': String(n),
 })
 
-test('Mac에서만 모니터를 시작·전환·종료하고 태블릿에서만 화면을 보낸다', async (t) => {
+test('Mac과 연결한 메인 태블릿에서 모니터를 설정하고 태블릿에서만 화면을 보낸다', async (t) => {
   const displays = devices(t)
   const server = createRelay({ displays, guestPort: 1, lan: false })
   server.listen(0, '127.0.0.1')
@@ -54,18 +54,21 @@ test('Mac에서만 모니터를 시작·전환·종료하고 태블릿에서만 
   const config = (enabled) => call('session', token, 'POST', { enabled, autoPaste: false })
   assert.equal((await call('display', token, 'POST', { id: 4 })).status, 409)
   const { pairKey: key } = await (await config(true)).json()
+  const invite = await (await call('invitations', token, 'POST', { name: '참여자' })).json()
   for (const [path, method, body] of [
     ['displays', 'GET'],
     ['display', 'POST', { id: 4 }],
     ['display', 'DELETE', { session: 'abc' }],
   ]) {
-    assert.equal((await call(path, key, method, body)).status, 403)
+    assert.equal((await call(path, 'invalid', method, body)).status, 401)
+    assert.equal((await call(path, invite.key, method, body)).status, 403)
   }
   assert.equal(displays.listDisplays.mock.callCount(), 0)
   assert.deepEqual(await (await call('displays', token)).json(), screens)
+  assert.deepEqual(await (await call('displays', key)).json(), screens)
   assert.equal((await call('display', token, 'POST', { id: '4' })).status, 400)
   assert.equal((await call('display', token, 'POST', { id: 12 })).status, 409)
-  const output = await (await call('display', token, 'POST', { id: 4 })).json()
+  const output = await (await call('display', key, 'POST', { id: 4 })).json()
   assert.equal(output.name, screens[1].name)
   assert.ok(output.session)
   const win = displays.opened[0]
@@ -96,11 +99,12 @@ test('Mac에서만 모니터를 시작·전환·종료하고 태블릿에서만 
   assert.notEqual(output.session, next.session)
   assert.equal((await call('display-frame', key, 'PUT', jpg, headers(output, 8))).status, 409)
   assert.equal((await call('display', token, 'DELETE', { session: output.session })).status, 409)
-  assert.equal((await call('display', token, 'DELETE', { session: next.session })).status, 204)
+  assert.equal((await call('display', key, 'DELETE', { session: next.session })).status, 204)
   assert.equal(displays.opened[1].close.mock.callCount(), 1)
   assert.equal((await (await call('status', key)).json()).output, undefined)
   await call('display', token, 'POST', { id: 1 })
   await config(false)
+  assert.equal((await call('displays', key)).status, 401)
   assert.equal(displays.opened[2].close.mock.callCount(), 1)
   assert.equal((await call('display-frame', key, 'PUT', jpg, headers(output, 10))).status, 401)
 })

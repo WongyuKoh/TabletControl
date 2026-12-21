@@ -74,10 +74,27 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
   const link = useLink(notify)
-  const [displayOpen, setDisplayOpen] = useState(false)
+  const [displayRequested, setDisplayOpen] = useState(
+    () => new URLSearchParams(location.search).get('settings') === 'display',
+  )
+  const displayOpen = displayRequested && !link.participant
   function displaySettings() {
     setDisplayOpen(true)
   }
+  const displayControls = !link.participant && (
+    <>
+      <Button
+        label="화면 설정"
+        icon={Monitor}
+        onClick={displaySettings}
+        className={'output-settings ' + (link.session.output ? 'output-on' : '')}
+        title={link.session.output ? '화면 설정 · ' + link.session.output.name : '화면 설정'}
+      >
+        <span>화면 설정</span>
+      </Button>
+      <ProjectionButton projection={link.projection} />
+    </>
+  )
   const [guideOpen, setGuideOpen] = useState(false)
   function guide() {
     setGuideOpen(true)
@@ -475,19 +492,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         <Button label="연결 가이드" className="guide-button" icon={BookOpen} onClick={guide}>
           <span>연결 가이드</span>
         </Button>
-        {link.host ? (
-          <Button
-            label="화면 설정"
-            icon={Monitor}
-            onClick={displaySettings}
-            className={'output-settings ' + (link.session.output ? 'output-on' : '')}
-            title={link.session.output ? '화면 설정 · ' + link.session.output.name : '화면 설정'}
-          >
-            <span>화면 설정</span>
-          </Button>
-        ) : (
-          <ProjectionButton projection={link.projection} />
-        )}
+        {!link.live && displayControls}
         {link.session.enabled &&
           (link.lastControl || (link.session.control && !link.session.control.viewOnly) ? (
             <Button
@@ -665,7 +670,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         </button>
       )}
       {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide, displaySettings }} />}
-      {link.live && <Live {...{ link, capture, guide }} team={team} />}
+      {link.live && <Live {...{ link, capture, guide, team, displayControls }} />}
       {dialog === 'team' && (
         <TeamDialog link={link} team={team} close={close} connect={() => setDialog('connect')} />
       )}
@@ -705,7 +710,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           )}
         </Modal>
       )}
-      {displayOpen && link.host && (
+      {displayOpen && (
         <DisplaySettings
           token={link.session.token}
           host={link.host}
@@ -776,7 +781,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
               연결 가이드
             </Button>
-            {link.host && (
+            {!link.participant && (
               <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
                 화면 설정
               </Button>

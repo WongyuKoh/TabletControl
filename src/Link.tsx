@@ -940,7 +940,12 @@ export function Connection({
               </>
             )}
           </p>
-          <div className="row">
+          <div className="row connection-actions">
+            {!link.participant && (
+              <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                화면 설정
+              </Button>
+            )}
             <Button
               label="연결 끊기"
               icon={Unplug}

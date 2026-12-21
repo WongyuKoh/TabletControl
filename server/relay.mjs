@@ -302,9 +302,6 @@ export function createHandler({
         'POST /api/invitations',
         'DELETE /api/invitations',
         'POST /api/choose-app',
-        'GET /api/displays',
-        'POST /api/display',
-        'DELETE /api/display',
         'GET /api/paste-targets',
         'GET /api/windows',
         'POST /api/control',
@@ -379,16 +376,17 @@ export function createHandler({
           attaching = false
         }
       }
-      case 'GET /api/displays':
-        return json(res, await display.list())
+      case 'GET /api/displays': {
+        const screens = await display.list()
+        authorize(req)
+        return json(res, screens)
+      }
       case 'POST /api/display': {
-        const key = guestKey
-        const data = await readJSON(req)
-        if (!key || guestKey !== key) throw new RequestError(409, '태블릿 연결을 먼저 시작하세요.')
+        const data = await readShared()
         return json(res, await display.open(data?.id))
       }
       case 'DELETE /api/display': {
-        const data = await readJSON(req)
+        const data = await readShared()
         if (!data?.session) throw new RequestError(400, '모니터 표시 상태를 확인하세요.')
         await display.stop(data.session)
         return res.writeHead(204).end()

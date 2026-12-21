@@ -25,7 +25,6 @@ import { Button } from './controls'
 import { request, reason, type Link, type Capture, type Target } from './Link'
 import { devices, type Device } from './example'
 import { clamp, decode } from './model'
-import { ProjectionButton } from './Projection'
 import type { Team } from './useTeam'
 import './live.css'
 
@@ -158,7 +157,7 @@ type Gesture = {
 // The rendered image can have letterboxing on either axis. Only its content accepts taps.
 function Remote({
   collaboration,
-  projection,
+  displayControls,
   frame,
   token,
   refresh,
@@ -168,7 +167,7 @@ function Remote({
   offline,
 }: {
   collaboration: React.ReactNode
-  projection: Link['projection']
+  displayControls: React.ReactNode
   frame: Shot
   token: string
   refresh: () => void
@@ -308,8 +307,8 @@ function Remote({
           {web ? <Globe size={19} /> : <Monitor size={19} />}
           <strong>{target ? '조작 모드' : '보기 전용'}</strong>
           {target && <span>{web ? devices[target.device].title : 'Mac 앱'}</span>}
-          <ProjectionButton projection={projection} />
         </div>
+        {displayControls}
         {collaboration}
         <button onClick={exit} disabled={busy}>
           편집기로 돌아가기
@@ -433,11 +432,13 @@ export function Live({
   capture,
   guide,
   team,
+  displayControls,
 }: {
   team: Team
   link: Link
   capture: Capture
   guide: () => void
+  displayControls: React.ReactNode
 }) {
   const { frame, error, refresh } = useFrame(link)
   const target = frame?.target
@@ -490,7 +491,7 @@ export function Live({
           <p>{target.kind === 'web' ? '새 웹 페이지' : '새 앱 창'}를 확인한 후 조작을 계속하세요.</p>
           <img className="changed-preview" src={frame.src} alt="새 조작 화면 미리보기" />
           <div className="wait-actions">
-            <ProjectionButton projection={link.projection} />
+            {displayControls}
             <Button label="편집기로 돌아가기" icon={PenLine} onClick={exit}>
               편집기로 돌아가기
             </Button>
@@ -508,7 +509,7 @@ export function Live({
       ) : frame ? (
         <Remote
           collaboration={collaboration}
-          projection={link.projection}
+          displayControls={displayControls}
           offline={error}
           key={frame.target?.id || 'view'}
           frame={frame}
@@ -533,7 +534,7 @@ export function Live({
                   : 'Mac에서 웹 조작이나 앱 조작을 시작하세요. 보기 전용 창도 공유할 수 있습니다.')}
           </p>
           <div className="wait-actions">
-            <ProjectionButton projection={link.projection} />
+            {displayControls}
             {collaboration}
             <Button label="연결 가이드" icon={BookOpen} onClick={guide}>
               연결 가이드

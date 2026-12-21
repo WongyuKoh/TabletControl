@@ -78,16 +78,21 @@ function DisplayMap({
 }
 
 export function DisplaySettings({ token, host, enabled, output, onChange, close, connect }: Props) {
-  if (!host) return null
-  if (!enabled)
+  if (!enabled) {
+    const label = host ? '태블릿 연결' : 'Mac 연결'
     return (
       <Modal title="화면 설정" close={close}>
-        <p>모니터에 조작 화면과 편집 캔버스를 표시하려면 먼저 태블릿 연결을 시작하세요.</p>
-        <Button icon={Link2} label="태블릿 연결" className="primary" onClick={connect}>
-          태블릿 연결
+        <p>
+          {host
+            ? '모니터에 조작 화면과 편집 캔버스를 표시하려면 먼저 태블릿 연결을 시작하세요.'
+            : 'Mac에서 태블릿 연결을 켜고 QR 코드를 스캔하세요. 연결하면 이곳에서 Mac 모니터를 선택할 수 있습니다.'}
+        </p>
+        <Button icon={Link2} label={label} className="primary" onClick={connect}>
+          {label}
         </Button>
       </Modal>
     )
+  }
   return <DisplayPicker key={token} token={token} output={output} onChange={onChange} close={close} />
 }
 
