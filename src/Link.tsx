@@ -218,14 +218,14 @@ export function useLink(notify: (s: string) => void) {
         }
         setSession((prev) =>
           prev.token !== token ||
-          (prev.autoPaste === status.autoPaste &&
+          (prev.autoPaste === (status.autoPaste ?? false) &&
             prev.pasteTarget?.id === status.pasteTarget?.id &&
             prev.pasteTarget?.name === status.pasteTarget?.name &&
             prev.output?.session === status.output?.session)
             ? prev
             : {
                 ...prev,
-                autoPaste: status.autoPaste,
+                autoPaste: status.autoPaste ?? false,
                 pasteTarget: status.pasteTarget,
                 output: status.output,
               },
@@ -440,6 +440,7 @@ export function useLink(notify: (s: string) => void) {
 export type Link = ReturnType<typeof useLink>
 export type Capture = (blob: Blob, name: string, device?: Device) => Promise<void>
 export function Connection({
+  direct,
   guide,
   displaySettings,
   link,
@@ -447,6 +448,7 @@ export function Connection({
   capture,
   device,
 }: {
+  direct: boolean
   link: Link
   guide: () => void
   displaySettings: () => void
@@ -475,6 +477,7 @@ export function Connection({
   const web = { kind: 'web' as const, url: url.trim(), device: mode }
   const saved = link.shortcuts.some((v) => v.kind === 'web' && v.url === web.url && v.device === mode)
   function saveWeb() {
+    if (!URL.canParse(web.url)) throw Error('http:// 또는 https://로 시작하는 웹 주소를 입력하세요.')
     const target = new URL(web.url)
     if (
       target.username ||
@@ -514,7 +517,11 @@ export function Connection({
       setBusy(false)
     }
   }
-  async function quick(choice: Shortcut) {
+  async function begin(choice: Choice) {
+    if (direct) return quick(choice)
+    await link.beginControl(choice)
+  }
+  async function quick(choice: Choice) {
     if (!s.enabled) await link.configure(true, auto, target.id)
     await link.beginControl(choice)
     link.setLive(true)
@@ -533,7 +540,7 @@ export function Connection({
   }
   return (
     <Modal
-      title={host ? '태블릿 연결' : 'Mac 연결'}
+      title={direct ? '서비스 연결' : host ? '태블릿 연결' : 'Mac 연결'}
       close={close}
       action={
         <Button icon={BookOpen} label="연결 가이드" className="guide-link" disabled={busy} onClick={guide}>
@@ -547,111 +554,113 @@ export function Connection({
         </p>
       )}
       {host ? (
-        <fieldset disabled={busy} className={s.enabled ? 'mac-settings' : ''}>
-          <div className="pairing-settings">
-            {!s.control && !sharing && link.shortcuts.length > 0 && (
-              <Shortcuts link={link} start={(v) => run(() => quick(v))} />
-            )}
-            {!s.enabled ? (
-              <p>
-                연결한 태블릿에서 Mac 클립보드로 이미지를 보낼 수 있습니다. 조작을 시작하면 선택한 웹이나 앱에
-                입력할 수 있으니 신뢰하는 기기만 연결하세요.
-              </p>
-            ) : (
-              <>
-                <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
-                <p className="small">
-                  다른 사람은 ‘화면 공유’에서 초대하세요. 이 QR 코드가 보이는 창은 공유하지 마세요.
+        <fieldset disabled={busy} className={direct ? 'direct-settings' : s.enabled ? 'mac-settings' : ''}>
+          {!direct && (
+            <div className="pairing-settings">
+              {!s.control && !sharing && link.shortcuts.length > 0 && (
+                <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+              )}
+              {!s.enabled ? (
+                <p>
+                  연결한 태블릿에서 Mac 클립보드로 이미지를 보낼 수 있습니다. 조작을 시작하면 선택한 웹이나
+                  앱에 입력할 수 있으니 신뢰하는 기기만 연결하세요.
                 </p>
-                <div className="pair">
-                  <QRCodeSVG value={address} size={148} marginSize={2} />
-                  <div>
-                    <strong>
-                      {address.includes('://localhost:')
-                        ? 'USB 포트 전달 후 스캔하세요'
-                        : '태블릿 카메라로 스캔하세요'}
-                    </strong>
-                    <label className="selectbox">
+              ) : (
+                <>
+                  <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
+                  <p className="small">
+                    다른 사람은 ‘화면 공유’에서 초대하세요. 이 QR 코드가 보이는 창은 공유하지 마세요.
+                  </p>
+                  <div className="pair">
+                    <QRCodeSVG value={address} size={148} marginSize={2} />
+                    <div>
+                      <strong>
+                        {address.includes('://localhost:')
+                          ? 'USB 포트 전달 후 스캔하세요'
+                          : '태블릿 카메라로 스캔하세요'}
+                      </strong>
+                      <label className="selectbox">
+                        <select
+                          aria-label="연결 경로"
+                          value={method}
+                          onChange={(e) => {
+                            setMethod(e.target.value)
+                            setCopied(false)
+                          }}
+                        >
+                          {urls.map((url, i) => (
+                            <option value={i} key={i}>
+                              {url.includes('://localhost:')
+                                ? 'Android USB'
+                                : url.startsWith('https:')
+                                  ? '인터넷 · HTTPS'
+                                  : 'Wi-Fi'}{' '}
+                              · {new URL(url).host}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} />
+                      </label>
+                      <Button
+                        label="연결 주소 복사"
+                        icon={Copy}
+                        onClick={() =>
+                          run(async () => {
+                            await navigator.clipboard.writeText(address)
+                            setCopied(true)
+                          })
+                        }
+                      >
+                        {copied ? '복사됨' : '주소 복사'}
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="paste-options">
+                <Switch
+                  label="자동 붙여넣기"
+                  value={s.enabled ? s.autoPaste : auto}
+                  onChange={(v) => {
+                    setAuto(v)
+                    if (s.enabled) void run(() => link.configure(true, v, target.id))
+                  }}
+                />
+                {(s.enabled ? s.autoPaste : auto) ? (
+                  <>
+                    <label htmlFor="paste-target">이미지 받을 앱</label>
+                    <div className="row">
                       <select
-                        aria-label="연결 경로"
-                        value={method}
+                        id="paste-target"
+                        value={target.id}
                         onChange={(e) => {
-                          setMethod(e.target.value)
-                          setCopied(false)
+                          const choice = options.find((a) => a.id === e.target.value)!
+                          setSelected(choice)
+                          if (s.enabled) void run(() => link.configure(true, true, choice.id))
                         }}
                       >
-                        {urls.map((url, i) => (
-                          <option value={i} key={i}>
-                            {url.includes('://localhost:')
-                              ? 'Android USB'
-                              : url.startsWith('https:')
-                                ? '인터넷 · HTTPS'
-                                : 'Wi-Fi'}{' '}
-                            · {new URL(url).host}
+                        {options.map((app) => (
+                          <option value={app.id} key={app.id}>
+                            {app.name}
                           </option>
                         ))}
                       </select>
-                      <ChevronDown size={16} />
-                    </label>
-                    <Button
-                      label="연결 주소 복사"
-                      icon={Copy}
-                      onClick={() =>
-                        run(async () => {
-                          await navigator.clipboard.writeText(address)
-                          setCopied(true)
-                        })
-                      }
-                    >
-                      {copied ? '복사됨' : '주소 복사'}
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-            <div className="paste-options">
-              <Switch
-                label="자동 붙여넣기"
-                value={s.enabled ? s.autoPaste : auto}
-                onChange={(v) => {
-                  setAuto(v)
-                  if (s.enabled) void run(() => link.configure(true, v, target.id))
-                }}
-              />
-              {(s.enabled ? s.autoPaste : auto) ? (
-                <>
-                  <label htmlFor="paste-target">이미지 받을 앱</label>
-                  <div className="row">
-                    <select
-                      id="paste-target"
-                      value={target.id}
-                      onChange={(e) => {
-                        const choice = options.find((a) => a.id === e.target.value)!
-                        setSelected(choice)
-                        if (s.enabled) void run(() => link.configure(true, true, choice.id))
-                      }}
-                    >
-                      {options.map((app) => (
-                        <option value={app.id} key={app.id}>
-                          {app.name}
-                        </option>
-                      ))}
-                    </select>
-                    <Button label="앱 목록 불러오기" icon={RefreshCw} onClick={() => run(refreshApps)}>
-                      {apps.length ? '새로고침' : '앱 목록 불러오기'}
-                    </Button>
-                  </div>
-                  <p className="small">
-                    Mac에서 {target.id === t3.id ? 'T3 Code 채팅' : target.name} 입력창을 클릭해 두세요.
-                    입력창을 확인할 수 없으면 클립보드에만 복사합니다.
-                  </p>
-                </>
-              ) : (
-                <p className="small">Mac 클립보드에만 복사합니다. 원하는 앱에서 ⌘V로 붙여넣으세요.</p>
-              )}
+                      <Button label="앱 목록 불러오기" icon={RefreshCw} onClick={() => run(refreshApps)}>
+                        {apps.length ? '새로고침' : '앱 목록 불러오기'}
+                      </Button>
+                    </div>
+                    <p className="small">
+                      Mac에서 {target.id === t3.id ? 'T3 Code 채팅' : target.name} 입력창을 클릭해 두세요.
+                      입력창을 확인할 수 없으면 클립보드에만 복사합니다.
+                    </p>
+                  </>
+                ) : (
+                  <p className="small">Mac 클립보드에만 복사합니다. 원하는 앱에서 ⌘V로 붙여넣으세요.</p>
+                )}
+              </div>
             </div>
-          </div>
-          {!s.enabled ? (
+          )}
+          {!s.enabled && !direct ? (
             <Button
               label="연결 시작"
               className="primary full"
@@ -699,7 +708,14 @@ export function Connection({
                   </div>
                 ) : (
                   <>
-                    <strong>태블릿에서 직접 조작</strong>
+                    {direct ? (
+                      <p className="small">
+                        웹 주소나 Mac 앱을 저장해 두면 편집기에서 바로 연결할 수 있습니다. 조작을 시작하면
+                        기기 연결도 켜집니다.
+                      </p>
+                    ) : (
+                      <strong>태블릿에서 직접 조작</strong>
+                    )}
                     <div className="source-tabs">
                       <Button
                         label="웹"
@@ -751,7 +767,7 @@ export function Connection({
                             label="웹 조작 시작"
                             className="primary"
                             icon={MousePointer2}
-                            onClick={() => run(() => link.beginControl(web))}
+                            onClick={() => run(() => begin(web))}
                           >
                             {busy ? '불러오는 중' : '웹 조작 시작'}
                           </Button>
@@ -772,23 +788,25 @@ export function Connection({
                           별도 Chrome 창에서 이 주소만 엽니다. 기존 로그인이나 외부 서비스가 필요하면 앱 창을
                           선택하세요.
                         </p>
-                        <details>
-                          <summary>localhost 웹을 기기 크기로 캡처</summary>
-                          <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
-                          <Button
-                            label="웹 캡처"
-                            icon={Camera}
-                            onClick={() =>
-                              run(async () => {
-                                const blob = await link.publish(url, mode)
-                                await capture(blob, '웹 캡처', mode)
-                                close()
-                              })
-                            }
-                          >
-                            웹 캡처
-                          </Button>
-                        </details>
+                        {!direct && (
+                          <details>
+                            <summary>localhost 웹을 기기 크기로 캡처</summary>
+                            <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
+                            <Button
+                              label="웹 캡처"
+                              icon={Camera}
+                              onClick={() =>
+                                run(async () => {
+                                  const blob = await link.publish(url, mode)
+                                  await capture(blob, '웹 캡처', mode)
+                                  close()
+                                })
+                              }
+                            >
+                              웹 캡처
+                            </Button>
+                          </details>
+                        )}
                       </>
                     ) : (
                       <>
@@ -853,9 +871,7 @@ export function Connection({
                               label="보기 전용 창 공유"
                               icon={MonitorUp}
                               disabled={!windowId}
-                              onClick={() =>
-                                run(() => link.beginControl({ kind: 'mac', windowId, viewOnly: true }))
-                              }
+                              onClick={() => run(() => begin({ kind: 'mac', windowId, viewOnly: true }))}
                             >
                               보기 전용 공유
                             </Button>
@@ -864,7 +880,7 @@ export function Connection({
                               icon={MousePointer2}
                               className="primary"
                               disabled={!windowId}
-                              onClick={() => run(() => link.beginControl({ kind: 'mac', windowId }))}
+                              onClick={() => run(() => begin({ kind: 'mac', windowId }))}
                             >
                               앱 조작 시작
                             </Button>
@@ -872,49 +888,53 @@ export function Connection({
                         )}
                       </>
                     )}
-                    <div className="row">
-                      <span>보기 전용</span>
-                      <Button
-                        label="창 공유"
-                        icon={MonitorUp}
-                        onClick={() => {
-                          if (typeof navigator.mediaDevices?.getDisplayMedia === 'function')
-                            return run(link.share)
-                          setTab('mac')
-                          return run(refreshWindows)
-                        }}
-                      >
-                        창 공유
-                      </Button>
-                    </div>
+                    {!direct && (
+                      <div className="row">
+                        <span>보기 전용</span>
+                        <Button
+                          label="창 공유"
+                          icon={MonitorUp}
+                          onClick={() => {
+                            if (typeof navigator.mediaDevices?.getDisplayMedia === 'function')
+                              return run(link.share)
+                            setTab('mac')
+                            return run(refreshWindows)
+                          }}
+                        >
+                          창 공유
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
-              <div className="row connection-actions">
-                <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
-                  화면 설정
-                </Button>
-                <Button
-                  label="연결 해제"
-                  className="stop"
-                  icon={Unplug}
-                  onClick={() => run(() => link.configure(false, false))}
-                >
-                  연결 해제
-                </Button>
-                {(sharing || link.hasFrame || s.control) && (
-                  <Button
-                    label="공유 화면 보기"
-                    icon={Camera}
-                    onClick={() => {
-                      link.setLive(true)
-                      close()
-                    }}
-                  >
-                    {s.control && !s.control.viewOnly ? '조작 화면 열기' : '공유 화면 보기'}
+              {!direct && (
+                <div className="row connection-actions">
+                  <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
+                    화면 설정
                   </Button>
-                )}
-              </div>
+                  <Button
+                    label="연결 해제"
+                    className="stop"
+                    icon={Unplug}
+                    onClick={() => run(() => link.configure(false, false))}
+                  >
+                    연결 해제
+                  </Button>
+                  {(sharing || link.hasFrame || s.control) && (
+                    <Button
+                      label="공유 화면 보기"
+                      icon={Camera}
+                      onClick={() => {
+                        link.setLive(true)
+                        close()
+                      }}
+                    >
+                      {s.control && !s.control.viewOnly ? '조작 화면 열기' : '공유 화면 보기'}
+                    </Button>
+                  )}
+                </div>
+              )}
             </>
           )}
         </fieldset>

@@ -11,6 +11,10 @@ function TabletGuide({ port }: { port: number }) {
   return (
     <>
       <h3>같은 Wi-Fi에서 연결하기</h3>
+      <p>
+        Mac에서 TabletControl 앱을 열었다면 바로 연결할 수 있습니다. 앱의 태블릿 포트는 4176, 웹 기본 포트는
+        4174입니다.
+      </p>
       <ol>
         <li>
           Mac에서 이미 이 화면을 열었다면 2단계로 가세요. 처음 시작할 때는 Node.js 22.12 이상을 설치한 뒤
@@ -108,9 +112,9 @@ function ScreenGuide() {
       <p>Mac에서 연결을 시작한 뒤 TabletControl 탭을 열어 두세요.</p>
       <ul>
         <li>
-          <strong>웹</strong>에서 Mac의 localhost 주소와 기기 크기를 지정하고 <strong>웹 조작 시작</strong>을
-          누르세요. 별도 Chrome 세션이 열리며 이 주소와 다른 출처의 리소스는 차단됩니다. 기존 로그인이
-          필요하면 해당 브라우저 창을 앱으로 선택하세요.
+          <strong>웹</strong>에서 localhost 또는 HTTPS 주소와 기기 크기를 지정하고{' '}
+          <strong>웹 조작 시작</strong>을 누르세요. 별도 Chrome 세션이 열리며 이 주소와 다른 출처의 리소스는
+          차단됩니다. 기존 로그인이 필요하면 해당 브라우저 창을 앱으로 선택하세요.
         </li>
         <li>
           <strong>앱 · 데스크톱 → 창 목록 불러오기</strong>에서 실행 중인 앱이나 에뮬레이터 창을 고르세요.
@@ -127,6 +131,39 @@ function ScreenGuide() {
         <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요. T3 Code (Beta)에서 서버를
         실행했다면 해당 앱을, 터미널에서 직접 실행했다면 터미널을 확인하세요.
       </p>
+      <details onToggle={revealSteps}>
+        <summary>웹 주소와 앱 파일을 저장해 바로 연결하기</summary>
+        <p>
+          Mac에서 웹 주소를 입력하고 <strong>웹 주소 저장</strong>을 누르거나 앱 · 데스크톱에서{' '}
+          <strong>앱 파일 선택</strong>으로 .app을 고르세요. 편집기의 <strong>바로 연결</strong>은 마지막에
+          저장한 대상을 엽니다. 다른 대상은 연결 설정의 목록에서 고르세요.
+        </p>
+        <p>
+          창이 여럿이면 창 목록에서 선택하세요. <strong>보기 전용 공유</strong>는 화면 기록 권한만 사용합니다.
+        </p>
+      </details>
+      <details onToggle={revealSteps}>
+        <summary>참여자 초대와 레이어 가져오기</summary>
+        <ol>
+          <li>
+            Mac에서 <strong>화면 공유</strong>를 열고 이름별로 초대 링크를 만드세요. 메인 전용 QR은 본인
+            기기에만 사용하세요.
+          </li>
+          <li>
+            메인이 화면을 고정하고 <strong>현재 화면으로 공동 편집 시작</strong>을 누릅니다. 참여자는{' '}
+            <strong>공동 편집 열기</strong>를 누르세요.
+          </li>
+          <li>
+            레이어 패널에서 사람 이름 옆의 눈 아이콘으로 표시를 바꾸세요. 이름을 펼치면 개별 항목이나 전체를
+            내 레이어로 복사할 수 있습니다.
+          </li>
+          <li>
+            참여자도 화면을 캡처하고 PNG로 저장할 수 있습니다. 실제 조작과 T3 Code 입력은 메인만 할 수
+            있습니다.
+          </li>
+          <li>초대를 해제하면 해당 참여자의 서버 레이어가 사라집니다. 필요한 항목은 미리 가져오세요.</li>
+        </ol>
+      </details>
       <details onToggle={revealSteps}>
         <summary>Mac 모니터에 태블릿 작업 표시하기</summary>
         <ol>
@@ -182,6 +219,11 @@ function AttachmentGuide() {
           선택하세요. 이미지 붙여넣기를 지원하는 앱을 고르세요.
         </li>
       </ul>
+      <h3>요청 문구 작성하기</h3>
+      <p>
+        메인은 편집기 위 말풍선 버튼에서 <strong>T3 Code 문구 작성</strong>을 엽니다. 이미지와 문구를 각각
+        붙여넣고 확인한 뒤 직접 전송하세요. 자동 붙여넣기를 끄면 문구만 클립보드로 복사할 수 있습니다.
+      </p>
       <h3>입력창에 자동으로 붙여넣기</h3>
       <ol>
         <li>

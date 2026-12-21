@@ -111,7 +111,7 @@ function Preview({ ink, tool }: { ink: Ink; tool: Tool }) {
     />
   )
 }
-function StrokeIcon({ item }: { item: Layer }) {
+export function StrokeIcon({ item }: { item: Layer }) {
   const points = item.points!.map(([x, y]) => x + ',' + y).join(' ')
   return (
     <svg

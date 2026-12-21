@@ -103,6 +103,10 @@ export function createTeam(validPng) {
       guests.set(key, member)
       return { ...member, key }
     },
+    invitation(id) {
+      for (const [key, guest] of guests) if (guest.id === id) return { ...guest, key }
+      throw new RequestError(404, '이미 초대가 해제되었습니다.')
+    },
     revoke(id) {
       for (const [key, guest] of guests) {
         if (guest.id === id) {

@@ -200,6 +200,17 @@ export function useTeam(
   function toggle(id: string) {
     setHidden((old) => (old.includes(id) ? old.filter((v) => v !== id) : [...old, id]))
   }
+  function hideCopied(person: string, items: Layer[]) {
+    const visibility = new Map(items.map((l) => [person + '/' + l.id, !l.hidden]))
+    setHidden((old) => {
+      const next = new Set(old)
+      for (const [key, hide] of visibility) {
+        if (hide) next.add(key)
+        else next.delete(key)
+      }
+      return [...next]
+    })
+  }
   const groups = useMemo(
     () =>
       active
@@ -225,6 +236,7 @@ export function useTeam(
     visible,
     hidden,
     toggle,
+    hideCopied,
     active: !!active,
     name: link.participant?.name ?? '메인',
     start,

@@ -71,6 +71,9 @@ test('참여자 초대에는 조작·클립보드·공유 제어 권한과 메�
   const { host, request, pairKey, pasteText, invite, other } = await setup(t)
   const { key } = invite
   assert.notEqual(key, pairKey)
+  const invitePath = 'invitations?id=' + invite.id
+  assert.deepEqual(await (await host(invitePath)).json(), invite)
+  for (const token of [pairKey, key, other.key]) assert.equal((await request(token, invitePath)).status, 403)
   const status = await (await request(key, 'status')).json()
   assert.deepEqual(status, { sharing: true, participant: { id: invite.id, name: '가영' } })
   const summary = await (await request(key, 'team')).text()

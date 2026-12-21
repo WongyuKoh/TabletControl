@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { Button, Modal } from './controls'
 import { request, reason, type Link } from './Link'
+import { StrokeIcon } from './Inspector'
 import type { Layer } from './model'
 import type { Team } from './useTeam'
 import './team.css'
@@ -270,22 +271,38 @@ export function TeamDialog({
                     {p.name} · {p.count}개
                   </span>
                   {host && (
-                    <Button
-                      icon={UserRoundMinus}
-                      className="stop"
-                      label={p.name + ' 초대 해제'}
-                      onClick={() =>
-                        run(async () => {
-                          if (confirm !== p.id) return setConfirm(p.id)
-                          await request('invitations', session.token, 'DELETE', { id: p.id })
-                          if (invite?.id === p.id) setInvite(undefined)
-                          setConfirm('')
-                          team.refresh()
-                        })
-                      }
-                    >
-                      {confirm === p.id ? '레이어 삭제 및 해제 확인' : '초대 해제'}
-                    </Button>
+                    <div className="row">
+                      <Button
+                        icon={Link2}
+                        label={p.name + ' 초대 주소 보기'}
+                        onClick={() =>
+                          run(async () => {
+                            setInvite(await (await request('invitations?id=' + p.id, session.token)).json())
+                            setCopied(false)
+                            setConfirm('')
+                            window.requestAnimationFrame(() =>
+                              document.querySelector('.invite')?.scrollIntoView({ block: 'nearest' }),
+                            )
+                          })
+                        }
+                      />
+                      <Button
+                        icon={UserRoundMinus}
+                        className="stop"
+                        label={p.name + ' 초대 해제'}
+                        onClick={() =>
+                          run(async () => {
+                            if (confirm !== p.id) return setConfirm(p.id)
+                            await request('invitations', session.token, 'DELETE', { id: p.id })
+                            if (invite?.id === p.id) setInvite(undefined)
+                            setConfirm('')
+                            team.refresh()
+                          })
+                        }
+                      >
+                        {confirm === p.id ? '레이어 삭제 및 해제 확인' : '초대 해제'}
+                      </Button>
+                    </div>
                   )}
                 </div>
               ))}
@@ -298,6 +315,7 @@ export function TeamDialog({
 }
 
 export function People({ team, take }: { team: Team; take: (layers: Layer[]) => void }) {
+  const [marked, setMarked] = useState<string[]>([])
   const [expanded, setExpanded] = useState<string[]>([])
   function visibility(id: string, name: string, initial = false) {
     const hidden = team.hidden.includes(id) !== initial
@@ -319,6 +337,13 @@ export function People({ team, take }: { team: Team; take: (layers: Layer[]) => 
       {team.groups.map((person) => {
         const { id, name, layers } = person
         const open = expanded.includes(id)
+        const selected = layers.filter((l) => marked.includes(id + '/' + l.id))
+        function copy(items: Layer[]) {
+          take(items)
+          const keys = items.map((l) => id + '/' + l.id)
+          setMarked((old) => old.filter((key) => !keys.includes(key)))
+          team.hideCopied(id, items)
+        }
         return (
           <div key={id}>
             <div className="person-row">
@@ -338,31 +363,47 @@ export function People({ team, take }: { team: Team; take: (layers: Layer[]) => 
                 const key = id + '/' + l.id
                 return (
                   <div className="person-row entry" key={l.id}>
-                    <i style={{ background: l.color }} />
-                    <span>{l.name}</span>
+                    <label>
+                      <input
+                        type="checkbox"
+                        aria-label={'선택 · ' + name + ' · ' + l.name}
+                        checked={marked.includes(key)}
+                        onChange={(e) =>
+                          setMarked(e.target.checked ? [...marked, key] : marked.filter((v) => v !== key))
+                        }
+                      />
+                      {l.asset ? (
+                        <img alt="" src={l.asset.src} />
+                      ) : l.points && l.points.length > 1 ? (
+                        <StrokeIcon item={l} />
+                      ) : (
+                        <i style={{ background: l.color }} />
+                      )}
+                      <span>{l.name}</span>
+                    </label>
                     {visibility(key, name + ' · ' + l.name, l.hidden)}
                     <Button
                       label={'가져오기 · ' + name + ' · ' + l.name}
                       icon={GitPullRequestArrow}
-                      onClick={() => {
-                        take([l])
-                        if (team.hidden.includes(key) === !!l.hidden) team.toggle(key)
-                      }}
+                      onClick={() => copy([l])}
                     />
                   </div>
                 )
               })}
             {open && layers.length > 0 && (
               <Button
-                label={name + ' 레이어 전체 가져오기'}
+                label={name + (selected.length ? ' 선택 레이어 가져오기' : ' 레이어 전체 가져오기')}
                 className="take-all"
                 icon={GitBranch}
                 onClick={() => {
-                  take(layers)
-                  if (!team.hidden.includes(id)) team.toggle(id)
+                  if (selected.length) copy(selected)
+                  else {
+                    take(layers)
+                    if (!team.hidden.includes(id)) team.toggle(id)
+                  }
                 }}
               >
-                전체 가져오기
+                {selected.length ? selected.length + '개 가져오기' : '전체 가져오기'}
               </Button>
             )}
           </div>

@@ -59,7 +59,7 @@ const presets: Partial<Record<Tool, Partial<Ink>>> = {
   arrow: { size: 7 },
 }
 type Page = { doc: Doc; device: Device }
-type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose'
+type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service'
 type History = { back: Page[]; current: Page; forward: Page[] }
 
 export function App({ initial, warn }: { initial: Page; warn?: string }) {
@@ -575,6 +575,16 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           groups={team.visible}
           actions={
             <>
+              {link.host && !shortcut && !link.session.control && !link.sharing && (
+                <Button
+                  label="서비스 연결"
+                  className="quick"
+                  icon={Link2}
+                  onClick={() => setDialog('service')}
+                >
+                  <span>서비스 연결</span>
+                </Button>
+              )}
               {shortcut && (
                 <Button
                   label="바로 연결"
@@ -669,7 +679,12 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           {message}
         </button>
       )}
-      {dialog === 'connect' && <Connection {...{ link, close, capture, device, guide, displaySettings }} />}
+      {(dialog === 'connect' || dialog === 'service') && (
+        <Connection
+          direct={dialog === 'service'}
+          {...{ link, close, capture, device, guide, displaySettings }}
+        />
+      )}
       {link.live && <Live {...{ link, capture, guide, team, displayControls }} />}
       {dialog === 'team' && (
         <TeamDialog link={link} team={team} close={close} connect={() => setDialog('connect')} />

@@ -299,6 +299,7 @@ export function createHandler({
     const participant = authorize(
       req,
       [
+        'GET /api/invitations',
         'POST /api/invitations',
         'DELETE /api/invitations',
         'POST /api/choose-app',
@@ -335,6 +336,8 @@ export function createHandler({
         }
       case 'GET /api/team':
         return json(res, team.summary(participant))
+      case 'GET /api/invitations':
+        return json(res, team.invitation(query.get('id')))
       case 'POST /api/invitations':
         return json(res, team.invite((await readShared())?.name))
       case 'DELETE /api/invitations':

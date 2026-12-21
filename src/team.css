@@ -218,3 +218,41 @@
     font-size: 13px;
   }
 }
+.direct-settings .control-settings {
+  border: 0;
+  padding-top: 0;
+}
+.control-settings .row:has([aria-label='보기 전용 창 공유']) {
+  flex-wrap: wrap;
+}
+.control-settings .row:has([aria-label='보기 전용 창 공유']) button {
+  flex: 1;
+}
+.person-row.entry label {
+  cursor: pointer;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  min-height: 36px;
+}
+.person-row.entry input {
+  accent-color: var(--violet);
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.person-row.entry label svg,
+.person-row.entry img {
+  width: 26px;
+  height: 23px;
+  object-fit: contain;
+  background: #191a1f;
+  border-radius: 4px;
+  flex: none;
+}
+.person-row.entry:has(:checked) {
+  background: #413958;
+}
