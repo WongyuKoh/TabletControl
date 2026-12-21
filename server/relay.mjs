@@ -228,7 +228,7 @@ export function createHandler({
   const team = createTeam(isPng)
   const control = createControl(controllers)
   const display = createDisplay(displays)
-  const output = () => (display.info ? { output: display.info } : {})
+  const output = () => ({ ...(displays?.appWindow && { desktop: true }), output: display.info })
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
@@ -305,6 +305,7 @@ export function createHandler({
         'POST /api/choose-app',
         'GET /api/paste-targets',
         'GET /api/windows',
+        'GET /api/display-frame',
         'POST /api/control',
         'PUT /api/control',
         'DELETE /api/control',
@@ -385,6 +386,13 @@ export function createHandler({
         return json(res, screens)
       }
       case 'POST /api/display': {
+        if (!connection && displays?.appWindow) {
+          authorize(req, true)
+          const data = await readJSON(req)
+          if (guestKey) throw new RequestError(409, '기기 연결을 다시 확인하세요.')
+          await display.open(data?.id, false)
+          return res.writeHead(204).end()
+        }
         const data = await readShared()
         return json(res, await display.open(data?.id))
       }
@@ -393,6 +401,17 @@ export function createHandler({
         if (!data?.session) throw new RequestError(400, '모니터 표시 상태를 확인하세요.')
         await display.stop(data.session)
         return res.writeHead(204).end()
+      }
+      case 'GET /api/display-frame': {
+        const tag = req.headers['if-none-match']
+        const { etag, image } = await display.readApp(query.get('session'), tag, res)
+        if (res.destroyed) return
+        res.setHeader('ETag', etag)
+        if (tag === etag) return res.writeHead(304).end()
+        if (!image) return res.writeHead(204).end()
+        return res
+          .writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length })
+          .end(image.bytes)
       }
       case 'DELETE /api/display-frame':
       case 'POST /api/display-frame':
@@ -483,6 +502,7 @@ export function createHandler({
           void display.stop()
           team.reset()
           guestKey = settings.enabled ? newKey() : undefined
+          if (guestKey) display.startApp()
         }
         return json(res, session(req))
       }

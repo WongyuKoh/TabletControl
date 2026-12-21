@@ -52,6 +52,7 @@ import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
+import { TabletView } from './TabletView'
 
 const presets: Partial<Record<Tool, Partial<Ink>>> = {
   marker: { size: 34, opacity: 0.38, color: '#ffd249' },
@@ -75,6 +76,17 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
   const link = useLink(notify)
+  const tabletSession = link.host && link.session.desktop ? link.session.output?.session : undefined
+  const [viewSession, setViewSession] = useState<string>()
+  const viewingTablet = !!tabletSession && viewSession === tabletSession && !link.live
+  function showTablet() {
+    link.setLive(false)
+    setViewSession(tabletSession)
+    setDialog((current) => (current === 'connect' ? undefined : current))
+  }
+  useEffect(() => {
+    if (link.live) setViewSession(undefined)
+  }, [link.live])
   const [displayRequested, setDisplayOpen] = useState(
     () => new URLSearchParams(location.search).get('settings') === 'display',
   )
@@ -84,6 +96,11 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   }
   const displayControls = !link.participant && (
     <>
+      {tabletSession && (
+        <Button label="태블릿 화면 보기" icon={MonitorSmartphone} className="projection" onClick={showTablet}>
+          <span>태블릿 화면</span>
+        </Button>
+      )}
       <Button
         label="화면 설정"
         icon={Monitor}
@@ -421,6 +438,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     }
   }
   useEffect(() => {
+    if (viewingTablet) return
     function keydown(e: KeyboardEvent) {
       if (
         displayOpen ||
@@ -512,7 +530,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
-        if (live || switching) return
+        if (live || switching || viewingTablet) return
         const f = e.dataTransfer.files[0]
         if (f?.type.startsWith('image/')) void importPicture(f, false)
       }}
@@ -528,7 +546,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           e.target.value = ''
         }}
       />
-      <header className="top" inert={switching}>
+      <header className="top" inert={switching || viewingTablet} aria-hidden={viewingTablet || undefined}>
         {live ? (
           <>
             <div className="brand">
@@ -672,7 +690,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
           }}
         />
       </header>
-      <div className="body" inert={switching}>
+      <div className="body" inert={switching || viewingTablet} aria-hidden={viewingTablet || undefined}>
         <Toolbar
           tool={live ? undefined : tool}
           disabled={live && !live.canFreeze}
@@ -786,6 +804,18 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
             />
           ))}
       </div>
+      {tabletSession && (
+        <TabletView
+          key={tabletSession}
+          token={link.session.token}
+          session={tabletSession}
+          visible={viewingTablet}
+          onReady={showTablet}
+          onEditor={() => setViewSession(undefined)}
+          onSettings={displaySettings}
+          onConnection={() => setDialog('connect')}
+        />
+      )}
       {message && (
         <button role="status" className="toast" onClick={() => setMessage('')}>
           {message}
@@ -846,6 +876,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
         <DisplaySettings
           token={link.session.token}
           host={link.host}
+          desktop={link.session.desktop}
           enabled={link.session.enabled}
           output={link.session.output}
           onChange={link.setOutput}

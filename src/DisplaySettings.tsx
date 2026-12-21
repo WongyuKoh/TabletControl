@@ -13,11 +13,13 @@ type Display = {
   width: number
   height: number
   main: boolean
+  current?: boolean
 }
 type Props = {
   token: string
   host: boolean
   enabled: boolean
+  desktop?: boolean
   output?: Output
   onChange: (output?: Output) => void
   close: () => void
@@ -25,6 +27,8 @@ type Props = {
 }
 
 function preferredDisplay(list: Display[], output?: Output) {
+  const current = list.find((d) => d.current)
+  if (current) return current
   const active = list.find((d) => d.id === output?.id)
   if (active) return active
   try {
@@ -77,8 +81,8 @@ function DisplayMap({
   )
 }
 
-export function DisplaySettings({ token, host, enabled, output, onChange, close, connect }: Props) {
-  if (!enabled) {
+export function DisplaySettings({ token, host, enabled, desktop, output, onChange, close, connect }: Props) {
+  if (!enabled && !(host && desktop)) {
     const label = host ? '태블릿 연결' : 'Mac 연결'
     return (
       <Modal title="화면 설정" close={close}>
@@ -93,17 +97,22 @@ export function DisplaySettings({ token, host, enabled, output, onChange, close,
       </Modal>
     )
   }
-  return <DisplayPicker key={token} token={token} output={output} onChange={onChange} close={close} />
+  return <DisplayPicker key={token} {...{ token, desktop, enabled, output, onChange, close }} />
 }
 
 function DisplayPicker({
   token,
+  desktop,
+  enabled,
   output,
   onChange,
   close,
-}: Pick<Props, 'token' | 'output' | 'onChange' | 'close'>) {
+}: Omit<Props, 'host' | 'connect'>) {
   const [list, setList] = useState<Display[]>([])
-  const [selected, setSelected] = useState<Display>()
+  const [choice, setChoice] = useState<Display>()
+  const selected = choice ?? preferredDisplay(list, output)
+  const currentId = list.find((d) => d.current)?.id ?? output?.id
+  const startLabel = !desktop ? '모니터에 표시' : enabled && !output ? '앱에 표시' : '앱 창 이동'
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
 
@@ -123,23 +132,24 @@ function DisplayPicker({
       const displays: Display[] = await (await request('displays', token)).json()
       displays.sort((a, b) => a.x - b.x || a.y - b.y)
       setList(displays)
-      setSelected(
-        displays.find((d) => d.id === selected?.id && d.name === selected.name) ??
-          preferredDisplay(displays, output),
-      )
+      setChoice(displays.find((d) => d.id === choice?.id && d.name === choice.name))
     } catch (e) {
       setList([])
-      setSelected(undefined)
+      setChoice(undefined)
       throw e
     }
   }
   useEffect(() => {
     void run(refresh)
   }, [])
+  useEffect(() => {
+    if (desktop && output) setList((screens) => screens.map((d) => ({ ...d, current: d.id === output.id })))
+  }, [desktop, output?.id])
 
   function select(display: Display) {
-    setSelected(display)
+    setChoice(display)
     setError('')
+    if (desktop) return
     const { id, name } = display
     try {
       localStorage.setItem('display', JSON.stringify({ id, name }))
@@ -149,14 +159,18 @@ function DisplayPicker({
   }
   async function start() {
     if (!selected) return
-    const next: Output = await (await request('display', token, 'POST', { id: selected.id })).json()
-    select(selected)
-    onChange(next)
+    const response = await request('display', token, 'POST', { id: selected.id })
+    if (desktop) {
+      if (response.status === 204) await refresh()
+      setChoice(undefined)
+    } else select(selected)
+    if (response.status !== 204) onChange(await response.json())
   }
   async function stop() {
     if (!output) return
     await request('display', token, 'DELETE', { session: output.session })
     onChange(undefined)
+    if (desktop) await refresh()
   }
 
   return (
@@ -177,7 +191,9 @@ function DisplayPicker({
     >
       <fieldset className="display-settings" disabled={busy} aria-busy={busy}>
         <p>
-          태블릿의 TabletControl 화면을 조작 버튼과 편집 도구까지 표시합니다.
+          {desktop
+            ? '태블릿 화면은 Mac의 TabletControl 앱에 표시됩니다. 앱 창을 옮길 모니터를 선택하세요.'
+            : '태블릿의 TabletControl 화면을 조작 버튼과 편집 도구까지 표시합니다.'}
           <br />
           설정 창, 연결 QR 코드, 다른 앱과 알림은 표시하지 않습니다.
         </p>
@@ -200,7 +216,9 @@ function DisplayPicker({
                       {d.width} × {d.height}
                     </small>
                   </span>
-                  {output?.id === d.id && <span className="display-active">표시 중</span>}
+                  {currentId === d.id && (
+                    <span className="display-active">{desktop ? '앱 위치' : '표시 중'}</span>
+                  )}
                   {selected.id === d.id && <Check size={18} aria-hidden />}
                 </button>
               ))}
@@ -221,12 +239,12 @@ function DisplayPicker({
           )}
           <Button
             icon={MonitorUp}
-            label="모니터에 표시"
+            label={startLabel}
             className="primary"
-            disabled={!selected || selected.id === output?.id}
+            disabled={!selected || (selected.id === currentId && (!!output || !enabled))}
             onClick={() => run(start)}
           >
-            모니터에 표시
+            {startLabel}
           </Button>
         </div>
       </fieldset>

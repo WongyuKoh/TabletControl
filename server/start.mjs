@@ -6,6 +6,7 @@ import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
 import { openMac, listWindows, chooseApp, openApp } from './mac-control.mjs'
 import { openDisplay, listDisplays } from './monitor.mjs'
+import { appWindow } from './app-window.mjs'
 
 const port = Number(process.env.PORT || 4173),
   guestPort = Number(process.env.TABLET_PORT || 4174)
@@ -25,7 +26,7 @@ const handler = createHandler({
   guestPort,
   origin,
   controllers: { openWeb, openMac, listWindows, chooseApp, openApp },
-  displays: { listDisplays, openDisplay },
+  displays: process.env.TABLET_DESKTOP === '1' ? { appWindow: appWindow() } : { listDisplays, openDisplay },
   lan: bind !== '127.0.0.1',
 })
 const host = createServer(handler)

@@ -75,25 +75,19 @@ function icon() {
   run('iconutil', '-c', 'icns', '-o', join(resources, name + '.icns'), icons)
 }
 
-function helpers() {
-  // server/mac-control.mjs와 server/monitor.mjs가 찾는 이름으로 미리 빌드한다.
-  // 실행 시 읽기 전용인 앱 번들에 Swift 캐시를 만들 필요가 없다.
+function buildMacControl() {
+  // 앱 자체가 화면을 표시하므로 웹 서버용 Monitor 창은 번들에 필요하지 않다.
   const cache = join(resources, 'node_modules/.cache/tablet-control')
   mkdirSync(cache, { recursive: true })
-  for (const [name, file] of [
-    ['mac-control', 'MacControl.swift'],
-    ['monitor', 'Monitor.swift'],
-  ]) {
-    const source = join(resources, 'server', file)
-    const key = hash('sha256', Buffer.concat([Buffer.from(target), readFileSync(source)]))
-    run('swiftc', '-parse-as-library', '-O', '-target', target, source, '-o', join(cache, name + '-' + key))
-  }
+  const source = join(resources, 'server', 'MacControl.swift')
+  const key = hash('sha256', Buffer.concat([Buffer.from(target), readFileSync(source)]))
+  run('swiftc', '-parse-as-library', '-O', '-target', target, source, '-o', join(cache, 'mac-control-' + key))
 }
 
 try {
   bundle()
   icon()
-  helpers()
+  buildMacControl()
   run('codesign', '--force', '--sign', '-', app)
   run('codesign', '--verify', '--deep', '--strict', app)
   rmSync(output, { recursive: true, force: true })

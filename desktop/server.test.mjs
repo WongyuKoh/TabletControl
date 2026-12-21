@@ -32,7 +32,7 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
     ['--import', './watch-parent.mjs', 'server/start.mjs'],
     {
       cwd: resolve(contents, 'Resources'),
-      env: { PORT: String(host), TABLET_PORT: String(guest), TABLET_BIND: local },
+      env: { PORT: String(host), TABLET_PORT: String(guest), TABLET_BIND: local, TABLET_DESKTOP: '1' },
       stdio: ['pipe', 'pipe', 'inherit'],
     },
   )
@@ -40,18 +40,47 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   const exited = once(child, 'exit')
   const lines = createInterface({ input: child.stdout })
   // WKWebView를 여는 시점과 같은 신호를 기다린다.
-  const first = await lines[Symbol.asyncIterator]().next()
+  const messages = lines[Symbol.asyncIterator]()
+  const first = await messages.next()
   assert.equal(first.value, 'TabletControl Mac  http://localhost:' + host)
+  const displays = [
+    { id: 1, name: '주 화면', x: 0, y: 0, width: 1440, height: 900, main: true },
+    { id: 2, name: '외장', x: 1440, y: 0, width: 1920, height: 1080, main: false },
+  ]
+  const report = (id, request) => child.stdin.write(JSON.stringify({ id, displays, request }) + '\n')
+  report(1)
   const url = (port) => 'http://' + local + ':' + port
   const session = async (port) => (await fetch(url(port) + '/api/session')).json()
   assert.match(await (await fetch(url(host))).text(), /TabletControl/)
   const admin = await session(host)
   assert.equal(admin.role, 'host')
+  assert.equal(admin.desktop, true)
   assert.equal(admin.guestPort, guest)
   assert.equal(admin.enabled, false)
   const tablet = await session(guest)
   assert.equal(tablet.role, 'guest')
   assert.equal(tablet.token, undefined)
+  const post = (port, path, token, data) =>
+    fetch(url(port) + '/api/' + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+  const connected = await (
+    await post(host, 'session', admin.token, { enabled: true, autoPaste: false })
+  ).json()
+  assert.equal(connected.output.id, 1)
+  const moving = post(guest, 'display', connected.pairKey, { id: 2 })
+  const prefix = 'TabletControl Move '
+  let message = await messages.next()
+  if (message.value.startsWith('태블릿 전용 포트 ')) message = await messages.next()
+  assert.ok(message.value.startsWith(prefix))
+  const move = JSON.parse(message.value.slice(prefix.length))
+  assert.equal(move.id, 2)
+  report(2, move.request)
+  const moved = await (await moving).json()
+  assert.equal(moved.id, 2)
+  assert.equal(moved.session, connected.output.session)
   child.stdin.end()
   await exited
   for (const port of [host, guest]) {
