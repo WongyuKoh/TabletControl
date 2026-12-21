@@ -334,20 +334,20 @@ function database() {
     open.onerror = () => reject(open.error)
   })
 }
-export async function save(doc: Doc, syncedLayer?: string) {
+export async function save(doc: Doc, syncedLayer?: string, workKey = 'current') {
   const db = await database()
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction('work', 'readwrite')
-    tx.objectStore('work').put({ ...doc, syncedLayer }, 'current')
+    tx.objectStore('work').put({ ...doc, syncedLayer }, workKey)
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error)
     db.close()
   })
 }
-export async function restore() {
+export async function restore(workKey = 'current') {
   const db = await database()
   const doc = await new Promise<Doc | undefined>((resolve, reject) => {
-    const read = db.transaction('work').objectStore('work').get('current')
+    const read = db.transaction('work').objectStore('work').get(workKey)
     read.onsuccess = () => resolve(read.result)
     read.onerror = () => reject(read.error)
     db.close()

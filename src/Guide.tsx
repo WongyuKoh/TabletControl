@@ -11,25 +11,15 @@ function TabletGuide({ port }: { port: number }) {
   return (
     <>
       <h3>같은 Wi-Fi에서 연결하기</h3>
-      <p>
-        Mac에서 TabletControl 앱을 열었다면 바로 연결할 수 있습니다. 앱의 태블릿 포트는 4176, 웹 기본 포트는
-        4174입니다.
-      </p>
+      <p>Mac과 태블릿에서 TabletControl을 여세요. 태블릿에 앱이 없으면 브라우저로도 연결할 수 있습니다.</p>
       <ol>
-        <li>
-          Mac에서 이미 이 화면을 열었다면 2단계로 가세요. 처음 시작할 때는 Node.js 22.12 이상을 설치한 뒤
-          터미널에서 프로젝트 폴더로 이동해
-          <code> npm ci</code>를 실행하세요. <code>npm start</code>로 서버를 켜고 브라우저에서
-          <code> http://localhost:4173</code>을 열어 두세요.
-        </li>
         <li>
           두 기기를 같은 개인 Wi-Fi에 연결하세요. Mac에서 <strong>태블릿 연결 → 연결 시작</strong>을 누르고 QR
           코드 옆에서 태블릿과 같은 네트워크의 <strong>Wi-Fi</strong> 주소를 고르세요.
         </li>
         <li>
-          이미 연결이 켜져 있다면 <strong>연결 관리</strong>에서 QR 코드를 확인하세요. 태블릿 카메라로 QR
-          코드를 스캔해 여세요. 스캔이 어려우면 Mac에서 <strong>주소 복사</strong>를 누르고 태블릿 브라우저의
-          주소창에 붙여넣으세요.
+          태블릿 앱에서 <strong>QR 코드 스캔</strong>을 누르세요. Mac에서 <strong>주소 복사</strong>를 누르고
+          태블릿 앱에 붙여넣어도 됩니다. 브라우저로 열려면 태블릿 기본 카메라로 스캔하세요.
         </li>
         <li>
           Mac 앱이나 웹에서 작업 중인 화면이 태블릿에 열립니다. 어느 쪽에서 그리거나 레이어를 수정해도 두
@@ -40,6 +30,22 @@ function TabletGuide({ port }: { port: number }) {
         Wi-Fi의 HTTP 연결은 암호화되지 않습니다. QR 코드와 주소에는 연결 키가 있으니 다른 사람과 공유하지
         마세요. 작업을 마치면 Mac에서 <strong>연결 해제</strong>를 누르세요.
       </p>
+      <details onToggle={revealSteps}>
+        <summary>갤럭시 탭과 iPad에 앱 설치하기</summary>
+        <ul>
+          <li>
+            갤럭시 탭에서는 Mac에서 받은 <code>TabletControl.apk</code>를 내 파일에서 열어 설치하세요.
+          </li>
+          <li>
+            iPad에서는 Mac의 Xcode에서 iPad용 프로젝트를 여세요. 서명 팀과 연결한 iPad를 선택하고
+            <strong> Run</strong>을 누르세요. 로컬 네트워크 접근을 허용하세요.
+          </li>
+        </ul>
+        <p>
+          앱을 열고 메인 QR 코드나 본인에게 온 참여자 초대 링크로 연결하세요. 다른 기기로 전환하려면
+          편집기에서 <strong>Mac 연결됨 → 다른 Mac에 연결</strong>을 누르세요. 참여자에게는 이름이 표시됩니다.
+        </p>
+      </details>
       <details onToggle={revealSteps}>
         <summary>갤럭시 탭 · USB로 연결하기</summary>
         <ol>
@@ -154,9 +160,9 @@ function ScreenGuide() {
             기기에만 사용하세요.
           </li>
           <li>
-            참여자는 브라우저에서 초대 링크를 바로 열 수 있습니다. Mac 앱에서는 <strong>화면 공유</strong>,
-            같은 서버에 설치한 태블릿 앱에서는 <strong>Mac 연결</strong>을 열고{' '}
-            <strong>초대 링크로 참여</strong>에 링크를 붙여넣으세요.
+            갤럭시 탭과 iPad 앱에서는 첫 화면에서 참여자 QR 코드를 스캔하거나 초대 링크를 붙여넣으세요.
+            브라우저에서는 링크를 열고, Mac 앱에서는 <strong>화면 공유 → 초대 링크로 참여</strong>를
+            선택하세요.
           </li>
           <li>
             메인이 <strong>현재 화면으로 공동 편집 시작</strong>을 누르면 초대 링크를 연 참여자의 편집기에

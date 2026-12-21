@@ -60,8 +60,17 @@ const empty: Session = {
   autoPaste: false,
 }
 export const reason = (e: unknown) => (e instanceof Error ? e.message : '작업을 완료하지 못했습니다.')
+// The tablet apps own the scanner. A reload may reuse this window's key, a new window may not.
+export const nativeTablet = /\bTabletControlTablet\/1\.0\b/.test(navigator.userAgent)
+const pairing = nativeTablet ? sessionStorage : localStorage
 const fragment = new URLSearchParams(location.hash.slice(1)).get('key')
 if (fragment) history.replaceState(null, '', location.pathname)
+const initialKey = fragment || pairing.getItem('paired') || ''
+export function returnToScanner() {
+  if (!nativeTablet) return
+  pairing.removeItem('paired')
+  window.location.assign('tabletcontrol://connect')
+}
 class ExpiredSession extends Error {}
 export async function request(
   path: string,
@@ -91,7 +100,7 @@ export async function request(
   }
   if (!res.ok && res.status !== 304) {
     const data = await res.json().catch(() => ({}))
-    if (res.status === 401 && localStorage.getItem('paired') === token) localStorage.removeItem('paired')
+    if (res.status === 401 && pairing.getItem('paired') === token) pairing.removeItem('paired')
     if (res.status === 401)
       throw new ExpiredSession('연결이 만료되었습니다. 태블릿으로 Mac의 새 QR 코드를 스캔하세요.')
     throw Object.assign(Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.'), {
@@ -107,7 +116,7 @@ async function getSession(key: string, inviteOnly = false) {
   if (!key) return empty
   const status = await (await request('status', key)).json()
   if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
-  localStorage.setItem('paired', key)
+  pairing.setItem('paired', key)
   return {
     ...empty,
     token: key,
@@ -120,7 +129,18 @@ async function getSession(key: string, inviteOnly = false) {
     enabled: true,
   }
 }
-export function useLink(notify: (s: string) => void) {
+// Resolve the invitation before restoring a local draft. A shared tablet may scan links
+// for several people on the same Mac, each with a different unsent drawing.
+export async function tabletStartup() {
+  if (!nativeTablet) return
+  const session = await getSession(initialKey)
+  if (session.role !== 'guest' || !session.enabled)
+    throw Error('Mac의 태블릿 연결 QR 코드를 다시 스캔하세요.')
+  return { session, workKey: 'tablet/' + (session.participant?.id ?? 'main') }
+}
+export type TabletStartup = Awaited<ReturnType<typeof tabletStartup>>
+
+export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   const [shortcuts, setShortcuts] = useState<Shortcut[]>(() => {
     try {
       const list = JSON.parse(localStorage.getItem('shortcuts') || '[]')
@@ -139,19 +159,19 @@ export function useLink(notify: (s: string) => void) {
     localStorage.setItem('shortcuts', JSON.stringify(list))
     setShortcuts(list)
   }
-  const [session, setSession] = useState<Session>(empty)
-  const [initializing, setInitializing] = useState(true)
-  const [online, setOnline] = useState(false)
+  const [session, setSession] = useState<Session>(tablet?.session ?? empty)
+  const [initializing, setInitializing] = useState(!tablet)
+  const [online, setOnline] = useState(!!tablet)
   const [sharing, setSharing] = useState(false)
   const [hasFrame, setHasFrame] = useState(false)
-  const [live, setLive] = useState(false)
+  const [live, setLive] = useState(!!tablet?.session.participant)
   const [lastControl, setLastControl] = useState('')
   const owner = useRef('')
   const starting = useRef<AbortController | null>(null)
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
-  const activeToken = useRef(fragment || localStorage.getItem('paired') || '')
+  const activeToken = useRef(initialKey)
   if (token) activeToken.current = token
   const projection = useProjection(token, live, role === 'guest' ? session.output : undefined)
   const displayVersion = useRef(0)
@@ -167,12 +187,12 @@ export function useLink(notify: (s: string) => void) {
     if (s.role === 'guest' && s.enabled) setLive(!!s.participant)
   }
   useEffect(() => {
-    const savedKey = fragment || localStorage.getItem('paired') || ''
-    connect(savedKey)
-      .catch((e) => {
-        if (savedKey) notify(reason(e))
-      })
-      .finally(() => setInitializing(false))
+    if (!tablet)
+      connect(initialKey)
+        .catch((e) => {
+          if (initialKey) notify(reason(e))
+        })
+        .finally(() => setInitializing(false))
     const reconnect = () => {
       // A different tab can join with a different role. Never adopt its credential.
       getSession(activeToken.current)
@@ -422,10 +442,11 @@ export function useLink(notify: (s: string) => void) {
   }
   function forget() {
     activeToken.current = ''
-    if (localStorage.getItem('paired') === token) localStorage.removeItem('paired')
+    if (pairing.getItem('paired') === token) pairing.removeItem('paired')
     setSession(empty)
     setLastControl('')
     setLive(false)
+    if (nativeTablet) returnToScanner()
   }
   return {
     session,
@@ -611,7 +632,7 @@ export function Connection({
                       <strong>
                         {address.includes('://localhost:')
                           ? 'USB 포트 전달 후 스캔하세요'
-                          : '태블릿 카메라로 스캔하세요'}
+                          : '태블릿 앱 또는 카메라로 스캔하세요'}
                       </strong>
                       <label className="selectbox">
                         <select
@@ -1001,14 +1022,14 @@ export function Connection({
               </Button>
             )}
             <Button
-              label="연결 끊기"
+              label={nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
               icon={Unplug}
               onClick={() => {
                 link.forget()
                 close()
               }}
             >
-              연결 끊기
+              {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
             </Button>
             <Button
               label="공유 화면 열기"
@@ -1022,6 +1043,13 @@ export function Connection({
               공유 화면 열기
             </Button>
           </div>
+        </>
+      ) : nativeTablet ? (
+        <>
+          <p>Mac에서 새 QR 코드를 열거나 참여자 초대 링크를 준비하세요.</p>
+          <Button label="다시 연결" icon={Camera} className="primary full" onClick={returnToScanner}>
+            다시 연결
+          </Button>
         </>
       ) : (
         <>

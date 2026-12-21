@@ -293,7 +293,8 @@ export function TeamDialog({
                     <div>
                       <strong>{invite.name} · 참여자 전용</strong>
                       <p className="small">
-                        브라우저에서 링크를 열거나 Mac 앱의 화면 공유 → 초대 링크로 참여에 붙여넣으세요.
+                        태블릿 앱으로 스캔하거나 브라우저에서 링크를 여세요. Mac 앱에서는 화면 공유 → 초대
+                        링크로 참여를 선택하세요.
                       </p>
                       <select
                         aria-label="초대 연결 경로"

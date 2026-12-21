@@ -119,6 +119,91 @@ test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브�
   await web.close()
 })
 
+test('네이티브 태블릿에서 메인 작업을 동기화하고 연결 키를 새 창에 남기지 않는다', async ({
+  page,
+  browser,
+  request,
+}) => {
+  await button(page, '기기 연결').click()
+  await button(page, '연결 시작').click()
+  await expect(page.locator('.pair')).toBeVisible()
+  const { guestPort, pairKey } = await (await request.get(admin + '/api/session')).json()
+  const origin = 'http://127.0.0.1:' + guestPort
+  const context = await browser.newContext({
+    userAgent: 'Mozilla/5.0 TabletControlTablet/1.0',
+    hasTouch: true,
+    viewport: { width: 1280, height: 800 },
+  })
+  const tablet = await context.newPage()
+  await tablet.goto(origin + '/#key=' + pairKey)
+  await expect(page.locator('.pair')).toHaveCount(0)
+  await expect(button(tablet, '기기 연결')).toHaveText('Mac 연결됨')
+  expect(tablet.url()).toBe(origin + '/')
+  expect(await tablet.evaluate(() => localStorage.getItem('paired'))).toBeNull()
+  const before = await pixel(page)
+  await canvas(tablet).tap()
+  await expect.poll(() => pixel(page)).not.toEqual(before)
+  await tablet.reload()
+  await expect(button(tablet, '기기 연결')).toHaveText('Mac 연결됨')
+  await button(tablet, '기기 연결').click()
+  await expect(button(tablet, '다른 Mac에 연결')).toBeVisible()
+  await button(tablet, '다른 Mac에 연결').click()
+  await expect.poll(() => tablet.evaluate(() => sessionStorage.getItem('paired'))).toBeNull()
+  const clean = await context.newPage()
+  await clean.goto(origin)
+  await expect(button(clean, '다시 연결')).toBeVisible()
+  await expect(canvas(clean)).toHaveCount(0)
+  await expect(button(page, '기기 연결')).toHaveText('연결 관리')
+  await context.close()
+})
+
+test('같은 태블릿 앱에서 참여자별 개인 작업을 분리하고 원래 초대로 돌아오면 복원한다', async ({
+  page,
+  browser,
+}) => {
+  await button(page, '화면 공유').click()
+  await button(page, '공유 연결 켜기').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  const first = await invite(page, '혜원')
+  await button(page, '닫기').click()
+  const second = await invite(page, '해준')
+  await button(page, '닫기').click()
+  const context = await browser.newContext({
+    userAgent: 'Mozilla/5.0 TabletControlTablet/1.0',
+    hasTouch: true,
+    viewport: { width: 820, height: 1180 },
+  })
+  const enter = async (url: string) => {
+    const tab = await context.newPage()
+    await tab.goto(url)
+    return tab
+  }
+  const a = await enter(first)
+  await expect(button(a, '메인 레이어')).toBeVisible()
+  await button(a, '화면 공유').click()
+  await button(a, '혼자 편집하기').click()
+  await button(a, '텍스트').click()
+  await canvas(a).tap()
+  await a.getByLabel('텍스트 내용').fill('개인 메모')
+  await button(a, '텍스트 적용').click()
+  await button(a, '파일 메뉴').click()
+  await expect(a.getByText(/마지막 작업 하나가 자동 저장됩니다/)).toBeVisible()
+  await a.close()
+  const b = await enter(second)
+  await expect(button(b, '기기 연결')).toContainText('해준')
+  await expect(button(b, '메인 레이어')).toBeVisible()
+  await expect(button(b, '화면 설정')).toHaveCount(0)
+  await expect(button(b, 'T3 Code에 첨부')).toHaveCount(0)
+  await expect(b.getByText('개인 메모')).toHaveCount(0)
+  await canvas(b).tap()
+  await expect(button(page, '해준 레이어')).toContainText('1')
+  await b.close()
+  const returned = await enter(first)
+  await button(returned, '편집기로 돌아가기').click()
+  await expect(returned.locator('.layer-name').getByText('개인 메모')).toBeVisible()
+  await context.close()
+})
+
 test('Mac 앱의 초대 참여는 링크만 전용 창에 넘기고 현재 편집과 공유를 유지한다', async ({ page }) => {
   const opened: string[] = []
   await page.exposeFunction('acceptInvite', (value: string) => opened.push(value))

@@ -304,6 +304,9 @@ dialog header button.guide-link {
   border-top: 1px solid var(--rule);
   padding-top: 16px;
 }
+.connection-actions {
+  flex-wrap: wrap;
+}
 @media (min-width: 875px) {
   dialog:has(.mac-settings) {
     width: min(902px, 95vw);

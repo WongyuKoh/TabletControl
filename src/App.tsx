@@ -46,7 +46,7 @@ import { Toolbar, Inspector } from './Inspector'
 import { Button, Modal } from './controls'
 import { TeamDialog, People } from './Team'
 import { useTeam } from './useTeam'
-import { Connection, reason, request, useLink, type WebSource } from './Link'
+import { Connection, reason, request, useLink, type TabletStartup, type WebSource } from './Link'
 import { useLive, changeWebDevice } from './Live'
 import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
@@ -64,7 +64,7 @@ type Page = { doc: Doc; device: Device }
 type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service'
 type History = { back: Page[]; current: Page; forward: Page[] }
 
-export function App({ initial, warn }: { initial: Page; warn?: string }) {
+export function App({ initial, warn, tablet }: { initial: Page; warn?: string; tablet?: TabletStartup }) {
   const [history, setHistory] = useState<History>({ back: [], current: initial, forward: [] })
   const { back, current, forward } = history
   const { doc, device } = current
@@ -75,7 +75,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     clearTimeout(toast.current)
     toast.current = window.setTimeout(() => setMessage(''), 5800)
   }
-  const link = useLink(notify)
+  const link = useLink(notify, tablet)
   const [displayRequested, setDisplayOpen] = useState(
     () => new URLSearchParams(location.search).get('settings') === 'display',
   )
@@ -181,7 +181,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
     if (!dirty.current) return
     setSaved(false)
     const timer = setTimeout(() => {
-      save(doc, team.syncedLayer)
+      save(doc, team.syncedLayer, tablet?.workKey)
         .then(() => setSaved(true))
         .catch(() => notify('자동 저장에 실패했습니다. PNG로 저장하세요.'))
     }, 250)
@@ -190,7 +190,7 @@ export function App({ initial, warn }: { initial: Page; warn?: string }) {
   useEffect(() => {
     const handler = () => {
       if (document.visibilityState === 'hidden' && dirty.current)
-        void save(doc, team.syncedLayer).catch(() => {})
+        void save(doc, team.syncedLayer, tablet?.workKey).catch(() => {})
     }
     document.addEventListener('visibilitychange', handler)
     return () => document.removeEventListener('visibilitychange', handler)
