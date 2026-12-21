@@ -7,6 +7,94 @@ private let host = 4175
 private let guest = 4176
 private let editor = URL(string: "http://127.0.0.1:\(host)/")!
 
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+}
+
+struct Invitation {
+    let root: URL
+    let url: URL
+    private let key: String
+
+    init?(_ text: String) {
+        guard text.utf8.count <= 512,
+              var parts = URLComponents(string: text, encodingInvalidCharacters: false),
+              let scheme = parts.scheme, scheme == "http" || scheme == "https",
+              let host = parts.encodedHost, Self.validHost(host, https: scheme == "https"),
+              let fragment = parts.percentEncodedFragment,
+              fragment.wholeMatch(of: #/key=[A-Za-z0-9_-]{43}/#) != nil else { return nil }
+        if let port = parts.port, !(1...65535).contains(port) { return nil }
+        // 앱이 만든 주소 전체와 비교해 사용자 정보, 경로, 쿼리, 이스케이프 문자를 거부한다.
+        let port = parts.port.map { ":\($0)" } ?? ""
+        guard text == "\(scheme)://\(host)\(port)/#\(fragment)" else { return nil }
+        parts.encodedHost = host.lowercased()
+        if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+        guard let url = parts.url else { return nil }
+        parts.fragment = nil
+        guard let root = parts.url else { return nil }
+        self.root = root
+        self.url = url
+        key = String(fragment.dropFirst(4))
+    }
+
+    private static func validHost(_ host: String, https: Bool) -> Bool {
+        if host.lowercased() == "localhost" || host == "[::1]" { return true }
+        var ip = in_addr()
+        if inet_pton(AF_INET, host, &ip) == 1 {
+            return https || host == "127.0.0.1" || host.hasPrefix("10.") || host.hasPrefix("192.168.")
+                || host.starts(with: #/172\.(1[6-9]|2[0-9]|3[01])\./#)
+        }
+        guard https, host.utf8.count <= 253 else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            var address = in6_addr()
+            return inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &address) == 1
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.last?.starts(with: #/[a-zA-Z]/#) == true && labels.allSatisfy {
+            $0.wholeMatch(of: #/[a-zA-Z0-9-]{1,63}/#) != nil && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+        }
+    }
+
+    func verify() async throws -> Bool {
+        struct Session: Decodable { let role: String }
+        struct Status: Decodable {
+            struct Participant: Decodable { let id, name: String }
+            let participant: Participant
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        config.timeoutIntervalForResource = 6
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        func read<T: Decodable>(_ path: String, as type: T.Type, token: String? = nil) async throws -> T? {
+            var request = URLRequest(url: root.appending(path: path))
+            if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+            let (bytes, response) = try await session.bytes(for: request)
+            guard response.url == request.url, (response as? HTTPURLResponse)?.statusCode == 200,
+                  response.mimeType == "application/json" else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 4096 else { return nil }
+                data.append(byte)
+            }
+            return try? JSONDecoder().decode(type, from: data)
+        }
+
+        // 관리자 포트에는 초대 키를 보내지 않는다. 메인 키로는 participant가 오지 않는다.
+        guard try await read("api/session", as: Session.self)?.role == "guest",
+              let person = try await read("api/status", as: Status.self, token: key)?.participant
+        else { return false }
+        return !person.id.isEmpty && person.id != "main" && !person.name.isEmpty
+    }
+}
+
 private extension NSScreen {
     var displayID: CGDirectDisplayID? {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
@@ -71,9 +159,128 @@ private final class EditorWindow: NSWindow {
     override var canBecomeMain: Bool { !movingToDisplay && super.canBecomeMain }
 }
 
+// 참여 창에는 관리자 메시지 핸들러와 파일 열기, 창 이동, 서버 종료 동작을 연결하지 않는다.
 @MainActor
+final class ParticipantWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+    private unowned let app: AppDelegate
+    private let root: URL
+    private var initialURL: URL?
+    private var pending: CheckedContinuation<Bool, Never>?
+
+    init(app: AppDelegate, invitation: Invitation) {
+        self.app = app
+        self.root = invitation.root
+        self.initialURL = invitation.url
+        super.init()
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.isRestorable = false
+        window.title = "TabletControl · 참여자 · " + (root.host() ?? "")
+        window.contentMinSize = NSSize(width: 760, height: 520)
+        window.center()
+    }
+
+    // 탐색 정책이 다루지 않는 스크립트, 이미지, fetch 등도 초대 주소의 출처로 한정한다.
+    private func resourceRules() async throws -> WKContentRuleList? {
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        let allowed = "^(blob:)?" + NSRegularExpression.escapedPattern(for: root.absoluteString)
+        let pattern = String(decoding: try JSONEncoder().encode(allowed), as: UTF8.self)
+        let rules = """
+        [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+         {"trigger":{"url-filter":\(pattern)},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}}]
+        """
+        let id = UUID().uuidString
+        let list = try await store.compileContentRuleList(forIdentifier: id, encodedContentRuleList: rules)
+        try? await store.removeContentRuleList(forIdentifier: id)
+        return list
+    }
+
+    func load() async throws -> Bool {
+        guard let initialURL, let rules = try await resourceRules() else { return false }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.userContentController.add(rules)
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        window.contentView = web
+        app.participants.insert(self)
+        return await withCheckedContinuation { continuation in
+            pending = continuation
+            web.load(URLRequest(url: initialURL, timeoutInterval: 8))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                if self?.pending != nil { self?.window.close() }
+            }
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        app.participants.remove(self)
+        pending?.resume(returning: false)
+        pending = nil
+        (window.contentView as? WKWebView)?.stopLoading()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard action.targetFrame?.isMainFrame == true, let url = action.request.url else { return .cancel }
+        if action.shouldPerformDownload && url.absoluteString.hasPrefix("blob:" + root.absoluteString) {
+            return .download
+        }
+        guard url == initialURL, action.request.httpMethod == "GET" else { return .cancel }
+        initialURL = nil
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+        -> WKNavigationResponsePolicy {
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+              http.url?.absoluteString.components(separatedBy: "#").first == root.absoluteString,
+              http.statusCode == 200, http.mimeType == "text/html" else {
+            window.close()
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        window.close()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if pending != nil { window.close() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if pending != nil { window.close() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pending?.resume(returning: true)
+        pending = nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { window.close() }
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = app
+    }
+}
+
+#if !OFFLINE_TEST
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+#endif
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
+                         WKDownloadDelegate, WKScriptMessageHandlerWithReply {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -94,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var fullScreen = false
     private var recentRequests: [String] = []
     private var downloads: [WKDownload: (file: URL, name: String)] = [:]
+    fileprivate var participants = Set<ParticipantWindow>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
@@ -168,11 +376,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func openEditor() {
         guard !closing, server.isRunning else { return }
         window.title = "TabletControl"
-        let web = WKWebView()
+        let config = WKWebViewConfiguration()
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "joinInvitation")
+        let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         window.contentView = web
         web.load(URLRequest(url: editor))
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.name == "joinInvitation", message.frameInfo.isMainFrame,
+              let web = message.webView, web === window.contentView, web.url == editor,
+              origin.protocol == editor.scheme, origin.host == editor.host, origin.port == host,
+              !closing, server.isRunning else {
+            return replyHandler(nil, "Mac 앱의 관리 화면에서만 참여할 수 있습니다.")
+        }
+        guard let text = message.body as? String, let invitation = Invitation(text) else {
+            return replyHandler(nil, "참여자 초대 링크 전체를 붙여넣어 주세요.")
+        }
+        Task {
+            do {
+                guard try await invitation.verify(), !closing, server.isRunning else {
+                    return replyHandler(nil, "유효한 참여자 초대 링크가 아닙니다. 새 초대를 요청하세요.")
+                }
+                let participant = ParticipantWindow(app: self, invitation: invitation)
+                guard try await participant.load(), !closing else {
+                    return replyHandler(nil, "참여자 화면을 열지 못했습니다. 초대 링크와 연결 상태를 확인하세요.")
+                }
+                participant.window.makeKeyAndOrderFront(nil)
+                replyHandler(true, nil)
+            } catch {
+                replyHandler(nil, "초대 링크에 연결할 수 없습니다. 네트워크와 공유 상태를 확인하세요.")
+            }
+        }
     }
 
     private func sendSnapshot(request: String? = nil, error: MoveError? = nil,
@@ -227,7 +466,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func windowWillEnterFullScreen(_ notification: Notification) { fullScreen = true }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreen = false }
     func windowDidExitFullScreen(_ notification: Notification) { fullScreen = false }
-    func windowWillClose(_ notification: Notification) { closing = true }
+    func windowWillClose(_ notification: Notification) {
+        closing = true
+        if let web = window.contentView as? WKWebView {
+            web.configuration.userContentController.removeScriptMessageHandler(forName: "joinInvitation")
+        }
+        for participant in participants { participant.window.close() }
+    }
 
     private func fail(_ message: String) {
         guard !closing else { return }
@@ -297,6 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func downloadDidFinish(_ download: WKDownload) {
         guard let item = downloads.removeValue(forKey: download) else { return }
         defer { try? FileManager.default.removeItem(at: item.file) }
+        guard let window = download.webView?.window else { return }
         let png: Data
         do {
             png = try Data(contentsOf: item.file)
