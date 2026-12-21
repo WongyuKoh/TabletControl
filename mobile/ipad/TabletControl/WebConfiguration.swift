@@ -19,7 +19,20 @@ enum WebConfiguration {
         guard let list else { return nil }
 
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        // Keep per-participant drafts in IndexedDB across launches. Older Mac editors
+        // wrote the connection key to localStorage instead of sessionStorage.
+        let sessionOnly = """
+        (() => {
+          localStorage.removeItem('paired')
+          const setItem = Storage.prototype.setItem
+          Storage.prototype.setItem = function (key, value) {
+            if (this !== localStorage || key !== 'paired') setItem.call(this, key, value)
+          }
+        })()
+        """
+        config.userContentController.addUserScript(WKUserScript(
+            source: sessionOnly, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         config.applicationNameForUserAgent = [config.applicationNameForUserAgent, "TabletControlTablet/1.0"]
             .compactMap { $0 }.joined(separator: " ")
         config.defaultWebpagePreferences.allowsContentJavaScript = true

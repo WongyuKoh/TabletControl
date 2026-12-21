@@ -3,7 +3,7 @@
     android:layout_height="match_parent"
     android:importantForAutofill="noExcludeDescendants">
 
-    <ScrollView
+    <local.tabletcontrol.tablet.ConnectionPanel
         android:id="@+id/start"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -124,7 +124,7 @@
                 android:textSize="14sp"
                 android:visibility="gone" />
         </LinearLayout>
-    </ScrollView>
+    </local.tabletcontrol.tablet.ConnectionPanel>
 
     <FrameLayout
         android:id="@+id/editor"

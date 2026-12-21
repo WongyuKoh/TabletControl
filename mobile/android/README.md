@@ -7,11 +7,10 @@ Android 8.0(API 26) 이상과 최신 Android 시스템 WebView를 사용하세�
 JDK 21과 Android SDK Platform 36, Build Tools 36.0.0을 설치하고 `ANDROID_HOME`을 SDK 경로로 지정합니다. 저장소 루트에서 실행하세요.
 
 ```sh
-cd mobile/android
-./gradlew clean testDebugUnitTest lintDebug assembleDebug
+npm run tablet:android
 ```
 
-디버그 APK는 `app/build/outputs/apk/debug/app-debug.apk`에 생성됩니다. 앱 ID는 `local.tabletcontrol.tablet`입니다. 첫 빌드에는 인터넷 연결이 필요합니다.
+단위 테스트가 통과하면 디버그 APK가 `release/TabletControl.apk`에 생성됩니다. 앱 ID는 `local.tabletcontrol.tablet`입니다. 첫 빌드에는 인터넷 연결이 필요합니다.
 
 ## 연결
 

@@ -11,6 +11,7 @@
     "start": "npm run build && node server/start.mjs",
     "desktop:build": "npm run build && node scripts/build-desktop.mjs",
     "desktop:test": "npm run desktop:build && node --test desktop/server.test.mjs",
+    "tablet:android": "cd mobile/android && ./gradlew testDebugUnitTest assembleDebug && mkdir -p ../../release && cp app/build/outputs/apk/debug/app-debug.apk ../../release/TabletControl.apk",
     "dev": "vite",
     "test": "node --test test/*.test.mjs",
     "test:ui": "npm run build && playwright test"

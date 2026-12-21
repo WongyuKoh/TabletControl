@@ -81,7 +81,7 @@ struct ConnectionTests {
             NSApplication.shared.setActivationPolicy(.prohibited)
             let config = try await WebConfiguration.make(for: connection.root)!
             let web = WKWebView(frame: .zero, configuration: config)
-            precondition(!web.configuration.websiteDataStore.isPersistent)
+            precondition(web.configuration.websiteDataStore.isPersistent)
             let navigation = Navigation()
             web.navigationDelegate = navigation
             await withCheckedContinuation {
@@ -90,9 +90,12 @@ struct ConnectionTests {
             }
             let check = try await web.callAsyncJavaScript("""
                 localStorage.setItem("test", "1")
+                localStorage.setItem("paired", "legacy")
+                sessionStorage.setItem("paired", "current")
                 const crossOrigin = await fetch(location.origin.replace("127.0.0.1", "localhost") + "/other",
                     {mode:"no-cors"}).then(() => false, () => true)
                 return navigator.userAgent.endsWith(" TabletControlTablet/1.0") &&
+                    !localStorage.getItem("paired") && sessionStorage.getItem("paired") === "current" &&
                     localStorage.getItem("test") === "1" && received && !location.hash && crossOrigin &&
                     (await fetch("/same")).ok && window.open("/popup") === null
                 """, arguments: [:], in: nil, contentWorld: .page)

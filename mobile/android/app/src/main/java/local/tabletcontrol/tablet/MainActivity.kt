@@ -2,10 +2,13 @@ package local.tabletcontrol.tablet
 
 import android.Manifest
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.AttributeSet
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
+import android.widget.ScrollView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
@@ -19,6 +22,17 @@ import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import local.tabletcontrol.tablet.databinding.MainBinding
+
+// Constrain the panel before its children are measured. Changing padding after layout
+// clips both ends of the address field on a tablet's first landscape frame.
+class ConnectionPanel(context: Context, attrs: AttributeSet) : ScrollView(context, attrs) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = MeasureSpec.getSize(widthMeasureSpec)
+        val max = (460 * resources.displayMetrics.density).toInt() + paddingLeft + paddingRight
+        val width = minOf(available, max)
+        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var ui: MainBinding
@@ -44,11 +58,6 @@ class MainActivity : ComponentActivity() {
             )
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             WindowInsetsCompat.CONSUMED
-        }
-        ui.start.addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
-            val density = resources.displayMetrics.density
-            val side = maxOf((16 * density).toInt(), (right - left - (460 * density).toInt()) / 2)
-            view.setPadding(side, view.paddingTop, side, view.paddingBottom)
         }
         ui.scan.setOnClickListener {
             if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()

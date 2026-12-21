@@ -91,7 +91,7 @@ private struct ConnectionView: View {
                 Text("Mac에 연결")
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text("Mac의 태블릿 연결 QR 코드 또는 참여자 초대 링크를 사용하세요.")
+                Text("Mac의 QR 코드를 스캔하거나\n연결 주소 또는 초대 링크를 붙여넣으세요.")
                     .font(.body)
                     .foregroundStyle(Palette.muted)
                     .lineSpacing(3)
