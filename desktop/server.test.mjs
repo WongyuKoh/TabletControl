@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -8,6 +9,11 @@ import { test } from 'node:test'
 
 const contents = resolve('release/TabletControl.app/Contents')
 const local = '127.0.0.1'
+
+test('내장 Node가 앱 밖에서 패키지 설정을 찾지 않도록 번들에 모듈 형식을 담는다', () => {
+  const manifest = JSON.parse(readFileSync(resolve(contents, 'Resources/package.json'), 'utf8'))
+  assert.equal(manifest.type, 'module')
+})
 
 async function availablePorts() {
   const servers = [createServer(), createServer()]

@@ -51,7 +51,8 @@ function bundle() {
   cpSync(process.execPath, join(contents, 'Helpers/node'))
   const license = join(dirname(process.execPath), '../LICENSE')
   if (existsSync(license)) cpSync(license, join(resources, 'Node-LICENSE'))
-  for (const path of ['dist', 'server', 'node_modules/playwright-core', 'LICENSE'])
+  // Keep Node's package scope inside the app even when it lives in a protected folder.
+  for (const path of ['dist', 'server', 'package.json', 'node_modules/playwright-core', 'LICENSE'])
     cpSync(path, join(resources, path), { recursive: true, dereference: true })
   cpSync('desktop/watch-parent.mjs', join(resources, 'watch-parent.mjs'))
 }
