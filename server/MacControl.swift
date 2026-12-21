@@ -311,6 +311,7 @@ func focusedFrame(_ app: AXUIElement, keyboard: Bool) throws -> CGRect {
 @MainActor
 protocol WindowControl {
     var id: CGWindowID { get }
+    var viewOnly: Bool { get }
     var lastSize: CGSize? { get }
     func current() throws -> Window
     func frame() async throws -> Data
@@ -323,19 +324,25 @@ final class Session: WindowControl {
     let id: CGWindowID
     let pid: pid_t
     let owner: NSRunningApplication
-    let app: AXUIElement
+    let app: AXUIElement?
+    var viewOnly: Bool { app == nil }
     let filter: SCContentFilter
     var lastSize: CGSize?
 
-    init(window: SCWindow, pid: pid_t) throws {
-        try checkAccess()
+    init(window: SCWindow, pid: pid_t, viewOnly: Bool = false) throws {
         guard let owner = NSRunningApplication(processIdentifier: pid),
               window.owningApplication?.processID == pid else { throw Failure.missing }
         self.id = window.windowID
         self.pid = pid
         self.owner = owner
-        app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.3)
+        if viewOnly {
+            app = nil
+        } else {
+            try checkAccess()
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.3)
+            self.app = app
+        }
         filter = SCContentFilter(desktopIndependentWindow: window)
     }
 
@@ -381,6 +388,7 @@ final class Session: WindowControl {
     }
 
     func verify(_ window: Window, at point: CGPoint?) throws {
+        guard let app else { throw Failure.input }
         try checkAccess()
         try checkScreen()
         guard !owner.isTerminated, NSWorkspace.shared.frontmostApplication == owner else { throw Failure.focus }
@@ -469,6 +477,7 @@ extension WindowControl {
     }
 
     func input(_ event: Input) async throws {
+        guard !viewOnly else { throw Failure.input }
         let window = try current()
         guard window.frame.size == lastSize else { throw Failure.changed }
         if event.type == "key" {
@@ -533,15 +542,17 @@ struct MacControl {
                 try Reply(op: op, windows: windows).write()
                 return
             }
-            guard op == "open", args.count == 4 else { throw Failure.missing }
+            guard op == "open" else { throw Failure.missing }
             let session: Session
-            if args[2] == "app" {
+            if args.count == 4, args[2] == "app" {
                 session = try await launchApp(args[3])
             } else {
-                guard let id = CGWindowID(args[2]), let pid = pid_t(args[3]),
+                let viewOnly = args.count == 5 && args[4] == "--view-only"
+                guard args.count == 4 || viewOnly,
+                      let id = CGWindowID(args[2]), let pid = pid_t(args[3]),
                       let window = try await shareableWindows().first(where: { $0.windowID == id })
                 else { throw Failure.missing }
-                session = try Session(window: window, pid: pid)
+                session = try Session(window: window, pid: pid, viewOnly: viewOnly)
             }
             try Reply(op: op).write()
             try await serve(session)
