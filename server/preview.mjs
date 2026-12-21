@@ -6,6 +6,18 @@ const sizes = {
   tablet: [1024, 1366],
   phone: [390, 844],
 }
+export function deviceOptions(device) {
+  if (typeof device !== 'string' || !Object.hasOwn(sizes, device)) throw Error('기기를 확인하세요.')
+  const [width, height] = sizes[device]
+  const mobile = device === 'phone' || device === 'tablet'
+  return {
+    viewport: { width, height },
+    isMobile: mobile,
+    hasTouch: mobile,
+    deviceScaleFactor: mobile ? 2 : 1,
+  }
+}
+
 export function previewSpec({ url, device }, blockedPorts, allowHttps = false) {
   const target = new URL(url)
   if (
@@ -14,21 +26,10 @@ export function previewSpec({ url, device }, blockedPorts, allowHttps = false) {
       !(allowHttps && target.protocol === 'https:' && /^[a-z0-9.-]+$/i.test(target.hostname))) ||
     target.username ||
     target.password ||
-    blockedPorts.includes(Number(target.port)) ||
-    !Object.hasOwn(sizes, device)
+    blockedPorts.includes(Number(target.port))
   )
     throw Error('Mac에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.')
-  const [width, height] = sizes[device]
-  const mobile = device === 'phone' || device === 'tablet'
-  return {
-    url: target.href,
-    options: {
-      viewport: { width, height },
-      isMobile: mobile,
-      hasTouch: mobile,
-      deviceScaleFactor: mobile ? 2 : 1,
-    },
-  }
+  return { url: target.href, options: deviceOptions(device) }
 }
 
 export async function preview(input, ports) {

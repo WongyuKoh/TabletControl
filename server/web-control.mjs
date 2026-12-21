@@ -1,17 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
-import { previewSpec } from './preview.mjs'
+import { parseEvent } from './control.mjs'
+import { deviceOptions, previewSpec } from './preview.mjs'
 
-const keys = new Set([
-  'Enter',
-  'Backspace',
-  'Tab',
-  'Escape',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-])
 const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
 
 function webSpec(input, blockedPorts) {
@@ -93,13 +84,45 @@ async function isolate(page, cdp, origin) {
   }, origin)
 }
 
-const normalized = (n) => Number.isFinite(n) && n >= 0 && n <= 1
+async function emulate(cdp, { viewport, isMobile, hasTouch, deviceScaleFactor }) {
+  const { width, height } = viewport
+  // resize 핸들러에서도 전환된 기기의 터치 지원 여부를 읽을 수 있게 한다.
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: hasTouch })
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    screenWidth: width,
+    screenHeight: height,
+    screenOrientation: { type: width > height ? 'landscapePrimary' : 'portraitPrimary', angle: 0 },
+    mobile: isMobile,
+    deviceScaleFactor,
+  })
+}
+
 const position = (n, size) => Math.min(n * size, size - 1)
+const sendTouch = (cdp, type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+
+async function screenshot(cdp) {
+  // 명시적인 CSS 영역 없이 캡처하면 Chrome이 그동안 들어오는 터치 좌표를 DPR로 한 번 더 나눈다.
+  const { cssVisualViewport: view } = await cdp.send('Page.getLayoutMetrics', {}, { timeout: 5000 })
+  const clip = {
+    x: view.pageX,
+    y: view.pageY,
+    width: view.clientWidth,
+    height: view.clientHeight,
+    scale: view.scale,
+  }
+  const { data } = await cdp.send(
+    'Page.captureScreenshot',
+    { format: 'jpeg', quality: 80, clip },
+    { timeout: 5000 },
+  )
+  return Buffer.from(data, 'base64')
+}
 
 async function drag(page, cdp, touch, x, y, toX, toY, duration) {
   const steps = Math.max(2, Math.ceil(duration / 16))
-  const sendTouch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
-  if (touch) await sendTouch('touchStart', [{ x, y }])
+  if (touch) await sendTouch(cdp, 'touchStart', [{ x, y }])
   else {
     await page.mouse.move(x, y)
     await page.mouse.down()
@@ -112,43 +135,86 @@ async function drag(page, cdp, touch, x, y, toX, toY, duration) {
       if (wait > 0) await delay(wait)
       const nextX = x + (toX - x) * fraction
       const nextY = y + (toY - y) * fraction
-      if (touch) await sendTouch('touchMove', [{ x: nextX, y: nextY }])
+      if (touch) await sendTouch(cdp, 'touchMove', [{ x: nextX, y: nextY }])
       else await page.mouse.move(nextX, nextY)
     }
   } finally {
-    if (touch) await sendTouch('touchEnd', [])
+    if (touch) await sendTouch(cdp, 'touchEnd', [])
     else await page.mouse.up()
   }
 }
 
+// 페이지 안에서 실행한다. 실제 복사·붙여넣기 명령은 Mac 클립보드에 접근하므로 보내지 않는다.
+function editClipboard({ key, text }) {
+  let doc = document
+  let element = doc.activeElement
+  while (element) {
+    if (element.shadowRoot?.activeElement) element = element.shadowRoot.activeElement
+    else if (element.tagName === 'IFRAME' && element.contentDocument) {
+      doc = element.contentDocument
+      element = doc.activeElement
+    } else break
+  }
+  if (!element || (key !== 'paste' && element.type === 'password')) return
+  const clipboardData = new DataTransfer()
+  if (key === 'paste') clipboardData.setData('text/plain', text)
+  const event = new ClipboardEvent(key, { clipboardData, bubbles: true, cancelable: true, composed: true })
+  if (!element.dispatchEvent(event)) {
+    // 자체 편집기가 기본 동작을 취소했다면 직접 제공한 일반 텍스트만 사용한다.
+    if (key !== 'paste') return clipboardData.getData('text/plain')
+    return
+  }
+  // value를 직접 바꾸지 않아야 입력 이벤트와 실행 취소 기록이 유지된다.
+  if (key === 'paste') {
+    doc.execCommand('insertText', false, text)
+    return
+  }
+  const selected =
+    element.selectionStart != null
+      ? element.value.slice(element.selectionStart, element.selectionEnd)
+      : doc.getSelection()?.toString()
+  if (!selected) return
+  if (key === 'cut') doc.execCommand('delete')
+  return selected
+}
+
+async function shortcut(page, key, clipboard) {
+  if (key === 'selectAll') return page.keyboard.press('ControlOrMeta+a')
+  if (key === 'undo') return page.keyboard.press('ControlOrMeta+z')
+  if (key === 'redo') return page.keyboard.press('ControlOrMeta+Shift+z')
+  if (key === 'paste' && !clipboard.text) return
+  const copied = await page.evaluate(editClipboard, {
+    key,
+    text: key === 'paste' ? clipboard.text : undefined,
+  })
+  if (typeof copied === 'string' && copied) clipboard.text = copied
+}
+
 async function dispatch(page, cdp, touch, event) {
   const { type, key, text, dx, dy, duration } = event
-  if (type === 'text' && typeof text === 'string') return page.keyboard.insertText(text)
-  if (type === 'key' && keys.has(key)) return page.keyboard.press(key)
+  if (type === 'text') return page.keyboard.insertText(text)
+  if (type === 'key') return page.keyboard.press(key)
   if (type === 'back') return page.goBack(navigation)
   if (type === 'forward') return page.goForward(navigation)
   if (type === 'reload') return page.reload(navigation)
-  if (!normalized(event.x) || !normalized(event.y)) throw Error()
 
   // 모바일에서 viewport 메타 태그나 확대 배율에 따라 보이는 CSS 영역이 달라진다.
   // Chrome 입력은 이 영역의 좌상단 기준이므로 DPR과 문서 스크롤을 더하지 않는다.
   const { cssVisualViewport: view } = await cdp.send('Page.getLayoutMetrics')
   const x = position(event.x, view.clientWidth)
   const y = position(event.y, view.clientHeight)
-  if (type === 'tap') return touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
+  if (type === 'tap') {
+    if (!touch) return page.mouse.click(x, y)
+    await sendTouch(cdp, 'touchStart', [{ x, y }])
+    return sendTouch(cdp, 'touchEnd', [])
+  }
   if (type === 'double') return page.mouse.dblclick(x, y)
   if (type === 'secondary') return page.mouse.click(x, y, { button: 'right' })
-  if (type === 'scroll' && Number.isFinite(dx) && Number.isFinite(dy)) {
+  if (type === 'scroll') {
     await page.mouse.move(x, y)
     return page.mouse.wheel(dx, dy)
   }
-  if (
-    type === 'drag' &&
-    normalized(event.toX) &&
-    normalized(event.toY) &&
-    Number.isFinite(duration) &&
-    duration >= 0
-  ) {
+  if (type === 'drag') {
     const toX = position(event.toX, view.clientWidth)
     const toY = position(event.toY, view.clientHeight)
     return drag(page, cdp, touch, x, y, toX, toY, duration)
@@ -161,10 +227,12 @@ export async function openWeb(input, blockedPorts) {
   const { origin } = target
   const address = target.hostname + ':' + port
   const socket = target.protocol === 'https:' ? 'wss:' : 'ws:'
+  const clipboard = { text: '' }
   let browser
   let page
   let closing
   async function shutdown() {
+    clipboard.text = ''
     // Mac에서 Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
     try {
       await page?.context().close()
@@ -188,13 +256,15 @@ export async function openWeb(input, blockedPorts) {
       ],
     })
     page = await browser.newPage({
-      ...options,
+      viewport: null,
       acceptDownloads: false,
       serviceWorkers: 'block',
       permissions: [],
     })
     const cdp = await page.context().newCDPSession(page)
     await isolate(page, cdp, origin)
+    let current = options
+    await emulate(cdp, current)
     await page.goto(url, navigation)
     function checkPage() {
       if (closing || page.isClosed() || !page.url().startsWith(origin + '/')) {
@@ -205,18 +275,29 @@ export async function openWeb(input, blockedPorts) {
     return {
       async frame() {
         checkPage()
-        const bytes = await page
-          .screenshot({ type: 'jpeg', quality: 80, caret: 'initial', timeout: 5000 })
-          .catch(() => {
-            throw Error('웹 화면을 가져오지 못했습니다.')
-          })
+        const bytes = await screenshot(cdp).catch(() => {
+          throw Error('웹 화면을 가져오지 못했습니다.')
+        })
         checkPage()
         return bytes
       },
-      async input(event) {
+      async input(raw) {
         checkPage()
         try {
-          await dispatch(page, cdp, options.hasTouch, event)
+          const event = parseEvent(raw, 'web')
+          if (event.type === 'shortcut') return await shortcut(page, event.key, clipboard)
+          if (event.type === 'device') {
+            const next = deviceOptions(event.device)
+            try {
+              await emulate(cdp, next)
+              current = next
+            } catch (error) {
+              await emulate(cdp, current).catch(() => (closing ??= shutdown()))
+              throw error
+            }
+            return
+          }
+          await dispatch(page, cdp, current.hasTouch, event)
         } catch {
           throw Error('웹 입력을 처리하지 못했습니다.')
         }

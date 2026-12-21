@@ -36,6 +36,67 @@ test('입력은 좌표, 허용 키, 짧은 단일 행 텍스트로 제한한다'
   })
   assert.deepEqual(parseEvent({ type: 'text', text: '한국어' }, 'mac'), { type: 'text', text: '한국어' })
 })
+test('기기 전환은 웹만 허용하고 편집 단축키와 이동 키는 정해진 이름만 전달한다', () => {
+  for (const device of ['web', 'desktop', 'tablet', 'phone']) {
+    const event = { type: 'device', device }
+    assert.deepEqual(parseEvent({ ...event, url: 'http://localhost:1234' }, 'web'), event)
+    assert.throws(() => parseEvent(event, 'mac'), { status: 400 })
+  }
+  for (const device of ['original', 'unknown', ['web'], undefined])
+    assert.throws(() => parseEvent({ type: 'device', device }, 'web'), { status: 400 })
+  for (const kind of ['mac', 'web']) {
+    for (const key of ['Delete', 'Home', 'End', 'PageUp', 'PageDown'])
+      assert.deepEqual(parseEvent({ type: 'key', key }, kind), { type: 'key', key })
+    for (const key of ['copy', 'cut', 'paste', 'selectAll', 'undo', 'redo'])
+      assert.deepEqual(parseEvent({ type: 'shortcut', key, modifiers: ['cmd'], text: '금지' }, kind), {
+        type: 'shortcut',
+        key,
+      })
+    for (const key of ['Cmd+Q', 'Control+C', 'Enter', 'constructor', ['paste']])
+      assert.throws(() => parseEvent({ type: 'shortcut', key }, kind), { status: 400 })
+  }
+})
+test('이전 캡처와 기기 전환을 순서대로 처리하고 같은 JPEG에도 새 기기와 ETag를 보낸다', async (t) => {
+  const driver = mockDriver(t)
+  const controls = createControl({ openWeb: async () => driver })
+  t.after(() => controls.stop())
+  const info = await controls.start({ kind: 'web', url: 'http://localhost', device: 'web' })
+  const capture = Promise.withResolvers()
+  const changing = Promise.withResolvers()
+  const changed = Promise.withResolvers()
+  driver.frame.mock.mockImplementationOnce(() => capture.promise)
+  driver.input.mock.mockImplementationOnce(() => {
+    changing.resolve()
+    return changed.promise
+  })
+  const before = controls.frame()
+  const switchTo = (device) => controls.input({ id: info.id, event: { type: 'device', device } })
+  const change = switchTo('desktop')
+  const after = controls.frame()
+  await Promise.resolve()
+  assert.equal(driver.input.mock.callCount(), 0)
+  capture.resolve(Buffer.from('jpeg'))
+  const first = await before
+  await changing.promise
+  assert.equal(controls.info.device, 'web')
+  assert.equal(driver.frame.mock.callCount(), 1)
+  changed.resolve()
+  await change
+  const next = await after
+  assert.equal(first.info.device, 'web')
+  assert.deepEqual(next.info, { ...info, device: 'desktop' })
+  assert.deepEqual(controls.info, next.info)
+  assert.notEqual(next.etag, first.etag)
+  assert.equal((await controls.frame()).etag, next.etag)
+  driver.input.mock.mockImplementationOnce(async () => {
+    throw Error()
+  })
+  await assert.rejects(switchTo('phone'), { status: 409 })
+  assert.equal(controls.info.device, 'desktop')
+  assert.equal((await controls.frame()).etag, next.etag)
+  await Promise.all([switchTo('phone'), switchTo('tablet')])
+  assert.deepEqual((await controls.frame()).info, { ...info, device: 'tablet' })
+})
 test('태블릿은 창을 조회하거나 조작 대상을 바꿀 수 없고, 전환 후 이전 대상의 입력은 거부한다', async (t) => {
   const driver = mockDriver(t)
   const listWindows = t.mock.fn(async () => [{ id: 13, app: '테스트', title: '창' }])
