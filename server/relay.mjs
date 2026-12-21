@@ -528,10 +528,13 @@ export function createHandler({
         clearFrame()
         return res.writeHead(204).end()
       case 'GET /api/frame': {
-        const source = control.info ? await control.frame() : frame
+        const source = control.info
+          ? await control.frame(query.get('live') === '1', req.headers['if-none-match'])
+          : frame
         authorize(req)
         // Only the tablet's composed workspace goes to the monitor, never the source alone.
         if (!source) return res.writeHead(204).end()
+        if (source.stream) res.setHeader('X-Frame-Stream', '1')
         if (source.info && !source.info.viewOnly && !participant) {
           res.setHeader('X-Control-Id', source.info.id)
           res.setHeader('X-Control-Kind', source.info.kind)

@@ -75,6 +75,76 @@ async function invite(p: Page, name = '소라') {
   await button(p, '초대 링크 만들기').click()
   return p.getByLabel('참여자 초대 주소').inputValue()
 }
+test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브라우저와 같은 레이어를 연다', async ({
+  page,
+  browser,
+  request,
+}) => {
+  await button(page, '화면 공유').click()
+  await button(page, '공유 연결 켜기').click()
+  await button(page, '현재 화면으로 공동 편집 시작').click()
+  const url = await invite(page)
+  const { origin } = new URL(url)
+  const { pairKey } = await (await request.get(admin + '/api/session')).json()
+  await button(page, '닫기').click()
+  const tablet = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  await tablet.goto(origin)
+  await button(tablet, '기기 연결').click()
+  await button(tablet, '초대 링크로 참여').click()
+  const field = tablet.getByLabel('참여자 초대 링크')
+  for (const [address, message] of [
+    [origin, '전체를 붙여넣으세요'],
+    [admin + new URL(url).hash, '다른 서버의 초대'],
+    [origin + '/#key=' + pairKey, '메인 전용 주소'],
+  ]) {
+    await field.fill(address)
+    await button(tablet, '참여하기').click()
+    await expect(tablet.getByRole('alert')).toContainText(message)
+    expect(await tablet.evaluate(() => localStorage.getItem('paired'))).toBeNull()
+  }
+  await field.fill(url)
+  await button(tablet, '참여하기').click()
+  await expect(button(tablet, '기기 연결')).toContainText('소라')
+  await expect(button(tablet, 'T3 Code에 첨부')).toHaveCount(0)
+  await expect(button(tablet, '화면 설정')).toHaveCount(0)
+  await expect(canvas(tablet)).toBeVisible()
+  await canvas(tablet).tap()
+  await expect(button(page, '소라 레이어')).toContainText('1')
+  const web = await browser.newPage()
+  await web.goto(url)
+  await expect(web.locator('.layer-name').getByText('펜', { exact: true })).toBeVisible()
+  await expect(button(web, '기기 연결')).toContainText('소라')
+  expect(web.url()).toBe(origin + '/')
+  await tablet.close()
+  await web.close()
+})
+
+test('Mac 앱의 초대 참여는 링크만 전용 창에 넘기고 현재 편집과 공유를 유지한다', async ({ page }) => {
+  const opened: string[] = []
+  await page.exposeFunction('acceptInvite', (value: string) => opened.push(value))
+  await page.addInitScript(() => {
+    const bridge = { postMessage: (window as any).acceptInvite }
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: { joinInvitation: bridge } } })
+  })
+  await page.reload()
+  await canvas(page).click()
+  const before = await pixel(page)
+  await button(page, '화면 공유').click()
+  await button(page, '초대 링크로 참여').click()
+  const field = page.getByLabel('참여자 초대 링크')
+  await field.fill('file:///tmp/#key=' + 'x'.repeat(43))
+  await button(page, '참여하기').click()
+  await expect(page.getByRole('alert')).toContainText('참여자 초대 링크')
+  expect(opened).toEqual([])
+  const link = 'https://tablet.example/#key=' + 'a'.repeat(43)
+  await field.fill(link)
+  await field.press('Enter')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(opened).toEqual([link])
+  expect(await pixel(page)).toEqual(before)
+  await expect(button(page, '기기 연결')).toHaveText('태블릿 연결')
+})
+
 test('공동 화면에서 참여자별 표시, 한 항목 가져오기와 독립적인 실행 취소, 초대 해제', async ({
   page,
   browser,

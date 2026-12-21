@@ -70,7 +70,16 @@ test.beforeEach(async ({ page, request }) => {
   guest.on('request', handler)
   admin = 'http://127.0.0.1:' + (await listen(host))
   site = createServer((req, res) => {
-    if (req.url === '/state') {
+    if (req.url === '/motion') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+        <style>
+          body { margin:0; background:white }
+          header { height:20px; background:repeating-linear-gradient(to right,#ef1435 0 .5px,#1f51f0 .5px 1px) }
+          div { width:40px; height:40px; background:black; animation:slide 1s linear alternate infinite }
+          @keyframes slide { to { transform:translateX(800px) } }
+        </style>
+        <header></header><div></div>`)
+    } else if (req.url === '/state') {
       let data = ''
       req.on('data', (chunk) => (data += chunk))
       req.on('end', () => {
@@ -353,6 +362,36 @@ test('Mac에서 복사한 내용을 조작 화면에 단축키와 태블릿 버�
   await t.close()
 })
 
+test('움직이는 웹을 태블릿에서 바로 고정해도 양쪽 편집기는 2배 원본의 선과 색을 보존한다', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/motion')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  await expect.poll(() => screen.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1440)
+  const original = tablet.waitForResponse((res) => res.url().endsWith('/api/frame'))
+  await button(tablet, '화면 고정 후 편집').click()
+  expect((await original).headers()['content-type']).toBe('image/png')
+  for (const view of [tablet, page]) {
+    const canvas = view.locator('.art canvas')
+    await expect(canvas).toHaveAttribute('width', '2880')
+    await expect(canvas).toHaveAttribute('height', '1800')
+    expect(
+      await canvas.evaluate((c: HTMLCanvasElement) => [...c.getContext('2d')!.getImageData(0, 7, 2, 1).data]),
+    ).toEqual([239, 20, 53, 255, 31, 81, 240, 255])
+  }
+  const download = tablet.waitForEvent('download')
+  await button(tablet, 'PNG 저장').click()
+  const png = readFileSync(await (await download).path())
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([2880, 1800])
+  await tablet.close()
+})
+
 test('같은 작업대의 실시간 웹에서 복사·붙여넣기와 기기 전환 후 레이어 복구', async ({ page, context }) => {
   test.setTimeout(60000)
   await page.getByLabel('localhost 웹 주소').fill(local)
@@ -378,12 +417,12 @@ test('같은 작업대의 실시간 웹에서 복사·붙여넣기와 기기 전
       const c = document.createElement('canvas')
       const ctx = c.getContext('2d')!
       ctx.drawImage(img, 0, 0, 100, 100)
-      return [img.naturalWidth, img.naturalHeight, ctx.getImageData(5, 5, 1, 1).data[2]]
+      return [img.naturalWidth, img.naturalHeight, ...ctx.getImageData(5, 5, 1, 1).data]
     })
-  await expect.poll(pixels).toEqual([1440, 900, expect.any(Number)])
+  const desktop = [2880, 1800, 199, 176, 237, 255]
+  await expect.poll(pixels).toEqual(desktop)
   await button(t, '휴대폰').click()
-  await expect.poll(pixels).toEqual([780, 1688, expect.any(Number)])
-  expect((await pixels())[2]).toBeLessThan(90)
+  await expect.poll(pixels).toEqual([780, 1688, 240, 58, 52, 255])
   await button(t, '펜').click()
   const canvas = stage.locator('.art canvas')
   await expect(canvas).toHaveAttribute('width', '780')
@@ -396,10 +435,9 @@ test('같은 작업대의 실시간 웹에서 복사·붙여넣기와 기기 전
   await expect(canvas).toHaveAttribute('width', '780')
   await expect(t.locator('.layer')).toHaveCount(2)
   await button(t, '화면 조작').click()
-  await expect.poll(pixels).toEqual([2048, 2732, expect.any(Number)])
+  await expect.poll(pixels).toEqual([2048, 2732, 199, 176, 237, 255])
   await button(t, '웹').click()
-  await expect.poll(pixels).toEqual([1440, 900, expect.any(Number)])
-  expect((await pixels())[2]).toBeGreaterThan(180)
+  await expect.poll(pixels).toEqual(desktop)
   await screen.click({ position: { x: rect.width / 2, y: rect.height * 0.12 } })
   await expect.poll(() => webState.clicks).toBe(1)
   expect(webState.text).toBe('reporepo')

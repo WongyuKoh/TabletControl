@@ -22,6 +22,7 @@ import {
 import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
 import { Scanner } from './Scanner'
+import { InvitationTabs, invitationUrl } from './Invitation'
 import { surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
@@ -99,11 +100,13 @@ export async function request(
   }
   return res
 }
-async function getSession(key: string) {
+async function getSession(key: string, inviteOnly = false) {
   const s: Session = await (await request('session')).json()
+  if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
   if (s.role === 'host') return s
   if (!key) return empty
   const status = await (await request('status', key)).json()
+  if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
   localStorage.setItem('paired', key)
   return {
     ...empty,
@@ -156,8 +159,8 @@ export function useLink(notify: (s: string) => void) {
     displayVersion.current++
     setSession((prev) => ({ ...prev, output }))
   }
-  async function connect(key: string) {
-    const s = await getSession(key)
+  async function connect(key: string, inviteOnly = false) {
+    const s = await getSession(key, inviteOnly)
     setSession(s)
     setOnline(true)
     setLastControl('')
@@ -484,6 +487,7 @@ export function Connection({
   const [busy, setBusy] = useState(false)
   const [key, setKey] = useState('')
   const [scan, setScan] = useState(false)
+  const [joining, setJoining] = useState(false)
   const [method, setMethod] = useState('0')
   const [tab, setTab] = useState<'web' | 'mac'>('web')
   const [windows, setWindows] = useState<WindowOption[]>([])
@@ -553,6 +557,14 @@ export function Connection({
   function pair(address: string) {
     setScan(false)
     void run(async () => {
+      if (joining) {
+        const url = invitationUrl(address.trim())
+        if (url.origin !== location.origin)
+          throw Error('다른 서버의 초대입니다. 받은 링크를 브라우저에서 직접 여세요.')
+        await link.connect(url.hash.slice('#key='.length), true)
+        close()
+        return
+      }
       if (address.includes('://') && new URL(address).origin !== location.origin)
         throw Error('설치한 앱과 같은 주소의 QR 코드를 사용하세요.')
       const token = address.split('#key=').pop()?.trim()
@@ -572,9 +584,7 @@ export function Connection({
       }
     >
       {!link.online && (
-        <p>
-          연결을 확인하지 못했습니다. Mac에서 <code>npm start</code>로 실행한 주소를 사용하세요.
-        </p>
+        <p>연결을 확인하지 못했습니다. Mac에서 TabletControl을 실행하고 연결 주소를 확인하세요.</p>
       )}
       {host ? (
         <fieldset disabled={busy} className={direct ? 'direct-settings' : s.enabled ? 'mac-settings' : ''}>
@@ -1015,9 +1025,20 @@ export function Connection({
         </>
       ) : (
         <>
+          <InvitationTabs
+            label="내 Mac 연결"
+            joining={joining}
+            select={(join) => {
+              setJoining(join)
+              setScan(false)
+              setError('')
+              setKey('')
+            }}
+          />
           <p>
-            Mac의 TabletControl에서 ‘태블릿 연결’을 켜고 QR 코드를 스캔하세요. 설치한 앱에서는 여기서 직접
-            스캔하거나 연결 주소를 붙여넣으세요.
+            {joining
+              ? '받은 참여자 초대 링크를 붙여넣거나 QR 코드를 스캔하세요. 공동 편집에서 내 레이어에 그릴 수 있습니다.'
+              : 'Mac의 TabletControl에서 ‘태블릿 연결’을 켜고 QR 코드를 스캔하거나 연결 주소를 붙여넣으세요.'}
           </p>
           {window.isSecureContext && navigator.mediaDevices && (
             <Button icon={Camera} label="QR 코드 스캔" onClick={() => setScan(!scan)}>
@@ -1035,19 +1056,20 @@ export function Connection({
           )}
           <input
             type="password"
-            aria-label="연결 주소"
-            placeholder="Mac에서 복사한 연결 주소"
+            autoComplete="off"
+            aria-label={joining ? '참여자 초대 링크' : '연결 주소'}
+            placeholder={joining ? '참여자 초대 링크' : 'Mac에서 복사한 연결 주소'}
             value={key}
             onChange={(e) => setKey(e.target.value)}
           />
           <Button
-            label="Mac에 연결"
+            label={joining ? '참여하기' : 'Mac에 연결'}
             className="primary full"
             icon={Link2}
-            disabled={busy}
+            disabled={busy || !key.trim()}
             onClick={() => pair(key)}
           >
-            Mac에 연결
+            {joining ? '참여하기' : 'Mac에 연결'}
           </Button>
         </>
       )}

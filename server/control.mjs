@@ -146,38 +146,48 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       if (pending === id) pending = undefined
     }
   }
-  async function frame() {
+  async function frame(live = false, etag) {
     const target = current
     if (!target?.confirmed) throw stopped()
+    const tag = () => '"' + target.info.id + '-' + target.revision + '"'
+    const stream = live && !!target.adapter.liveFrame
+    // Wait outside the capture lock. A slow viewer must not block a device change or a full-size capture.
+    let preview
+    if (stream && !target.switching && !target.reading) {
+      const info = target.info
+      try {
+        preview = await target.adapter.liveFrame(etag === tag() ? target.bytes : undefined)
+      } catch (e) {
+        throw publicError(e, '웹 화면을 읽지 못했습니다.', info.kind)
+      }
+      if (current !== target) throw stopped()
+      if (info !== target.info || target.switching) preview = undefined
+    }
     // 기기 전환을 요청한 뒤 시작한 캡처는 새 뷰포트와 기기 정보가 모두 준비될 때까지 기다린다.
     while (target.switching) {
       await target.switching
       if (target !== current) throw stopped()
     }
-    // Share a single capture across concurrent viewers. An unchanged frame keeps its ETag.
-    if (!target.reading) {
-      target.reading = (async () => {
-        const bytes = await target.adapter.frame()
-        if (target !== current) throw stopped()
-        if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 15 * 1024 * 1024) throw Error()
-        if (!target.bytes?.equals(bytes)) {
-          target.bytes = bytes
-          target.revision++
-        }
-        return {
-          bytes: target.bytes,
-          etag: '"' + target.info.id + '-' + target.revision + '"',
-          type: 'image/jpeg',
-          info: target.info,
-        }
-      })().finally(() => {
-        target.reading = undefined
-      })
-    }
     try {
-      const result = await target.reading
+      // Only full captures take the lock. A freeze request must never join a motion preview.
+      if (!preview && !target.reading) {
+        target.reading = Promise.resolve(target.adapter.frame()).finally(() => {
+          target.reading = undefined
+        })
+      }
+      const bytes = preview ?? (await target.reading)
       if (current !== target) throw stopped()
-      return result
+      const limit = target.info.kind === 'web' ? 24 : 15
+      if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > limit * 1024 * 1024) throw Error()
+      if (!target.bytes?.equals(bytes)) target.revision++
+      target.bytes = bytes
+      return {
+        bytes,
+        etag: tag(),
+        type: bytes[0] === 0x89 ? 'image/png' : 'image/jpeg',
+        info: target.info,
+        stream,
+      }
     } catch (e) {
       throw publicError(e, '화면을 읽지 못했습니다. Mac에서 창이 열려 있는지 확인하세요.', target.info.kind)
     }
@@ -199,7 +209,7 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       if (switching) {
         if (target !== current) throw stopped()
         target.info = { ...target.info, device: event.device }
-        // 웹과 데스크톱처럼 JPEG가 같아도 기기가 바뀌면 다음 응답에 새 ETag가 필요하다.
+        // 웹과 데스크톱처럼 이미지가 같아도 기기가 바뀌면 다음 응답에 새 ETag가 필요하다.
         target.bytes = undefined
       }
     })

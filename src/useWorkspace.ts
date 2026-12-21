@@ -118,6 +118,7 @@ export function useWorkspace(
     let rejected: Doc | undefined
     let drawing: Layer | undefined
     let sent: Layer | undefined
+    let committing: Layer | undefined
     let previewReady = false
     let sending = false
     let timer = 0
@@ -125,16 +126,18 @@ export function useWorkspace(
 
     // Coalesce moves behind one request. Renew a stationary stroke before the relay's 4s expiry.
     function schedulePreview() {
-      if (!previewReady || sending || timer || signal.aborted) return
+      if ((!previewReady && !committing) || sending || timer || signal.aborted) return
       clearTimeout(renewal)
-      if (drawing !== sent) timer = window.setTimeout(previewNext, drawing ? 32 : 0)
-      else if (drawing) renewal = window.setTimeout(previewNext, 1500)
+      const next = committing ?? drawing
+      if (next !== sent) timer = window.setTimeout(previewNext, next ? 32 : 0)
+      else if (next) renewal = window.setTimeout(previewNext, 1500)
     }
 
     async function previewNext() {
       timer = 0
-      if (!previewReady || (!drawing && !sent) || signal.aborted) return
-      sent = drawing
+      const next = committing ?? drawing
+      if ((!previewReady && !committing) || (!next && !sent) || signal.aborted) return
+      sent = next
       sending = true
       try {
         await request(
@@ -265,6 +268,11 @@ export function useWorkspace(
           !initial && !refresh && page.doc !== rejected && (confirmed ? !same(page, confirmed) : host)
         try {
           if (writing) {
+            // A slow save may outlive the preview. Keep only this stroke on the confirmed base alive.
+            if (sent && !page.live && page.doc.base === confirmed?.doc.base) {
+              committing = sent
+              schedulePreview()
+            }
             await write(page)
           } else {
             // Resume only once all pending writes have settled, even if the pen hasn't moved.
@@ -309,6 +317,7 @@ export function useWorkspace(
             retry = window.setTimeout(resolve, 1200)
           })
         } finally {
+          committing = undefined
           reading = undefined
         }
       }

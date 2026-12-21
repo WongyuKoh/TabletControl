@@ -248,7 +248,8 @@ test('화면 고정과 획 저장이 늦어져도 Mac에서 첫 획이 유지되
     await tablet.mouse.up()
     await stroke.started
     await expect(layers(tablet)).toHaveCount(2)
-    await tablet.waitForTimeout(250)
+    // Even if saving takes longer than the relay's preview expiry, keep the stroke visible.
+    await tablet.waitForTimeout(4300)
     expect(previews.every((p) => p.preview)).toBe(true)
     expect(await center(page)).toEqual(ink)
     await expect(layers(page)).toHaveCount(1)

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Camera,
@@ -18,6 +18,7 @@ import {
   UserRoundMinus,
 } from 'lucide-react'
 import { Button, Modal } from './controls'
+import { InvitationTabs, invitationUrl, macInvitation } from './Invitation'
 import { request, reason, type Link } from './Link'
 import { StrokeIcon } from './Inspector'
 import type { Layer } from './model'
@@ -39,10 +40,17 @@ export function TeamDialog({
   freeze?: () => Promise<void>
 }) {
   const { session, host, participant } = link
+  const app = host ? macInvitation : undefined
+  const [joining, setJoining] = useState(false)
+  const [address, setAddress] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [invite, setInvite] = useState<Invite>()
+  const invitation = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (invite) invitation.current?.scrollIntoView({ block: 'nearest' })
+  }, [invite])
   const [path, setPath] = useState(0)
   const [copied, setCopied] = useState(false)
   const [confirm, setConfirm] = useState('')
@@ -67,7 +75,48 @@ export function TeamDialog({
   return (
     <Modal title="화면 공유" close={close}>
       <fieldset disabled={busy} className="team">
-        {!session.enabled ? (
+        {app && (
+          <InvitationTabs
+            label="내 화면 공유"
+            joining={joining}
+            select={(join) => {
+              setJoining(join)
+              setError('')
+            }}
+          />
+        )}
+        {joining && app ? (
+          <form
+            className="join-invitation"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void run(async () => {
+                await app.postMessage(invitationUrl(address.trim()).href)
+                close()
+              })
+            }}
+          >
+            <p>받은 초대 링크를 붙여넣으세요. 지금 작업은 그대로 두고 새 창에서 참여합니다.</p>
+            <input
+              aria-label="참여자 초대 링크"
+              placeholder="참여자 초대 링크"
+              type="password"
+              autoComplete="off"
+              autoFocus
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+            />
+            <Button
+              type="submit"
+              label="참여하기"
+              icon={Link2}
+              className="primary"
+              disabled={!address.trim()}
+            >
+              {busy ? '연결 중…' : '참여하기'}
+            </Button>
+          </form>
+        ) : !session.enabled ? (
           <>
             <p>
               연결을 켜고 참여자별 초대 링크를 만드세요. 참여자는 공유 화면을 보고 캡처하거나 본인 레이어를
@@ -239,10 +288,13 @@ export function TeamDialog({
                   </Button>
                 </div>
                 {invite && (
-                  <div className="invite">
+                  <div className="invite" ref={invitation}>
                     <QRCodeSVG value={url} size={128} marginSize={2} />
                     <div>
                       <strong>{invite.name} · 참여자 전용</strong>
+                      <p className="small">
+                        브라우저에서 링크를 열거나 Mac 앱의 화면 공유 → 초대 링크로 참여에 붙여넣으세요.
+                      </p>
                       <select
                         aria-label="초대 연결 경로"
                         value={path}
@@ -300,9 +352,6 @@ export function TeamDialog({
                             setInvite(await (await request('invitations?id=' + p.id, session.token)).json())
                             setCopied(false)
                             setConfirm('')
-                            window.requestAnimationFrame(() =>
-                              document.querySelector('.invite')?.scrollIntoView({ block: 'nearest' }),
-                            )
                           })
                         }
                       />

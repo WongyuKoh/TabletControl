@@ -117,10 +117,83 @@ async function screenshot(cdp) {
   }
   const { data } = await cdp.send(
     'Page.captureScreenshot',
-    { format: 'jpeg', quality: 80, clip },
+    { format: 'png', optimizeForSpeed: true, clip },
     { timeout: 5000 },
   )
   return Buffer.from(data, 'base64')
+}
+
+// Chrome pushes changes while the page is moving. Keep only the newest preview, then
+// replace it with one lossless capture once the page has settled.
+function liveFrames(cdp, viewport) {
+  let running = false
+  let timer, preview, original
+  let changed = -Infinity
+  let movingUntil = 0
+  const waiting = new Set()
+  function wake() {
+    for (const done of waiting) done()
+  }
+  cdp.on('Page.screencastFrame', ({ sessionId, metadata, data }) => {
+    void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+    // A clipped PNG capture temporarily changes the surface size. Never publish that surface.
+    const { width, height } = viewport()
+    if (!running || metadata.deviceWidth !== width || metadata.deviceHeight !== height) return
+    const bytes = Buffer.from(data, 'base64')
+    if (preview?.equals(bytes)) return
+    // Single updates like a blinking caret shouldn't repeatedly drop a sharp page back to JPEG.
+    const now = performance.now()
+    if (!preview || now < movingUntil || now - changed < 160) movingUntil = now + 200
+    preview = bytes
+    original = undefined
+    changed = now
+    wake()
+  })
+  function stop() {
+    clearTimeout(timer)
+    if (running) void cdp.send('Page.stopScreencast').catch(() => {})
+    running = false
+    preview = original = undefined
+    wake()
+  }
+  function wait(ms) {
+    return new Promise((resolve) => {
+      function done() {
+        clearTimeout(timeout)
+        waiting.delete(done)
+        resolve()
+      }
+      const timeout = setTimeout(done, ms)
+      waiting.add(done)
+    })
+  }
+  const settling = () => movingUntil - performance.now()
+  return {
+    stop,
+    interacting() {
+      movingUntil = performance.now() + 200
+    },
+    async next(previous) {
+      clearTimeout(timer)
+      timer = setTimeout(stop, 2500)
+      timer.unref()
+      if (!running) {
+        running = true
+        await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 86 }).catch(stop)
+      }
+      if (!running) return
+      if (!preview) await wait(100)
+      else if (previous === original && original) await wait(600)
+      else if (previous === preview && settling() > 0) await wait(settling())
+      return original ?? (settling() > 0 ? preview : undefined)
+    },
+    async capture() {
+      const before = preview
+      const bytes = await screenshot(cdp)
+      if (running && before && before === preview) original = bytes
+      return bytes
+    },
+  }
 }
 
 async function drag(page, cdp, touch, x, y, toX, toY, duration) {
@@ -274,8 +347,7 @@ async function dispatch(page, cdp, touch, event) {
   if (type === 'double') return page.mouse.dblclick(x, y)
   if (type === 'secondary') return page.mouse.click(x, y, { button: 'right' })
   if (type === 'scroll') {
-    await page.mouse.move(x, y)
-    return page.mouse.wheel(dx, dy)
+    return cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy })
   }
   if (type === 'drag') {
     const toX = position(event.toX, view.clientWidth)
@@ -294,7 +366,9 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
   let browser
   let page
   let closing
+  let frames
   async function shutdown() {
+    frames?.stop()
     clipboard.text = ''
     // Mac에서 Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
     try {
@@ -328,6 +402,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     await isolate(page, cdp, origin)
     let current = options
     await emulate(cdp, current)
+    frames = liveFrames(cdp, () => current.viewport)
     await page.goto(url, navigation)
     function checkPage() {
       if (closing || page.isClosed() || !page.url().startsWith(origin + '/')) {
@@ -336,9 +411,15 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     }
     checkPage()
     return {
+      async liveFrame(previous) {
+        checkPage()
+        const bytes = await frames.next(previous)
+        checkPage()
+        return bytes
+      },
       async frame() {
         checkPage()
-        const bytes = await screenshot(cdp).catch(() => {
+        const bytes = await frames.capture().catch(() => {
           throw Error('웹 화면을 가져오지 못했습니다.')
         })
         checkPage()
@@ -348,9 +429,11 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         checkPage()
         try {
           const event = parseEvent(raw, 'web')
+          frames.interacting()
           if (event.type === 'shortcut') return await shortcut(page, event.key, clipboard)
           if (event.type === 'device') {
             const next = deviceOptions(event.device)
+            frames.stop()
             try {
               await emulate(cdp, next)
               current = next

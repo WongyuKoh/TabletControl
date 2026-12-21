@@ -60,6 +60,19 @@
   flex: 1;
   min-width: 120px;
 }
+.join-invitation {
+  display: grid;
+  gap: 14px;
+}
+.source-tabs.invitation-tabs button.action {
+  flex: 1 0 auto;
+  padding: 0 6px;
+}
+@media (max-width: 400px) {
+  .source-tabs.invitation-tabs button.action svg {
+    display: none;
+  }
+}
 .shortcuts .action {
   flex: 1;
   min-width: 0;

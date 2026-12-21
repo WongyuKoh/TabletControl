@@ -35,7 +35,7 @@ import { clamp, decode, type Tool } from './model'
 import type { Team } from './useTeam'
 import './live.css'
 
-type Shot = { src: string; blob: Blob; width: number; height: number; target?: Target }
+type Shot = { src: string; blob: Blob; width: number; height: number; target?: Target; preview: boolean }
 type Point = { x: number; y: number }
 type Action = 'scroll' | 'drag' | 'double' | 'secondary'
 type Input =
@@ -70,9 +70,12 @@ function useFrame(link: Link) {
       reading = true
       let delay = 400
       try {
-        const res = await request('frame', token, 'GET', undefined, etag, ctl.signal)
+        const res = await request('frame?live=1', token, 'GET', undefined, etag, ctl.signal)
         const id = readOnly ? null : res.headers.get('X-Control-Id')
-        if (id) delay = 95
+        const stream = res.headers.has('X-Frame-Stream')
+        // Stream requests wait for Chrome's next change on the server.
+        if (stream) delay = 0
+        else if (id) delay = 95
         if (ctl.signal.aborted) return
         if (res.status !== 304) {
           if (res.status === 204) {
@@ -98,7 +101,14 @@ function useFrame(link: Link) {
               URL.revokeObjectURL(src)
               return
             }
-            setFrame({ blob, src, target, width: image.naturalWidth, height: image.naturalHeight })
+            setFrame({
+              blob,
+              src,
+              target,
+              width: image.naturalWidth,
+              height: image.naturalHeight,
+              preview: stream && blob.type === 'image/jpeg',
+            })
           }
           etag = res.headers.get('etag') || undefined
         }
@@ -373,8 +383,20 @@ export function useLive(
     if (!frame || busy || sending || changed || resizing) return
     setBusy(true)
     try {
+      let blob = frame.blob
+      if (frame.preview) {
+        const res = await request('frame', token, 'GET', undefined, undefined, channel.controller.signal)
+        if (
+          res.headers.get('Content-Type') !== 'image/png' ||
+          (target &&
+            (res.headers.get('X-Control-Id') !== target.id ||
+              res.headers.get('X-Control-Device') !== target.device))
+        )
+          throw Error('조작할 화면이 바뀌었습니다. 새 화면을 확인하세요.')
+        blob = await res.blob()
+      }
       await capture(
-        frame.blob,
+        blob,
         web ? '웹 화면' : 'Mac 화면',
         target?.device,
         web ? { id: target.id } : undefined,

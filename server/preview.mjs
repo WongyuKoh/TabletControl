@@ -14,7 +14,7 @@ export function deviceOptions(device) {
     viewport: { width, height },
     isMobile: mobile,
     hasTouch: mobile,
-    deviceScaleFactor: mobile ? 2 : 1,
+    deviceScaleFactor: 2,
   }
 }
 

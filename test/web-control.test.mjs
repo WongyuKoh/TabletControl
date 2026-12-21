@@ -57,13 +57,10 @@ async function app(
   return { web, take }
 }
 
-function jpegSize(bytes) {
+function pngSize(bytes) {
   assert.ok(Buffer.isBuffer(bytes))
-  assert.equal(bytes.readUInt16BE(), 0xffd8)
-  assert.equal(bytes.readUInt16BE(bytes.length - 2), 0xffd9)
-  const marker = bytes.indexOf(Buffer.from([0xff, 0xc0]))
-  assert.ok(marker > 0)
-  return [bytes.readUInt16BE(marker + 7), bytes.readUInt16BE(marker + 5)]
+  assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
 }
 
 test('잘못된 URL과 기기, 관리·태블릿 포트와 기본 포트를 Chrome 실행 전에 거절한다', async () => {
@@ -150,24 +147,24 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
       </script>`,
     )
     await web.input({ type: 'text', text: '작성 중' })
-    for (const [device, width, height, dpr, layout] of [
-      ['phone', 390, 844, 2, 'small'],
-      ['tablet', 1024, 1366, 2, 'medium'],
-      ['desktop', 1440, 900, 1, 'wide'],
-      ['web', 1440, 900, 1, 'wide'],
+    for (const [device, width, height, touch, layout] of [
+      ['phone', 390, 844, true, 'small'],
+      ['tablet', 1024, 1366, true, 'medium'],
+      ['desktop', 1440, 900, false, 'wide'],
+      ['web', 1440, 900, false, 'wide'],
     ]) {
       await web.input({ type: 'device', device })
       const [bytes] = await Promise.all([web.frame(), web.input({ type: 'tap', x: 0.5, y: 0.5 })])
-      assert.deepEqual(jpegSize(bytes), [width * dpr, height * dpr])
+      assert.deepEqual(pngSize(bytes), [width * 2, height * 2])
       assert.deepEqual(await take('point'), [
         '/draft?step=2',
         '작성 중',
         width,
         height,
-        dpr,
-        dpr === 2 ? 1 : 0,
+        2,
+        touch ? 1 : 0,
         layout,
-        dpr === 2 ? 'touch' : 'mouse',
+        touch ? 'touch' : 'mouse',
         width / 2,
         height / 2,
       ])
@@ -192,7 +189,7 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     )
     const center = { x: 0.5, y: 0.5 }
     const before = await web.frame()
-    assert.deepEqual(jpegSize(before), [1440, 900])
+    assert.deepEqual(pngSize(before), [2880, 1800])
     await web.input({ type: 'tap', ...center })
     assert.deepEqual(await take('up'), [720, 450])
     await Promise.all([web.frame(), web.input({ type: 'text', text: '서울' })])
@@ -429,7 +426,7 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await web.input({ type: 'tap', x: 0.5, y: 0.5 })
     assert.deepEqual(await take('end'), ['mouse', 720, 450])
     await web.input({ type: 'device', device: 'phone' })
-    assert.deepEqual(jpegSize(await web.frame()), [780, 1688])
+    assert.deepEqual(pngSize(await web.frame()), [780, 1688])
     await web.input({ type: 'tap', x: 0.5, y: 0.5 })
     assert.deepEqual(await take('end'), ['touch', 490, 1060])
   })
@@ -453,7 +450,7 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
       },
     )
     assert.deepEqual(await take('load'), ['/', 2, 1])
-    assert.deepEqual(jpegSize(await web.frame()), [2048, 2732])
+    assert.deepEqual(pngSize(await web.frame()), [2048, 2732])
     await web.input({ type: 'tap', x: 0.5, y: 0.5 })
     assert.deepEqual(await take('load'), ['/next', 2, 2])
     for (const [type, path, count] of [
