@@ -77,6 +77,54 @@ test('잘못된 URL과 기기, 관리·태블릿 포트와 기본 포트를 Chro
 
 const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: !chrome }, () => {
+  test('같은 페이지에서 기기를 전환하면 반응형 CSS와 DPR, 터치 좌표가 함께 바뀐다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'web',
+      `
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <style>
+        body { --layout: wide }
+        @media (max-width:1100px) { body { --layout: medium } }
+        @media (max-width:600px) { body { --layout: small } }
+      </style>
+      <textarea style="font-size:18px"></textarea>
+      <script>
+        const field = document.querySelector('textarea')
+        field.focus()
+        history.pushState({}, '', '/draft?step=2')
+        onpointerdown = e => report('point', location.pathname + location.search, field.value,
+          innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints,
+          getComputedStyle(document.body).getPropertyValue('--layout').trim(),
+          e.pointerType, e.clientX, e.clientY)
+      </script>`,
+    )
+    await web.input({ type: 'text', text: '작성 중' })
+    for (const [device, width, height, dpr, layout] of [
+      ['phone', 390, 844, 2, 'small'],
+      ['tablet', 1024, 1366, 2, 'medium'],
+      ['desktop', 1440, 900, 1, 'wide'],
+      ['web', 1440, 900, 1, 'wide'],
+    ]) {
+      await web.input({ type: 'device', device })
+      const [bytes] = await Promise.all([web.frame(), web.input({ type: 'tap', x: 0.5, y: 0.5 })])
+      assert.deepEqual(jpegSize(bytes), [width * dpr, height * dpr])
+      assert.deepEqual(await take('point'), [
+        '/draft?step=2',
+        '작성 중',
+        width,
+        height,
+        dpr,
+        dpr === 2 ? 1 : 0,
+        layout,
+        dpr === 2 ? 'touch' : 'mouse',
+        width / 2,
+        height / 2,
+      ])
+    }
+    await assert.rejects(web.input({ type: 'device', device: 'original' }), /웹 입력/)
+  })
+
   test('화면을 반복해서 받아도 입력 포커스와 한국어·키 입력 상태가 유지된다', async (t) => {
     const { web, take } = await app(
       t,
@@ -114,6 +162,8 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await take('secondary')
     for (const event of [
       { type: 'key', key: 'Meta+V' },
+      { type: 'shortcut', key: 'Meta+V' },
+      { type: 'shortcut', key: 'quit' },
       { type: 'tap', x: -0.1, y: 1 },
       { type: 'drag', ...center, toX: NaN, toY: 1, duration: 30 },
       { type: 'scroll', ...center, dx: Infinity, dy: 0 },
@@ -124,6 +174,91 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await Promise.all([web.close(), web.close()])
     await assert.rejects(web.frame(), /종료/)
     await assert.rejects(web.input({ type: 'tap', ...center }), /종료/)
+  })
+
+  test('웹 세션 안에서 여러 줄을 복사·잘라내기·붙여넣기하고 실행 취소·다시 실행한다', async (t) => {
+    const original = '한글\n두 줄'
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <textarea style="font-size:18px">${original}</textarea>
+      <script>
+        const field = document.querySelector('textarea')
+        field.focus()
+        let previous = field.value
+        field.oninput = () => {
+          if (field.value !== previous) report('input', field.value)
+          previous = field.value
+        }
+        field.onpaste = e => report('paste', e.clipboardData.getData('text/plain'))
+        field.onkeydown = e => report('key-' + e.key)
+      </script>`,
+    )
+    const shortcut = (key) => web.input({ type: 'shortcut', key })
+    await shortcut('selectAll')
+    await shortcut('copy')
+    await web.input({ type: 'device', device: 'phone' })
+    await web.input({ type: 'key', key: 'ArrowRight' })
+    await shortcut('paste')
+    assert.deepEqual(await take('paste'), [original])
+    assert.deepEqual(await take('input'), [original + original])
+    await shortcut('undo')
+    assert.deepEqual(await take('input'), [original])
+    await shortcut('redo')
+    assert.deepEqual(await take('input'), [original + original])
+    await shortcut('selectAll')
+    await shortcut('cut')
+    assert.deepEqual(await take('input'), [''])
+    await shortcut('undo')
+    assert.deepEqual(await take('input'), [original + original])
+    await shortcut('redo')
+    assert.deepEqual(await take('input'), [''])
+    await shortcut('paste')
+    assert.deepEqual(await take('paste'), [original + original])
+    assert.deepEqual(await take('input'), [original + original])
+    for (const key of ['Home', 'Delete', 'End', 'PageUp', 'PageDown']) {
+      await web.input({ type: 'key', key })
+      await take('key-' + key)
+    }
+  })
+
+  test('편집기의 복사 이벤트를 처리하고 비밀번호와 다른 세션의 텍스트는 복사하지 않는다', async (t) => {
+    const field = `
+      <div contenteditable="true">메모</div>
+      <input type="password" value="비밀">
+      <script>
+        const editor = document.querySelector('div')
+        const password = document.querySelector('input')
+        editor.focus()
+        editor.oncopy = e => {
+          e.preventDefault()
+          e.clipboardData.setData('text/plain', '편집기 복사')
+        }
+        editor.onkeydown = e => { if (e.key === 'Escape') report('value', editor.textContent) }
+        password.onkeydown = e => {
+          if (e.key === 'Escape') {
+            report('password', password.value)
+            editor.focus()
+          }
+        }
+      </script>`
+    const first = await app(t, 'web', field)
+    await first.web.input({ type: 'shortcut', key: 'copy' })
+    await first.web.input({ type: 'key', key: 'Tab' })
+    await first.web.input({ type: 'shortcut', key: 'selectAll' })
+    await first.web.input({ type: 'shortcut', key: 'cut' })
+    await first.web.input({ type: 'key', key: 'Escape' })
+    assert.deepEqual(await first.take('password'), ['비밀'])
+    await first.web.input({ type: 'shortcut', key: 'selectAll' })
+    await first.web.input({ type: 'shortcut', key: 'paste' })
+    await first.web.input({ type: 'key', key: 'Escape' })
+    assert.deepEqual(await first.take('value'), ['편집기 복사'])
+    const second = await app(t, 'web', field)
+    await second.web.input({ type: 'shortcut', key: 'paste' })
+    await second.web.input({ type: 'key', key: 'Escape' })
+    assert.deepEqual(await second.take('value'), ['메모'])
   })
 
   test('휴대폰의 축소된 페이지에서 CSS 픽셀로 스크롤하고 현재 화면을 터치한다', async (t) => {
@@ -151,6 +286,13 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     ])
     assert.deepEqual(await take('start'), ['touch', 245, 780])
     assert.deepEqual(await take('end'), ['touch', 735, 1591])
+    await web.input({ type: 'device', device: 'desktop' })
+    await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    assert.deepEqual(await take('end'), ['mouse', 720, 450])
+    await web.input({ type: 'device', device: 'phone' })
+    assert.deepEqual(jpegSize(await web.frame()), [780, 1688])
+    await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    assert.deepEqual(await take('end'), ['touch', 490, 1060])
   })
 
   test('태블릿 DPR을 유지하고 같은 출처의 링크와 뒤로·앞으로·새로고침을 처리한다', async (t) => {

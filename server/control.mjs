@@ -17,7 +17,13 @@ const keys = new Set([
   'ArrowDown',
   'ArrowLeft',
   'ArrowRight',
+  'Delete',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
 ])
+const shortcuts = new Set(['copy', 'paste', 'cut', 'selectAll', 'undo', 'redo'])
 const coordinate = (n) => Number.isFinite(n) && n >= 0 && n <= 1
 const delta = (n) => Number.isFinite(n) && Math.abs(n) <= 2400
 const badInput = () => new RequestError(400, '지원하지 않는 입력입니다.')
@@ -26,8 +32,10 @@ const stopped = () => new RequestError(409, '조작할 화면이 바뀌었습니
 // Only pass the fields used by the selected adapter. No shortcut modifiers or arbitrary key codes.
 export function parseEvent(event, kind) {
   if (!event || typeof event !== 'object') throw badInput()
-  const { type, x, y, dx, dy, toX, toY, duration, key, text } = event
+  const { type, x, y, dx, dy, toX, toY, duration, key, text, device } = event
   if (type === 'key' && keys.has(key)) return { type, key }
+  if (type === 'shortcut' && shortcuts.has(key)) return { type, key }
+  if (kind === 'web' && type === 'device' && devices.has(device)) return { type, device }
   if (
     type === 'text' &&
     typeof text === 'string' &&
@@ -141,6 +149,11 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
   async function frame() {
     const target = current
     if (!target?.confirmed) throw stopped()
+    // 기기 전환을 요청한 뒤 시작한 캡처는 새 뷰포트와 기기 정보가 모두 준비될 때까지 기다린다.
+    while (target.switching) {
+      await target.switching
+      if (target !== current) throw stopped()
+    }
     // Share a single capture across concurrent viewers. An unchanged frame keeps its ETag.
     if (!target.reading) {
       target.reading = (async () => {
@@ -176,16 +189,29 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
     const event = parseEvent(data.event, target.info.kind)
     if (target.waiting >= 6) throw new RequestError(429, '이전 동작이 끝나면 다시 조작하세요.')
     target.waiting++
+    const switching = event.type === 'device'
     const task = target.queue.then(async () => {
+      // 진행 중인 캡처는 이전 기기에서 마친다. 드래그 등 일반 입력은 계속 캡처와 병행한다.
+      if (switching && target.reading) await target.reading.catch(() => {})
       if (target !== current) throw stopped()
+      if (switching && event.device === target.info.device) return
       await target.adapter.input(event)
+      if (switching) {
+        if (target !== current) throw stopped()
+        target.info = { ...target.info, device: event.device }
+        // 웹과 데스크톱처럼 JPEG가 같아도 기기가 바뀌면 다음 응답에 새 ETag가 필요하다.
+        target.bytes = undefined
+      }
     })
-    target.queue = task.catch(() => {})
+    const done = task.catch(() => {})
+    target.queue = done
+    if (switching) target.switching = done
     try {
       await task
     } catch (e) {
       throw publicError(e, '입력을 전달하지 못했습니다. 조작할 화면을 확인하세요.', target.info.kind)
     } finally {
+      if (target.switching === done) target.switching = undefined
       target.waiting--
     }
   }
