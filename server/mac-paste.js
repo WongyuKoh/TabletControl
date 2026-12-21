@@ -2,6 +2,8 @@
 ObjC.import('AppKit')
 ObjC.import('ApplicationServices')
 
+const t3 = 'com.t3tools.t3code'
+
 function isRegularApp(app) {
   // JXA는 64비트 NSApplicationActivationPolicyRegular를 문자열로 반환하기도 한다.
   return app && [0, '0'].includes(app.activationPolicy) && !app.isTerminated
@@ -41,7 +43,7 @@ function isInput(field, pid, targetId) {
       value(field, 'AXContainsProtectedContent') || value(field, 'AXProtectedContent')) return false
   const editable = value(field, 'AXIsEditable')
   if (editable != null && ![true, 1].includes(editable)) return false
-  if (targetId.toLowerCase() !== 'com.t3tools.t3code') return true
+  if (targetId.toLowerCase() !== t3) return true
   // ChatComposer의 aria-label은 Message 또는 Message <대화 제목>이다.
   const label = value(field, 'AXDescription') || value(field, 'AXTitle')
   return /^(Message|메시지)(\s|$)/.test(label)
@@ -81,14 +83,19 @@ function postPaste(board, changeCount, targetId) {
 
 function run(args) {
   if (args[0] === 'list') return listTargets()
+  const text = args[0] === 'copy-text' || args[0] === 'paste-text'
   const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
-  const source = $.CGImageSourceCreateWithData(data, null)
-  if ($.CGImageSourceGetStatus(source) !== 0 || $.CGImageSourceGetCount(source) < 1 ||
-      ObjC.unwrap(ObjC.castRefToObject($.CGImageSourceGetType(source))) !== 'public.png') return 'invalid'
+  if (!text) {
+    const source = $.CGImageSourceCreateWithData(data, null)
+    if ($.CGImageSourceGetStatus(source) !== 0 || $.CGImageSourceGetCount(source) < 1 ||
+        ObjC.unwrap(ObjC.castRefToObject($.CGImageSourceGetType(source))) !== 'public.png') return 'invalid'
+  }
 
   const board = $.NSPasteboard.generalPasteboard
   const changeCount = board.clearContents
-  if (!board.setDataForType(data, $.NSPasteboardTypePNG)) return 'failed'
+  // NSPasteboardTypeString은 표준 입력과 같은 UTF-8 일반 텍스트다.
+  if (!board.setDataForType(data, text ? $.NSPasteboardTypeString : $.NSPasteboardTypePNG)) return 'failed'
   $.NSFileHandle.fileHandleWithStandardOutput.writeData($('copied\n').dataUsingEncoding($.NSUTF8StringEncoding))
+  if (args[0] === 'paste-text') return postPaste(board, changeCount, t3)
   if (args[0] === 'paste') return postPaste(board, changeCount, args[1])
 }

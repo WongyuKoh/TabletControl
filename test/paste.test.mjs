@@ -5,12 +5,14 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { listPasteTargets, paste } from '../server/paste.mjs'
+import { listPasteTargets, paste, pasteText } from '../server/paste.mjs'
 
 const script = fileURLToPath(new URL('../server/mac-paste.js', import.meta.url))
 const source = readFileSync(script, 'utf8')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const auto = { autoPaste: true }
+const draft = '  한글 첫 줄 👋\r\n\t다음 줄\n"$(echo test)"\n  '
+const textCopy = { bytes: Buffer.from(draft, 'utf8'), type: 'public.utf8-plain-text' }
 const editor = { id: 'com.example.Editor-beta', name: '그림 편집기' }
 const pasteKeys = [
   { pid: 123, key: 9, flags: 1048576, down: true },
@@ -40,6 +42,7 @@ function fakeMac(t, options = {}) {
   const $ = Object.assign(key => ({ toString: () => key, dataUsingEncoding: () => key }), {
     NSPasteboard: { generalPasteboard: board },
     NSPasteboardTypePNG: 'public.png',
+    NSPasteboardTypeString: 'public.utf8-plain-text',
     CGImageSourceCreateWithData: data => data,
     CGImageSourceGetStatus: () => options.invalid ? -1 : 0,
     CGImageSourceGetCount: () => 1,
@@ -162,6 +165,52 @@ test('채팅 입력창이 포커스된 경우 T3 PID에 ⌘V만 보내고 명령
   assert.deepEqual(events, pasteKeys)
 })
 
+test('텍스트는 기본적으로 UTF-8 표준 입력으로만 전달하고 공백과 줄바꿈까지 그대로 복사한다', async t => {
+  const { events, copies, command, trusted } = fakeMac(t, { invalid: true })
+  for (const options of [undefined, { autoPaste: 'true' }, { autoPaste: false }]) {
+    const { status, message } = await pasteText(draft, options)
+    assert.equal(status, 'copied')
+    assert.match(message, /텍스트.*⌘V/)
+  }
+  for (const call of command.mock.calls) {
+    assert.deepEqual(call.arguments[1], ['-l', 'JavaScript', script, 'copy-text'])
+  }
+  assert.equal(trusted.mock.callCount(), 0)
+  assert.deepEqual(copies, Array(3).fill(textCopy))
+  assert.deepEqual(events, [])
+})
+
+test('여러 줄 텍스트는 T3 Code 채팅 입력창에 ⌘V만 보내고 전송하지 않는다', async t => {
+  const { events, copies, command } = fakeMac(t, { field: { AXDescription: '메시지 대화' } })
+  const { status, message } = await pasteText(draft, auto)
+  assert.equal(status, 'pasted')
+  assert.match(message, /T3 Code.*명령을 보냈습니다.*텍스트/)
+  assert.deepEqual(command.mock.calls[0].arguments[1], ['-l', 'JavaScript', script, 'paste-text'])
+  assert.deepEqual(copies, [textCopy])
+  assert.deepEqual(events, pasteKeys)
+})
+
+test('이미지 붙여넣기 대상 앱을 지정해도 텍스트는 다른 앱에 넣지 않는다', async t => {
+  const { events, copies } = fakeMac(t, { bundle: editor.id })
+  const { status, message } = await pasteText(draft, { ...auto, target: editor })
+  assert.equal(status, 'copied')
+  assert.match(message, /T3 Code 채팅 입력창.*⌘V/)
+  assert.deepEqual(copies, [textCopy])
+  assert.deepEqual(events, [])
+})
+
+test('텍스트는 유니코드 8000자까지 허용하고 비어 있거나 잘못된 입력은 복사하지 않는다', async t => {
+  const { events, copies, command } = fakeMac(t)
+  const limit = '한🙂'.repeat(4000)
+  for (const input of [null, 123, png, '', ' \n\t', 'a\0b', '\ud800', limit + '한', '가'.repeat(8001)]) {
+    await assert.rejects(pasteText(input, auto), /텍스트/)
+  }
+  assert.equal(command.mock.callCount(), 0)
+  assert.equal((await pasteText(limit)).status, 'copied')
+  assert.deepEqual(copies, [{ bytes: Buffer.from(limit), type: textCopy.type }])
+  assert.deepEqual(events, [])
+})
+
 test('선택한 일반 앱에 채팅 레이블이 없어도 포커스된 입력란의 PID에 ⌘V만 보낸다', async t => {
   const { events, command } = fakeMac(t, {
     bundle: editor.id, policy: '0', field: { AXRole: 'AXTextField', AXDescription: null },
@@ -234,6 +283,16 @@ for (const [name, options, expected] of [
     assert.equal(copies.length, 1)
     assert.deepEqual(events, [])
   })
+
+  test(`텍스트도 ${name} 상태에서는 복사 후 키 입력을 생략한다`, async t => {
+    const { events, copies } = fakeMac(t, options)
+    const { status, message } = await pasteText(draft, auto)
+    assert.equal(status, 'copied')
+    assert.match(message, expected)
+    assert.match(message, /텍스트.*T3 Code 채팅 입력창.*⌘V/)
+    assert.deepEqual(copies, [textCopy])
+    assert.deepEqual(events, [])
+  })
 }
 
 test('잘못된 PNG는 클립보드를 건드리지 않는다', async t => {
@@ -250,10 +309,11 @@ test('잘못된 PNG는 클립보드를 건드리지 않는다', async t => {
 test('클립보드 쓰기가 실패하면 한국어 오류를 던지고 키를 보내지 않는다', async t => {
   const { events } = fakeMac(t, { copyFailed: true })
   await assert.rejects(paste(png, auto), /복사하지 못했습니다/)
+  await assert.rejects(pasteText(draft, auto), /텍스트를 복사하지 못했습니다/)
   assert.deepEqual(events, [])
 })
 
-test('요청을 직렬화하고 시간 초과 전 복사 여부를 구분한다', async t => {
+test('이미지와 텍스트 요청을 직렬화하고 시간 초과 전 복사 여부를 구분한다', async t => {
   const callbacks = []
   t.mock.method(childProcess, 'execFile', (file, args, config, done) => {
     callbacks.push(done)
@@ -262,7 +322,8 @@ test('요청을 직렬화하고 시간 초과 전 복사 여부를 구분한다'
     return { stdin }
   })
   const first = paste(png, auto)
-  const second = paste(png, auto)
+  const second = pasteText(draft, auto)
+  const third = paste(png, auto)
   await Promise.resolve()
   assert.equal(callbacks.length, 1)
   callbacks[0](new Error('timeout'), '')
@@ -271,5 +332,10 @@ test('요청을 직렬화하고 시간 초과 전 복사 여부를 구분한다'
   callbacks[1](new Error('timeout'), 'copied\n')
   const { status, message } = await second
   assert.equal(status, 'copied')
-  assert.match(message, /확인하지 못했습니다/)
+  assert.match(message, /텍스트.*확인하지 못했습니다/)
+  assert.equal(callbacks.length, 3)
+  callbacks[2](new Error('timeout'), 'copied\n')
+  const image = await third
+  assert.equal(image.status, 'copied')
+  assert.match(image.message, /이미지.*확인하지 못했습니다/)
 })
