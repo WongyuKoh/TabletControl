@@ -42,6 +42,7 @@ export function validateLayers(list, validPng) {
     if (
       !validLayerId(id) ||
       ids.has(id) ||
+      (item.rectangular !== undefined && (kind !== 'eraser' || typeof item.rectangular !== 'boolean')) ||
       !string(name, 512) ||
       ![x, y, w, h, originalW, originalH, angle, opacity, size].every(finite) ||
       Math.min(w, h, originalW, originalH, size) <= 0 ||
@@ -58,7 +59,7 @@ export function validateLayers(list, validPng) {
     return result
   }
 
-  function primitive(item, ids) {
+  function primitive(item, ids, inDrawing = false) {
     const result = layerFields(item, ids)
     const { kind, points, text, targetLayerId } = item
     if (!primitiveKinds.includes(kind)) throw bad()
@@ -66,7 +67,10 @@ export function validateLayers(list, validPng) {
       if (!validLayerId(targetLayerId)) throw bad()
       result.targetLayerId = targetLayerId
     }
-    if (line.includes(kind)) {
+    if (item.rectangular) {
+      if (!inDrawing || points !== undefined) throw bad()
+      result.rectangular = true
+    } else if (line.includes(kind)) {
       if (
         !Array.isArray(points) ||
         !points.length ||
@@ -92,7 +96,7 @@ export function validateLayers(list, validPng) {
     const result = layerFields(item, ids)
     if (!Array.isArray(item.items) || (itemsLeft -= item.items.length) < 0) throw bad()
     const childIds = new Set()
-    result.items = item.items.map((child) => primitive(child, childIds))
+    result.items = item.items.map((child) => primitive(child, childIds, true))
     return result
   })
 }
