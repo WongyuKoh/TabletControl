@@ -183,7 +183,7 @@ export function useWorkspace(
           'workspace-preview',
           token,
           'PUT',
-          { version, client, preview: sent ?? null },
+          { version, client, workspaceId: session.workspaceId, preview: sent ?? null },
           undefined,
           signal,
         )
@@ -222,6 +222,7 @@ export function useWorkspace(
         {
           version,
           client,
+          workspaceId: session.workspaceId,
           device: page.device,
           live: page.live,
           name,
@@ -370,7 +371,7 @@ export function useWorkspace(
       clearTimeout(renewal)
       clearTimeout(retry)
     }
-  }, [token, session.pairKey, host])
+  }, [token, session.pairKey, session.workspaceId, host])
 
   return {
     draft,

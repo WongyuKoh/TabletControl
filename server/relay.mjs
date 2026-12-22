@@ -246,6 +246,7 @@ export function createHandler({
   listPasteTargets,
   preview,
   guestPort,
+  pairings,
   origin,
   lan = true,
   controllers = {},
@@ -262,7 +263,9 @@ export function createHandler({
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
-  let guestKey
+  // Never restore the QR secret, invites, control sessions or automatic paste.
+  let guestKey = pairings?.size ? newKey() : undefined
+  const workspaceId = newKey()
   let autoPaste = false
   let pasteTarget
   let apps = new Map()
@@ -292,7 +295,8 @@ export function createHandler({
     const token = /^Bearer +([\w-]+)$/i.exec(req.headers.authorization)?.[1]
     if (token === hostKey && local(req)) return { host: true }
     const participant = team.member(token)
-    if (!guestKey || (token !== guestKey && !participant))
+    const remembered = req.socket.localPort === guestPort && pairings?.has(token)
+    if (!guestKey || (token !== guestKey && !participant && !remembered))
       throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
     if (hostOnly) throw new RequestError(403, '호스트만 사용할 수 있습니다.')
     // Participants have an explicit allowlist, including when new routes are added.
@@ -308,7 +312,7 @@ export function createHandler({
       ].includes(req.method + ' ' + req.url.split('?', 1)[0])
     )
       throw new RequestError(403, '참여자는 화면 보기, 캡처와 내 레이어 편집만 가능합니다.')
-    return { host: false, participant }
+    return { host: false, participant, deviceKey: remembered ? token : undefined }
   }
 
   function clearFrame() {
@@ -326,7 +330,9 @@ export function createHandler({
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
     if (route === 'GET /api/session') return json(res, session(req))
-    const { host, participant } = authorize(
+    const pairingPort = pairings && req.socket.localPort === guestPort
+    if (route === 'GET /api/pairing' && pairingPort) return json(res, { serverId: pairings.serverId })
+    const { host, participant, deviceKey } = authorize(
       req,
       [
         'GET /api/invitations',
@@ -346,7 +352,7 @@ export function createHandler({
       ].includes(route),
     )
 
-    const isTablet = guestKey && req.headers.authorization === 'Bearer ' + guestKey
+    const isTablet = !host && !participant
     const query = new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1))
     const connection = guestKey
     function checkConnection() {
@@ -358,7 +364,22 @@ export function createHandler({
       checkConnection()
       return data
     }
+    async function readWorkspace(limit) {
+      const data = await readShared(limit)
+      // A paired tablet can outlive the process. Revision numbers start over on each Mac launch.
+      if (deviceKey && data?.workspaceId !== workspaceId)
+        throw new RequestError(409, 'Mac에서 새 작업을 불러오는 중입니다.')
+      return data
+    }
     switch (route) {
+      case 'POST /api/pairing':
+        if (!pairingPort || !isTablet || deviceKey)
+          throw new RequestError(403, 'Mac의 메인 QR 코드로만 등록할 수 있습니다.')
+        return json(res, pairings.register())
+      case 'DELETE /api/pairing':
+        if (!deviceKey) throw new RequestError(403, '등록한 기기에서만 연결을 지울 수 있습니다.')
+        pairings.remove(deviceKey)
+        return json(res, { ok: true })
       case 'POST /api/choose-app':
         try {
           return json(res, await controllers.chooseApp())
@@ -398,9 +419,9 @@ export function createHandler({
         return json(res, state)
       }
       case 'PUT /api/workspace':
-        return json(res, workspace.update(await readShared(64 * MiB), host))
+        return json(res, workspace.update(await readWorkspace(64 * MiB), host))
       case 'PUT /api/workspace-preview':
-        workspace.updatePreview(await readShared(8 * MiB))
+        workspace.updatePreview(await readWorkspace(8 * MiB))
         return res.writeHead(204).end()
       case 'POST /api/text': {
         if (attaching) throw new RequestError(429, '이전 붙여넣기가 끝나면 다시 시도하세요.')
@@ -539,6 +560,7 @@ export function createHandler({
             : (apps.get(wanted) ?? (pasteTarget?.id === wanted ? pasteTarget : undefined))
         if (settings.enabled && wanted !== t3 && !selected)
           throw new RequestError(400, 'Mac에서 앱 목록을 불러와 받을 앱을 선택하세요.')
+        if (!settings.enabled) pairings?.clear()
         pasteTarget = settings.enabled ? selected : undefined
         autoPaste = settings.autoPaste
         if (!settings.enabled || !guestKey) {
@@ -553,7 +575,16 @@ export function createHandler({
       }
       case 'GET /api/status':
         if (participant) return json(res, { sharing: true, participant })
-        return json(res, { sharing: Boolean(guestKey), ...pasteSettings(), ...output() })
+        return json(res, {
+          sharing: Boolean(guestKey),
+          ...pasteSettings(),
+          ...output(),
+          ...(deviceKey
+            ? { remembered: true, workspaceId }
+            : pairingPort && isTablet
+              ? { pairable: true, workspaceId }
+              : {}),
+        })
       case 'PUT /api/frame': {
         if (control.info || control.pending) throw new RequestError(409, '먼저 직접 조작을 종료하세요.')
         const revision = ++nextRevision

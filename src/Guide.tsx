@@ -26,9 +26,19 @@ function TabletGuide({ port }: { port: number }) {
           화면에 함께 반영됩니다. 숨긴 레이어도 전송되므로 메인 QR 코드는 본인만 사용하세요.
         </li>
       </ol>
+      <h3>다음부터 자동으로 연결하기</h3>
+      <p>
+        처음 한 번만 메인 QR 코드를 스캔하세요. 다음부터는 같은 주소에서 Mac과 태블릿 앱을 열면 자동으로
+        연결됩니다. 태블릿을 먼저 켜도 Mac이 켜질 때까지 다시 시도합니다. USB를 쓰면 포트 전달도 켜세요.
+      </p>
+      <p>
+        연결을 유지하려면 앱만 닫으세요. Mac에서 <strong>연결 해제</strong>를 누르면 모든 기기의 등록이
+        삭제됩니다. Mac 주소가 바뀌거나 등록을 지웠다면 새 QR 코드를 스캔하세요. 참여자 초대는 저장되지
+        않습니다.
+      </p>
       <p className="tip">
         Wi-Fi의 HTTP 연결은 암호화되지 않습니다. QR 코드와 주소에는 연결 키가 있으니 다른 사람과 공유하지
-        마세요. 작업을 마치면 Mac에서 <strong>연결 해제</strong>를 누르세요.
+        마세요.
       </p>
       <details onToggle={revealSteps}>
         <summary>갤럭시 탭과 iPad에 앱 설치하기</summary>

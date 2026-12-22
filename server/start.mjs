@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHandler } from './relay.mjs'
+import { createPairings } from './pairings.mjs'
 import { paste, pasteText, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
@@ -21,12 +22,16 @@ if (origin && (new URL(origin).protocol !== 'https:' || new URL(origin).origin !
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const bind = process.env.TABLET_BIND || '0.0.0.0'
 // 별도로 실행한 웹 서버와 Mac 앱이 같은 Chrome 프로필을 동시에 열지 않도록 분리한다.
+const storage = join(homedir(), 'Library', 'Application Support', 'TabletControl')
 const sessions = createWebSessions(
-  process.env.TABLET_WEB_SESSION_DIR ||
-    join(homedir(), 'Library', 'Application Support', 'TabletControl', 'WebSessions', String(port)),
+  process.env.TABLET_WEB_SESSION_DIR || join(storage, 'WebSessions', String(port)),
+)
+const pairings = createPairings(
+  process.env.TABLET_PAIRING_DIR || join(storage, 'Pairings', port + '-' + guestPort),
 )
 const handler = createHandler({
   dist,
+  pairings,
   paste,
   pasteText,
   listPasteTargets,
@@ -73,7 +78,7 @@ guest.listen(guestPort, bind, () => {
         port +
         '\n태블릿 전용 포트 ' +
         guestPort +
-        ' · Mac에서 기기 연결을 켜세요.',
+        (pairings.size ? ' · 등록한 태블릿의 연결을 기다립니다.' : ' · Mac에서 기기 연결을 켜세요.'),
     ),
   )
 })

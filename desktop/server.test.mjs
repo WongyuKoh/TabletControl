@@ -206,6 +206,7 @@ async function startBundle(t, sessionDir) {
         TABLET_BIND: local,
         TABLET_DESKTOP: '1',
         TABLET_WEB_SESSION_DIR: sessionDir,
+        TABLET_PAIRING_DIR: resolve(sessionDir, 'Pairings'),
       },
       stdio: ['pipe', 'pipe', 'inherit'],
     },
@@ -267,6 +268,46 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   child.stdin.end()
   await exited
   await verifyReleased(host, guest)
+})
+
+test('Mac 앱을 완전히 종료해도 등록한 태블릿만 자동으로 다시 연결된다', { timeout: 15000 }, async (t) => {
+  const folder = await temporaryWebSession(t)
+  const api = (port, path, key, method = 'GET', data) =>
+    fetch('http://' + local + ':' + port + '/api/' + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + (key ?? ''), 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+  async function close(bundle) {
+    bundle.child.stdin.end()
+    await bundle.exited
+  }
+  const first = await startBundle(t, folder)
+  const { token } = await (await api(first.host, 'session')).json()
+  const { pairKey } = await (
+    await api(first.host, 'session', token, 'POST', { enabled: true, autoPaste: true })
+  ).json()
+  const { key, serverId } = await (await api(first.guest, 'pairing', pairKey, 'POST')).json()
+  await close(first)
+
+  const second = await startBundle(t, folder)
+  const admin = await (await api(second.host, 'session')).json()
+  assert.equal(admin.enabled, true)
+  assert.equal(admin.autoPaste, false)
+  assert.equal((await api(second.guest, 'status', pairKey)).status, 401)
+  assert.deepEqual(await (await api(second.guest, 'pairing')).json(), { serverId })
+  assert.equal((await (await api(second.guest, 'status', key)).json()).remembered, true)
+  const disabled = await api(second.host, 'session', admin.token, 'POST', {
+    enabled: false,
+    autoPaste: false,
+  })
+  assert.equal(disabled.status, 200)
+  await close(second)
+
+  const third = await startBundle(t, folder)
+  assert.equal((await (await api(third.host, 'session')).json()).enabled, false)
+  assert.equal((await api(third.guest, 'status', key)).status, 401)
+  await close(third)
 })
 
 async function verifyReleased(...ports) {

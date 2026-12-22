@@ -27,6 +27,17 @@ import { InvitationTabs, invitationUrl } from './Invitation'
 import { surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
+import {
+  nativeTablet,
+  returnToScanner,
+  initialKey,
+  restoring,
+  savedServerId,
+  remember,
+  isPairing,
+  forgetKey,
+} from './pairing'
+export { nativeTablet, returnToScanner } from './pairing'
 
 export type Target = { kind: 'web' | 'mac'; id: string; device: Device; viewOnly?: boolean }
 type WindowOption = { id: number; title: string; app: string }
@@ -47,6 +58,8 @@ interface Session {
   urls: string[]
   guestPort: number
   pairKey?: string
+  remembered?: boolean
+  workspaceId?: string
   origin: string
   enabled: boolean
   autoPaste: boolean
@@ -61,17 +74,6 @@ const empty: Session = {
   autoPaste: false,
 }
 export const reason = (e: unknown) => (e instanceof Error ? e.message : '작업을 완료하지 못했습니다.')
-// The tablet apps own the scanner. A reload may reuse this window's key, a new window may not.
-export const nativeTablet = /\bTabletControlTablet\/1\.0\b/.test(navigator.userAgent)
-const pairing = nativeTablet ? sessionStorage : localStorage
-const fragment = new URLSearchParams(location.hash.slice(1)).get('key')
-if (fragment) history.replaceState(null, '', location.pathname)
-const initialKey = fragment || pairing.getItem('paired') || ''
-export function returnToScanner() {
-  if (!nativeTablet) return
-  pairing.removeItem('paired')
-  window.location.assign('tabletcontrol://connect')
-}
 class ExpiredSession extends Error {}
 export async function request(
   path: string,
@@ -96,13 +98,14 @@ export async function request(
       signal,
       body: binary ? body : JSON.stringify(body),
       cache: 'no-store',
+      redirect: 'error',
     })
   } catch {
     throw Error('Mac에 연결할 수 없습니다. 네트워크와 실행 상태를 확인하세요.')
   }
   if (!res.ok && res.status !== 304) {
     const data = await res.json().catch(() => ({}))
-    if (res.status === 401 && pairing.getItem('paired') === token) pairing.removeItem('paired')
+    if (res.status === 401 && token) forgetKey(token)
     if (res.status === 401)
       throw new ExpiredSession('연결이 만료되었습니다. 태블릿으로 Mac의 새 QR 코드를 스캔하세요.')
     throw Object.assign(Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.'), {
@@ -116,12 +119,30 @@ async function getSession(key: string, inviteOnly = false, signal?: AbortSignal)
   if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
   if (s.role === 'host') return s
   if (!key) return empty
+  const serverId = savedServerId(key)
+  if (serverId) {
+    const remote = await (await request('pairing', '', 'GET', undefined, undefined, signal)).json()
+    if (remote.serverId !== serverId)
+      throw Error('이 주소의 Mac이 바뀌었습니다. 연결할 Mac의 QR 코드를 확인하세요.')
+  }
   const status = await (await request('status', key, 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
-  pairing.setItem('paired', key)
+  let device
+  if (!nativeTablet && status.sharing && status.pairable && !status.participant) {
+    // A read-only disk or a full device list must not prevent one-time QR access.
+    const issued = await request('pairing', key, 'POST', undefined, undefined, signal)
+      .then((res) => res.json())
+      .catch((error) => {
+        if (error instanceof ExpiredSession) throw error
+      })
+    if (isPairing(issued)) device = issued
+  }
+  signal?.throwIfAborted()
   return {
     ...empty,
-    token: key,
+    token: remember(key, device),
+    remembered: !!device || status.remembered === true,
+    workspaceId: status.workspaceId,
     participant: status.participant,
     desktop: status.desktop,
     screenId: status.screenId,
@@ -174,6 +195,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
   const activeToken = useRef(initialKey)
+  const startup = useRef<AbortController | null>(null)
   if (token) activeToken.current = token
   const projection = useProjection(token, live, role === 'guest' ? session.output : undefined)
   const displayVersion = useRef(0)
@@ -182,30 +204,60 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     setSession((prev) => ({ ...prev, output }))
   }
   async function connect(key: string, inviteOnly = false) {
+    startup.current?.abort()
+    startup.current = null
     const s = await getSession(key, inviteOnly)
+    activeToken.current = s.token
     setSession(s)
     setOnline(true)
     setLastControl('')
     if (s.role === 'guest' && s.enabled) setLive(!!s.participant)
   }
   useEffect(() => {
-    if (!tablet)
-      connect(initialKey)
-        .catch((e) => {
-          if (initialKey) notify(reason(e))
-        })
-        .finally(() => setInitializing(false))
-    const reconnect = () => {
-      // A different tab can join with a different role. Never adopt its credential.
-      getSession(activeToken.current)
-        .then((s) => {
-          setSession(s)
-          setOnline(true)
-        })
-        .catch(() => setOnline(false))
+    let timer = 0
+    let delay = 1500
+    async function reconnect() {
+      clearTimeout(timer)
+      startup.current?.abort()
+      const controller = new AbortController()
+      startup.current = controller
+      const timeout = window.setTimeout(() => controller.abort(), 10000)
+      const key = activeToken.current
+      try {
+        // A different tab can join with a different role. Never adopt its credential.
+        const s = await getSession(key, false, controller.signal)
+        if (controller.signal.aborted) return
+        activeToken.current = s.token
+        setSession(s)
+        setOnline(true)
+        if (s.participant) setLive(true)
+      } catch (e) {
+        if (controller !== startup.current) return
+        setOnline(false)
+        if (key && delay === 1500) notify(reason(e))
+        if (e instanceof ExpiredSession) {
+          activeToken.current = ''
+          setSession(empty)
+          setLive(false)
+        } else if (restoring && key === initialKey && savedServerId(key)) {
+          timer = window.setTimeout(() => {
+            if (controller === startup.current) void reconnect()
+          }, delay)
+          delay = Math.min(delay * 2, 10000)
+        }
+      } finally {
+        clearTimeout(timeout)
+        if (controller === startup.current) setInitializing(false)
+      }
     }
+    if (!tablet) void reconnect()
     window.addEventListener('online', reconnect)
-    return () => window.removeEventListener('online', reconnect)
+    return () => {
+      startup.current?.abort()
+      startup.current = null
+      clearTimeout(timer)
+      window.removeEventListener('online', reconnect)
+    }
   }, [])
   useEffect(() => {
     function close() {
@@ -255,7 +307,8 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
             prev.pasteTarget?.id === status.pasteTarget?.id &&
             prev.pasteTarget?.name === status.pasteTarget?.name &&
             prev.screenId === status.screenId &&
-            prev.output?.session === status.output?.session)
+            prev.output?.session === status.output?.session &&
+            prev.workspaceId === status.workspaceId)
             ? prev
             : {
                 ...prev,
@@ -263,6 +316,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
                 pasteTarget: status.pasteTarget,
                 output: status.output,
                 screenId: status.screenId,
+                workspaceId: status.workspaceId,
               },
         )
         setOnline(true)
@@ -442,12 +496,18 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
       message: string
     }>
   }
-  function forget() {
+  async function forget() {
+    startup.current?.abort()
+    startup.current = null
     activeToken.current = ''
-    if (pairing.getItem('paired') === token) pairing.removeItem('paired')
+    forgetKey(token)
     setSession(empty)
     setLastControl('')
     setLive(false)
+    if (session.remembered)
+      await request('pairing', token, 'DELETE', undefined, undefined, AbortSignal.timeout(3000)).catch(() =>
+        notify('이 기기에서 연결을 지웠습니다. Mac에서도 모든 등록을 취소하려면 연결 해제를 누르세요.'),
+      )
     if (nativeTablet) returnToScanner()
   }
   return {
@@ -694,8 +754,8 @@ export function Connection({
                 <>
                   <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
                   <p className="small">
-                    태블릿에서 이 작업을 함께 편집합니다. 다른 사람은 ‘화면 공유’에서 초대하세요. QR 코드는
-                    공유하지 마세요.
+                    등록한 태블릿은 앱을 다시 열면 자동으로 연결됩니다. 연결 해제 시 모든 등록이 삭제됩니다.
+                    다른 사람은 ‘화면 공유’에서 초대하세요.
                   </p>
                   <div className="pair">
                     <QRCodeSVG value={address} size={148} marginSize={2} />
@@ -1090,6 +1150,12 @@ export function Connection({
               </>
             )}
           </p>
+          {s.remembered && (
+            <p className="small">
+              다음부터 이 Mac에 자동으로 연결됩니다. {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}를 누르면
+              이 기기의 등록이 삭제됩니다.
+            </p>
+          )}
           <div className="row connection-actions">
             {!link.participant && (
               <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
@@ -1099,10 +1165,13 @@ export function Connection({
             <Button
               label={nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
               icon={Unplug}
-              onClick={() => {
-                link.forget()
-                close()
-              }}
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await link.forget()
+                  close()
+                })
+              }
             >
               {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
             </Button>
