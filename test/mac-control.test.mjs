@@ -178,7 +178,36 @@ test('권한 오류에는 설정 위치를 표시하고 도우미 종료 시 대
 // MockWindow만 생성하며 창 목록, 캡처, 권한 조회, 이벤트 전송 API를 호출하지 않는다.
 const offline = String.raw`
 import AppKit
+import ApplicationServices
 import ScreenCaptureKit
+
+final class MockMenu: MenuElement {
+    var pid: pid_t? = 74
+    let title: String?
+    let role: String?
+    let children: [any MenuElement]
+    var enabled = true
+    var hasShortcut = true
+    var succeeds = true
+    var presses = 0
+
+    init(_ title: String, role: String = kAXMenuItemRole, children: [MockMenu] = []) {
+        self.title = title
+        self.role = role
+        self.children = children
+    }
+
+    static func bar(_ heading: String, _ items: [MockMenu]) -> MockMenu {
+        let menu = MockMenu(heading, role: kAXMenuRole, children: items)
+        let entry = MockMenu(heading, role: kAXMenuBarItemRole, children: [menu])
+        return MockMenu("", role: kAXMenuBarRole, children: [entry])
+    }
+
+    func press() -> Bool {
+        presses += 1
+        return succeeds
+    }
+}
 
 @MainActor
 final class MockWindow: WindowControl {
@@ -186,6 +215,8 @@ final class MockWindow: WindowControl {
     var id: CGWindowID { target.id }
     var viewOnly = false
     var hasKeyboardFocus = true
+    var loseFocusAfterCheck = false
+    var menuBar: (any MenuElement)?
     var lastSize: CGSize?
     var events = [CGEvent]()
     var limit = 100
@@ -197,6 +228,7 @@ final class MockWindow: WindowControl {
     func verify(_ window: Window, at point: CGPoint?) throws {
         guard events.count < limit else { throw Failure.focus }
         guard point != nil || hasKeyboardFocus else { throw Failure.focus }
+        if loseFocusAfterCheck { hasKeyboardFocus = false }
         if let point { precondition(target.frame.contains(point)) }
     }
     func deliver(_ event: CGEvent) {
@@ -211,6 +243,61 @@ final class MockWindow: WindowControl {
         events = []
         defer { precondition(events.allSatisfy { $0.flags == flags }) }
         try await input(JSONDecoder().decode(Input.self, from: Data(json.utf8)))
+    }
+
+    func checkNavigation() async throws {
+        let back = #"{"type":"back"}"#
+        let forward = #"{"type":"forward"}"#
+        let reload = #"{"type":"reload"}"#
+        let item = MockMenu("뒤로")
+        menuBar = MockMenu.bar("이동", [item])
+        do { try await run(back); fatalError() } catch Failure.changed {}
+        _ = try await frame()
+        viewOnly = true
+        do { try await run(back); fatalError() } catch Failure.input {}
+        viewOnly = false
+        loseFocusAfterCheck = true
+        do { try await run(back); fatalError() } catch Failure.focus {}
+        loseFocusAfterCheck = false
+        hasKeyboardFocus = true
+        item.enabled = false
+        do { try await run(back); fatalError() } catch Failure.navigation {}
+        precondition(item.presses == 0 && events.isEmpty)
+        item.enabled = true
+        item.succeeds = false
+        do { try await run(back); fatalError() } catch Failure.navigation {}
+        precondition(item.presses == 1 && events.isEmpty)
+
+        for (event, heading, title) in [
+            (back, "이동", "뒤로"), (back, "History", "Back"),
+            (forward, "방문 기록", "앞으로"), (forward, "Go", "Go Forward"),
+            (reload, "보기", "페이지 다시 로드"), (reload, "보기", "새로고침"),
+            (reload, "View", "Reload This Page"), (reload, "View", "Refresh")
+        ] {
+            let command = MockMenu(title)
+            menuBar = MockMenu.bar(heading, [command])
+            try await run(event)
+            precondition(command.presses == 1 && events.isEmpty)
+        }
+
+        let page = MockMenu("Back")
+        page.hasShortcut = false
+        let otherApp = MockMenu("Reload Page")
+        otherApp.pid = 75
+        for (event, heading, items) in [
+            (forward, "Message", [MockMenu("Forward")]), (back, "History", [page]),
+            (back, "Go", [MockMenu("Back"), MockMenu("Go Back")]),
+            (forward, "이동", [MockMenu("모두 앞으로 가져오기")]),
+            (reload, "View", [otherApp]),
+            (reload, "View", [MockMenu("Reload All Tabs"), MockMenu("Run")]),
+            (reload, "보기", [MockMenu("페이지 다시 로드", children: [MockMenu("하위 메뉴")])])
+        ] {
+            menuBar = MockMenu.bar(heading, items)
+            do { try await run(event); fatalError() } catch Failure.navigation {}
+            precondition(items.allSatisfy { $0.presses == 0 } && events.isEmpty)
+        }
+        menuBar = nil
+        do { try await run(reload); fatalError() } catch Failure.navigation {}
     }
 
     func check() async throws {
@@ -309,6 +396,7 @@ final class MockWindow: WindowControl {
 struct Offline {
     static func main() async throws {
         try await MockWindow().check()
+        try await MockWindow().checkNavigation()
         try Reply(op: "open").write()
         try await MacControl.serve(MockWindow())
     }
@@ -316,7 +404,7 @@ struct Offline {
 `
 
 test(
-  'Swift 모의 창에서 포커스·가림·좌표·입력과 프레임 동시 처리를 확인한다',
+  'Swift 모의 창에서 포커스·가림·좌표·탐색 메뉴와 입력·프레임 동시 처리를 확인한다',
   { skip: process.platform !== 'darwin' },
   async (t) => {
     const dir = await fs.mkdtemp(join(os.tmpdir(), 'tablet-control-'))
