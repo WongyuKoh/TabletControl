@@ -224,7 +224,7 @@ async function startBundle(t, sessionDir) {
   return { child, exited, messages, host, guest }
 }
 
-test('Mac 번들에 포함한 플랫폼별 버전과 설치 QR이 제공하는 APK가 빌드 결과와 일치한다', async (t) => {
+test('Mac 번들의 버전과 설치 QR, 태블릿 업데이트, 브라우저 설치 주소의 APK가 빌드 결과와 일치한다', async (t) => {
   const { child, exited, host, guest } = await startBundle(t)
   const admin = 'http://' + local + ':' + host + '/api/'
   const { token, enabled, updates } = await (await fetch(admin + 'session')).json()
@@ -244,6 +244,21 @@ test('Mac 번들에 포함한 플랫폼별 버전과 설치 QR이 제공하는 A
     const received = Buffer.from(await result.arrayBuffer())
     assert.equal(hash('sha256', received), manifest.sha256)
     assert.ok(received.equals(readFileSync('release/TabletControl.apk')))
+
+    const connect = await fetch(admin + 'session', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, autoPaste: false }),
+    })
+    const { pairKey } = await connect.json()
+    const origin = 'http://' + local + ':' + guest
+    const headers = { Authorization: 'Bearer ' + pairKey }
+    const direct = await fetch(origin + '/api/updates/android.apk', { headers })
+    assert.ok(received.equals(Buffer.from(await direct.arrayBuffer())))
+    const link = await fetch(origin + '/api/updates/tablet-link', { method: 'POST', headers })
+    assert.equal(link.status, 200)
+    const browser = await fetch(origin + (await link.json()).path)
+    assert.ok(received.equals(Buffer.from(await browser.arrayBuffer())))
   } else {
     assert.equal(updates.android, undefined)
     assert.equal(issued.status, 404)

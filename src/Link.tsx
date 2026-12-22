@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   MonitorUp,
@@ -125,6 +125,24 @@ export async function request(
   }
   return res
 }
+
+async function installerLink(
+  token: string,
+  kind: 'link' | 'tablet-link',
+  signal?: AbortSignal,
+): Promise<InstallLink> {
+  const issued = await request('updates/' + kind, token, 'POST', undefined, undefined, signal)
+  const { path, lifetime } = await issued.json()
+  if (
+    typeof path !== 'string' ||
+    !/^\/api\/updates\/install\/[\w-]{43}\/TabletControl\.apk$/.test(path) ||
+    !Number.isSafeInteger(lifetime) ||
+    lifetime <= 0
+  )
+    throw Error('설치 주소를 확인하지 못했습니다.')
+  return { path, expires: Date.now() + lifetime }
+}
+
 async function getSession(key: string, inviteOnly = false, signal?: AbortSignal) {
   const s: Session = await (await request('session', '', 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
@@ -205,6 +223,10 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
+  const tabletInstaller = useCallback(
+    (signal: AbortSignal) => installerLink(token, 'tablet-link', signal),
+    [token],
+  )
   const [version, setVersion] = useState<Comparison>()
   useEffect(() => {
     setVersion(undefined)
@@ -537,6 +559,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   return {
     session,
     version,
+    tabletInstaller,
     initializing,
     participant: session.participant,
     shortcuts,
@@ -708,8 +731,7 @@ export function Connection({
   const address = urls[Number(method)] ?? urls[0]
   function createLink() {
     void run(async () => {
-      const { path, lifetime } = await (await request('updates/link', s.token, 'POST')).json()
-      setInstaller({ path, expires: Date.now() + lifetime })
+      setInstaller(await installerLink(s.token, 'link'))
     })
   }
   async function run(fn: () => Promise<void>) {

@@ -60,18 +60,21 @@ function TabletGuide({ port }: { port: number }) {
         <summary>태블릿 앱 설치와 업데이트</summary>
         <ol>
           <li>
-            갤럭시 탭에 앱이 없거나 1.0이라면 Mac의 <strong>태블릿 연결 → 갤럭시 탭 설치 QR</strong>을 여세요.
-            연결 중에는 <strong>연결 관리</strong>에 있습니다.
+            갤럭시 탭에서 Mac에 연결하면 새 버전이 있을 때만 업데이트 창이 열립니다. 자동 연결도 지원합니다.
+            창을 닫았다면 <strong>Mac 연결됨 → 앱 업데이트</strong>를 누르세요.
           </li>
           <li>
-            연결 경로를 확인하고 갤럭시 탭의 <strong>기본 카메라</strong>로 스캔하세요. 받은{' '}
-            <code>TabletControl.apk</code>를 열어 설치 또는 업데이트를 누르세요. 설치 QR은 10분 동안
-            유효합니다.
+            <strong>업데이트</strong>를 누르면 설치 파일을 받아 검증한 뒤 Android 설치 화면이 열립니다.
+            1.1에서는 버튼 이름이 <strong>다운로드</strong>입니다. 설치 권한을 요청하면 연결한 Mac을 확인하고
+            설정에서 <strong>이 출처 허용</strong>을 켠 뒤 돌아오세요.
           </li>
           <li>
-            이후에는 앱에서 메인 QR로 연결하거나 자동 연결되면 버전을 비교합니다. Mac에 새 버전이 있을 때만{' '}
-            <strong>업데이트</strong>가 표시됩니다. 보류했다면 <strong>Mac 연결됨 → 앱 업데이트</strong>에서
-            다시 열 수 있습니다.
+            <strong>1.0을 쓰는 경우</strong> 한 번만 <strong>설치 주소 복사</strong>를 눌러 Chrome 주소창에
+            붙여넣고, 받은 <code>TabletControl.apk</code>를 열어 업데이트하세요. 주소는 10분간 유효합니다.
+          </li>
+          <li>
+            앱을 처음 설치할 때는 Mac의 <strong>태블릿 연결 → 갤럭시 탭 설치 QR</strong>을 기본 카메라로
+            스캔하세요. 연결 중에는 <strong>연결 관리</strong>에서 열 수 있습니다.
           </li>
           <li>
             iPad는 Xcode에서 같은 서명 팀과 번들 ID로 다시 실행하세요. Apple 배포 링크가 설정되어 있으면{' '}

@@ -1085,6 +1085,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       {dialog === 'update' && link.version?.newer && (
         <UpdateDialog
           info={link.version}
+          issueLink={link.tabletInstaller}
           close={close}
           saving={saveState === 'saving'}
           failed={saveState === 'failed'}
