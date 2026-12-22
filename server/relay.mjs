@@ -247,6 +247,7 @@ export function createHandler({
   preview,
   guestPort,
   pairings,
+  updates,
   origin,
   lan = true,
   controllers = {},
@@ -282,6 +283,7 @@ export function createHandler({
     return {
       role: 'host',
       token: hostKey,
+      ...(updates && { updates: updates.manifest }),
       urls: lan ? lanUrls(guestPort || req.socket.localPort, guestKey) : [],
       ...(guestPort ? { guestPort, origin: origin || '', pairKey: guestKey } : {}),
       ...(control.info ? { control: control.info } : {}),
@@ -329,6 +331,14 @@ export function createHandler({
     }
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
+    const tabletPort = req.socket.localPort === guestPort
+    if (
+      updates &&
+      tabletPort &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      path.startsWith('/api/updates/install/')
+    )
+      return updates.download(req, res, path)
     if (route === 'GET /api/session') return json(res, session(req))
     const pairingPort = pairings && req.socket.localPort === guestPort
     if (route === 'GET /api/pairing' && pairingPort) return json(res, { serverId: pairings.serverId })
@@ -347,6 +357,7 @@ export function createHandler({
         'DELETE /api/web-session',
         'POST /api/preview',
         'POST /api/session',
+        'POST /api/updates/link',
         'PUT /api/frame',
         'DELETE /api/frame',
       ].includes(route),
@@ -372,6 +383,16 @@ export function createHandler({
       return data
     }
     switch (route) {
+      case 'POST /api/updates/link':
+        if (!updates || !guestPort) throw new RequestError(404, '설치 파일이 없습니다.')
+        return json(res, updates.issue())
+      case 'GET /api/updates':
+        if (!updates || (!host && !tabletPort)) throw new RequestError(404, '업데이트 정보가 없습니다.')
+        return json(res, updates.manifest)
+      case 'GET /api/updates/android.apk':
+        if (!updates || !tabletPort || !isTablet)
+          throw new RequestError(403, '메인 태블릿에서만 업데이트할 수 있습니다.')
+        return updates.download(req, res)
       case 'POST /api/pairing':
         if (!pairingPort || !isTablet || deviceKey)
           throw new RequestError(403, 'Mac의 메인 QR 코드로만 등록할 수 있습니다.')
@@ -560,7 +581,10 @@ export function createHandler({
             : (apps.get(wanted) ?? (pasteTarget?.id === wanted ? pasteTarget : undefined))
         if (settings.enabled && wanted !== t3 && !selected)
           throw new RequestError(400, 'Mac에서 앱 목록을 불러와 받을 앱을 선택하세요.')
-        if (!settings.enabled) pairings?.clear()
+        if (!settings.enabled) {
+          pairings?.clear()
+          updates?.clear()
+        }
         pasteTarget = settings.enabled ? selected : undefined
         autoPaste = settings.autoPaste
         if (!settings.enabled || !guestKey) {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHandler } from './relay.mjs'
 import { createPairings } from './pairings.mjs'
+import { loadUpdates } from './updates.mjs'
 import { paste, pasteText, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
@@ -32,6 +33,7 @@ const pairings = createPairings(
 const handler = createHandler({
   dist,
   pairings,
+  updates: loadUpdates(fileURLToPath(new URL('../', import.meta.url)), process.env.TABLET_DESKTOP === '1'),
   paste,
   pasteText,
   listPasteTargets,

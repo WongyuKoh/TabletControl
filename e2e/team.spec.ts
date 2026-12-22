@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { resolve } from 'node:path'
-import jsQR from 'jsqr'
+import { readCode } from './qr'
 import { createHandler } from '../server/relay.mjs'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -76,22 +76,7 @@ async function invite(p: Page, name = '소라') {
   await button(p, '초대 링크 만들기').click()
   return p.getByLabel('참여자 초대 주소').inputValue()
 }
-async function readCode(page: Page, selector: string) {
-  const pixels = await page.locator(selector).evaluate(async (svg) => {
-    const image = new Image()
-    image.src =
-      'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 240
-    const ctx = canvas.getContext('2d')!
-    ctx.drawImage(image, 0, 0, 240, 240)
-    return Array.from(ctx.getImageData(0, 0, 240, 240).data)
-  })
-  const code = jsQR(Uint8ClampedArray.from(pixels), 240, 240)
-  if (!code) throw Error('Mac 화면의 QR 코드를 읽을 수 없습니다.')
-  return code.data
-}
+
 test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브라우저와 같은 레이어를 연다', async ({
   page,
   browser,

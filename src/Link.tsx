@@ -18,6 +18,8 @@ import {
   Save,
   FolderOpen,
   Trash2,
+  Download,
+  QrCode,
   X,
 } from 'lucide-react'
 import { Button, Modal, Switch } from './controls'
@@ -27,6 +29,14 @@ import { InvitationTabs, invitationUrl } from './Invitation'
 import { surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
+import {
+  comparison,
+  installed,
+  Installer,
+  type Comparison,
+  type InstallLink,
+  type Releases,
+} from './TabletUpdates'
 import {
   nativeTablet,
   returnToScanner,
@@ -47,6 +57,7 @@ type Choice = Shortcut | { kind: 'mac'; windowId: number; viewOnly?: boolean }
 type PasteTarget = { id: string; name: string }
 const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
 interface Session {
+  updates?: Releases
   participant?: { id: string; name: string }
   desktop?: boolean
   screenId?: number
@@ -194,6 +205,19 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
+  const [version, setVersion] = useState<Comparison>()
+  useEffect(() => {
+    setVersion(undefined)
+    if (!installed || !token || role !== 'guest' || session.participant) return
+    const controller = new AbortController()
+    void request('updates', token, 'GET', undefined, undefined, controller.signal)
+      .then((res) => res.json())
+      .then((manifest) => {
+        if (!controller.signal.aborted) setVersion(comparison(manifest))
+      })
+      .catch(() => {}) // An older Mac can still serve the editor.
+    return () => controller.abort()
+  }, [token, role, session.participant?.id, session.workspaceId])
   const activeToken = useRef(initialKey)
   const startup = useRef<AbortController | null>(null)
   if (token) activeToken.current = token
@@ -512,6 +536,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   }
   return {
     session,
+    version,
     initializing,
     participant: session.participant,
     shortcuts,
@@ -617,6 +642,7 @@ function WebSession({
 }
 
 export function Connection({
+  showUpdate,
   direct: initialDirect,
   guide,
   displaySettings,
@@ -625,6 +651,7 @@ export function Connection({
   capture,
   device,
 }: {
+  showUpdate: () => void
   direct: boolean
   link: Link
   guide: () => void
@@ -641,6 +668,7 @@ export function Connection({
   const [scan, setScan] = useState(false)
   const [joining, setJoining] = useState(false)
   const [method, setMethod] = useState('0')
+  const [installer, setInstaller] = useState<InstallLink>()
   const [tab, setTab] = useState<'web' | 'mac'>('web')
   const [windows, setWindows] = useState<WindowOption[]>([])
   const [windowId, setWindowId] = useState(0)
@@ -677,7 +705,13 @@ export function Connection({
     ...s.urls,
     'http://localhost:' + s.guestPort + '/#key=' + s.pairKey,
   ]
-  const address = urls[Number(method)]
+  const address = urls[Number(method)] ?? urls[0]
+  function createLink() {
+    void run(async () => {
+      const { path, lifetime } = await (await request('updates/link', s.token, 'POST')).json()
+      setInstaller({ path, expires: Date.now() + lifetime })
+    })
+  }
   async function run(fn: () => Promise<void>) {
     setError('')
     setBusy(true)
@@ -717,6 +751,19 @@ export function Connection({
       await link.connect(token)
       close()
     })
+  }
+  if (installer && host && s.updates?.android) {
+    const origins = [...new Set([...(s.enabled ? [address] : []), ...urls].map((url) => new URL(url).origin))]
+    return (
+      <Installer
+        release={s.updates.android}
+        link={installer}
+        origins={origins}
+        renew={createLink}
+        back={() => setInstaller(undefined)}
+        {...{ close, busy, error }}
+      />
+    )
   }
   return (
     <Modal
@@ -802,6 +849,11 @@ export function Connection({
                     </div>
                   </div>
                 </>
+              )}
+              {s.updates?.android && (
+                <Button label="갤럭시 탭 설치 QR" icon={QrCode} onClick={createLink}>
+                  갤럭시 탭 설치 QR · {s.updates.android.versionName}
+                </Button>
               )}
               <div className="paste-options">
                 <Switch
@@ -1156,6 +1208,20 @@ export function Connection({
               누르면 이 기기의 등록이 삭제됩니다.
             </p>
           )}
+          {link.version &&
+            !link.participant &&
+            (link.version.newer ? (
+              <Button label="태블릿 앱 업데이트" icon={Download} onClick={showUpdate}>
+                앱 업데이트 · {link.version.installed.versionName} → {link.version.available.versionName}
+              </Button>
+            ) : (
+              <p className="small">
+                태블릿 앱 {link.version.installed.versionName} ·{' '}
+                {link.version.installed.versionCode === link.version.available.versionCode
+                  ? '최신 버전입니다.'
+                  : 'Mac에서 제공하는 버전보다 최신입니다.'}
+              </p>
+            ))}
           <div className="row connection-actions">
             {!link.participant && (
               <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>

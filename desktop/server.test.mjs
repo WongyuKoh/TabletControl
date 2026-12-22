@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { hash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -222,6 +223,34 @@ async function startBundle(t, sessionDir) {
   assert.equal(first.value, 'TabletControl Mac  http://localhost:' + host)
   return { child, exited, messages, host, guest }
 }
+
+test('Mac 번들에 포함한 플랫폼별 버전과 설치 QR이 제공하는 APK가 빌드 결과와 일치한다', async (t) => {
+  const { child, exited, host, guest } = await startBundle(t)
+  const admin = 'http://' + local + ':' + host + '/api/'
+  const { token, enabled, updates } = await (await fetch(admin + 'session')).json()
+  assert.equal(enabled, false)
+  const folder = resolve(contents, 'Resources/release')
+  assert.deepEqual(updates.ipad, JSON.parse(readFileSync(resolve(folder, 'TabletControl.ipad.json'), 'utf8')))
+  const issued = await fetch(admin + 'updates/link', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token },
+  })
+  if (existsSync('release/TabletControl.android.json')) {
+    const manifest = JSON.parse(readFileSync('release/TabletControl.android.json', 'utf8'))
+    assert.deepEqual(updates.android, manifest)
+    const { path } = await issued.json()
+    const result = await fetch('http://' + local + ':' + guest + path)
+    assert.equal(result.status, 200)
+    const received = Buffer.from(await result.arrayBuffer())
+    assert.equal(hash('sha256', received), manifest.sha256)
+    assert.ok(received.equals(readFileSync('release/TabletControl.apk')))
+  } else {
+    assert.equal(updates.android, undefined)
+    assert.equal(issued.status, 404)
+  }
+  child.stdin.end()
+  await exited
+})
 
 test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가 닫히면 종료한다', { timeout: 15000 }, async (t) => {
   const { child, exited, messages, host, guest } = await startBundle(t)

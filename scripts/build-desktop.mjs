@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { hash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { ipadRelease, readAndroid } from '../server/updates.mjs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -66,6 +76,19 @@ function bundle() {
   for (const path of ['dist', 'server', 'package.json', 'node_modules/playwright-core', 'LICENSE'])
     cpSync(path, join(resources, path), { recursive: true, dereference: true })
   cpSync('desktop/watch-parent.mjs', join(resources, 'watch-parent.mjs'))
+  const folder = join(resources, 'release')
+  mkdirSync(folder)
+  const ipad = ipadRelease(
+    readFileSync('mobile/ipad/TabletControl.xcodeproj/project.pbxproj', 'utf8'),
+    process.env.TABLET_IPAD_UPDATE_URL,
+  )
+  writeFileSync(join(folder, 'TabletControl.ipad.json'), JSON.stringify(ipad))
+  const android = readAndroid('release')
+  if (android) {
+    writeFileSync(join(folder, 'TabletControl.apk'), android.bytes)
+    writeFileSync(join(folder, 'TabletControl.android.json'), JSON.stringify(android.release))
+  } else
+    console.warn('갤럭시 탭 배포 파일이 없습니다. APK를 포함하려면 npm run desktop:with-tablet을 실행하세요.')
 }
 
 function icon() {

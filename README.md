@@ -10,7 +10,7 @@ Mac에서 서비스에 연결하고, 갤럭시 탭이나 iPad에서 조작하다
 
 | 기기 | 처음 설치할 때 |
 | --- | --- |
-| 갤럭시 탭 | Mac에서 빌드한 `release/TabletControl.apk`를 태블릿으로 옮겨 **내 파일**에서 열고 설치합니다. [Android 빌드](mobile/android/) |
+| 갤럭시 탭 | Mac에서 **태블릿 연결 → 갤럭시 탭 설치 QR**을 열고 기본 카메라로 스캔합니다. 받은 `TabletControl.apk`를 내 파일에서 열어 설치합니다. [Android 빌드](mobile/android/) |
 | iPad | Mac의 Xcode에서 [iPad 프로젝트](mobile/ipad/)를 열고 **Signing & Capabilities → Team**에서 서명 팀을 지정합니다. 연결한 iPad를 실행 대상으로 선택하고 **Run**을 누릅니다. |
 
 갤럭시 탭에서 설치 권한을 요청하면 직접 빌드한 APK인지 확인하세요. [Android의 앱 설치 안내](https://developer.android.com/distribute/marketing-tools/alternative-distribution?hl=ko)
@@ -21,6 +21,20 @@ iPad에 직접 설치하려면 Xcode의 Apple 계정과 기기 서명이 필요�
 2. 태블릿 앱에서 **QR 코드 스캔**을 누릅니다. 카메라를 쓰기 어렵다면 Mac에서 **주소 복사**를 누른 뒤 태블릿 앱에 붙여넣고 **연결하기**를 누릅니다. iPad에서는 로컬 네트워크 접근을 허용합니다.
 3. 메인 QR은 본인의 태블릿에서만 사용합니다. 공동 작업자는 **화면 공유**에서 만들어 준 본인 전용 초대 QR이나 링크를 같은 방식으로 엽니다. 앱을 설치하지 않은 사람은 브라우저에 링크를 열어도 됩니다.
 4. 다른 Mac이나 초대로 전환하려면 편집기 상단의 **Mac 연결됨** 또는 참여자 이름을 누르고 **다른 Mac에 연결**을 선택합니다. 연결이 만료됐으면 새 QR을 스캔합니다.
+
+### QR로 앱 업데이트하기
+
+- **갤럭시 탭에 앱이 없거나 1.0일 때** Mac의 **태블릿 연결** 또는 **연결 관리 → 갤럭시 탭 설치 QR**을 엽니다. 연결 경로를 선택한 뒤 태블릿의 기본 카메라로 스캔합니다. 다운로드한 APK를 열어 설치 또는 업데이트를 확인합니다. 첫 설치용 QR은 버전을 직접 비교할 수 없으며 화면 공유를 켜지 않아도 파일만 받습니다. 10분 뒤 또는 QR 재발급 시 이전 주소가 만료됩니다.
+- **갤럭시 탭 1.1부터** 앱에서 메인 연결 QR을 스캔하거나 자동으로 다시 연결하면 기기별 빌드 번호를 비교합니다. Mac에 더 높은 빌드가 있을 때만 안내합니다. **업데이트**를 누른 뒤 Android 설치 화면에서 확인하세요. 미뤘다면 **Mac 연결됨 → 앱 업데이트**를 여세요.
+- **iPad**도 빌드 번호를 비교합니다. 기본 설치 방법은 Mac에서 같은 서명 팀과 번들 ID로 Xcode에서 다시 실행하는 것입니다. 실제로 배포한 버전의 TestFlight 또는 App Store 주소를 설정하면 1.1부터 **Apple에서 열기**를 지원합니다.
+- 웹 편집기는 Mac의 최신 화면을 다시 로드합니다. 일반 브라우저와 참여자 초대에는 네이티브 설치를 제안하지 않습니다. 신뢰하는 Mac과 네트워크에서만 설치하세요. 설치에 앞서 중요한 그림은 PNG로 저장하세요.
+
+#### 배포 파일 준비
+
+1. Android의 `versionCode`와 `versionName`, iPad의 `CURRENT_PROJECT_VERSION`과 `MARKETING_VERSION`은 각 앱의 새 빌드에 맞게 올립니다. 빌드 번호는 플랫폼별로 독립적으로 관리합니다.
+2. JDK 21과 Android SDK 36을 설정하고 `npm run desktop:with-tablet`을 실행합니다. 기존 앱과 동일한 Android 서명 키를 사용하세요. 스크립트가 APK 서명을 확인하고 실제 패키지와 버전을 읽어 `release/TabletControl.apk` 및 `release/TabletControl.android.json`을 생성합니다. Mac 앱은 둘을 검증하고 iPad 버전 정보와 함께 번들에 넣습니다.
+3. 웹 서버만 쓸 때는 `npm run tablet:android` 후 서버를 다시 시작합니다. Mac 앱만 빌드하는 `npm run desktop:build`는 이미 준비된 배포 파일을 포함합니다. APK가 없으면 Android 설치 QR은 표시되지 않습니다.
+4. iPad 배포 링크는 Mac 앱 빌드 또는 서버 실행 시 환경 변수 `TABLET_IPAD_UPDATE_URL`로 설정합니다. 허용 형식은 `https://testflight.apple.com/join/<영숫자 8자>` 또는 `https://apps.apple.com/app/id<숫자>`입니다. 링크의 실제 배포 빌드와 프로젝트 버전을 일치시키세요.
 
 ### 한 번 등록하고 자동으로 다시 연결하기
 

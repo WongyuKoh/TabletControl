@@ -1,0 +1,50 @@
+.versions,
+.install-qr,
+.update-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.versions,
+.install-qr {
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: #191a20;
+}
+.versions > div,
+.install-qr {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+}
+.versions > div {
+  flex: 1;
+}
+.versions span,
+.versions small,
+.versions svg {
+  color: #bbbcc8;
+  font-size: 13px;
+}
+.versions strong {
+  font-size: 19px;
+}
+.versions > div:last-child strong {
+  color: #b6a1ff;
+}
+.install-qr svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  margin-bottom: 8px;
+}
+.install-qr .small {
+  font-variant-numeric: tabular-nums;
+}
+.update-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

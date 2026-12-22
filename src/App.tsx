@@ -61,6 +61,7 @@ import { Connection, reason, request, useLink, type TabletStartup, type WebSourc
 import { useLive, changeWebDevice } from './Live'
 import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
+import { UpdateDialog } from './TabletUpdates'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
 import { sameLayer, sameWork, useWorkspace, workspaceLimit } from './useWorkspace'
@@ -74,7 +75,8 @@ const presets: Partial<Record<Tool, Partial<Ink>>> = {
 function selectionFor(doc: Doc, preferred?: string) {
   return doc.pristine && !preferred ? undefined : activeId(doc.layers, preferred)
 }
-type Dialog = 'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service' | 'crop'
+type Dialog =
+  'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service' | 'crop' | 'update'
 
 export function App({ initial, warn, tablet }: { initial: History; warn?: string; tablet?: TabletStartup }) {
   const [history, setHistory] = useState(initial)
@@ -245,6 +247,17 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     localStorage.setItem('device', device)
   }, [device])
   const saveState = useAutosave(history, dirty.current, team.syncedLayer, tablet?.workKey)
+  const offered = useRef(0)
+  useEffect(() => {
+    if (!link.version?.newer) {
+      if (dialog === 'update') setDialog(undefined)
+      return
+    }
+    const code = link.version.available.versionCode
+    if (offered.current >= code || workspace.loading || guideOpen || displayOpen || dialog) return
+    offered.current = code
+    setDialog('update')
+  }, [link.version, workspace.loading, guideOpen, displayOpen, dialog])
   const saveError =
     saveState === 'failed'
       ? '자동 저장에 실패했습니다. PNG로 저장하세요.'
@@ -1069,8 +1082,17 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           {message}
         </button>
       )}
+      {dialog === 'update' && link.version?.newer && (
+        <UpdateDialog
+          info={link.version}
+          close={close}
+          saving={saveState === 'saving'}
+          failed={saveState === 'failed'}
+        />
+      )}
       {(dialog === 'connect' || dialog === 'service') && (
         <Connection
+          showUpdate={() => setDialog('update')}
           direct={dialog === 'service'}
           {...{ link, close, capture, device, guide, displaySettings }}
         />
