@@ -3,7 +3,7 @@ import WebKit
 
 struct Editor: UIViewControllerRepresentable {
     let connection: Connection
-    let close: (String?) -> Void
+    let close: (EditorExit) -> Void
 
     func makeUIViewController(context: Context) -> EditorController {
         EditorController(connection: connection, close: close)
@@ -19,13 +19,14 @@ struct Editor: UIViewControllerRepresentable {
 final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private let root: URL
     private var initialURL: URL?
-    private var close: ((String?) -> Void)?
+    private var editorLoaded = false
+    private var close: ((EditorExit) -> Void)?
     private var web: WKWebView?
     private var timeout: Task<Void, Never>?
     private let spinner = UIActivityIndicatorView(style: .large)
     private lazy var exporter = PNGExporter(presenter: self)
 
-    init(connection: Connection, close: @escaping (String?) -> Void) {
+    init(connection: Connection, close: @escaping (EditorExit) -> Void) {
         root = connection.root
         initialURL = connection.url
         self.close = close
@@ -93,7 +94,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
         alert.addAction(UIAlertAction(title: "연결 화면으로", style: .default) { [weak self] _ in
-            self?.finish(nil)
+            self?.finish(.back)
         })
         present(alert, animated: true)
     }
@@ -105,20 +106,20 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
         exporter.cancel()
     }
 
-    private func finish(_ error: String?) {
+    private func finish(_ reason: EditorExit) {
         guard let close else { return }
         stop()
-        close(error)
+        close(reason)
     }
 
     private func failed() {
-        finish("편집기를 열 수 없습니다. Mac의 연결 상태를 확인하고 다시 연결하세요.")
+        finish(.failed)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.targetFrame?.isMainFrame == true, let url = action.request.url else { return .cancel }
-        if action.sourceFrame.isMainFrame, url.absoluteString == "tabletcontrol://connect" {
-            finish(nil)
+        if editorLoaded, action.sourceFrame.isMainFrame, url.absoluteString == "tabletcontrol://connect" {
+            finish(.forget)
             return .cancel
         }
         if action.shouldPerformDownload, url.absoluteString.hasPrefix("blob:" + root.absoluteString) {
@@ -150,6 +151,10 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if timeout != nil { failed() }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        editorLoaded = true
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
