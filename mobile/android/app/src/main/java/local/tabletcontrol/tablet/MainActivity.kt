@@ -9,6 +9,7 @@ import android.util.AttributeSet
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
 import android.widget.ScrollView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
@@ -18,8 +19,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
 import java.io.IOException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import local.tabletcontrol.tablet.databinding.MainBinding
 
@@ -38,9 +41,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var ui: MainBinding
     private lateinit var scanner: QrScanner
     private val files = EditorFiles(this)
+    private var savedConnection: Connection? = null
     private var verification: Job? = null
     private var web: WebView? = null
-    private val timeout = Runnable { showStart(R.string.load_failed) }
+    private val store by lazy { PairingStore(noBackupFilesDir) }
+    private var timeout: Runnable? = null
     private val camera = registerForActivityResult(RequestPermission()) { granted ->
         if (granted) scan() else showStart(R.string.camera_denied)
     }
@@ -64,6 +69,13 @@ class MainActivity : ComponentActivity() {
             else camera.launch(Manifest.permission.CAMERA)
         }
         ui.cancel.setOnClickListener { showStart() }
+        ui.cancelConnection.setOnClickListener { showStart() }
+        ui.reconnect.setOnClickListener { savedConnection?.let { reconnect(it) } }
+        ui.forget.setOnClickListener {
+            val saved = savedConnection ?: return@setOnClickListener
+            showStart(forget = saved)
+            lifecycleScope.launch { saved.revoke() }
+        }
         ui.paste.setOnClickListener {
             val clip = getSystemService(ClipboardManager::class.java).primaryClip
             val text = clip?.getItemAt(0)?.text?.toString().orEmpty().trim()
@@ -79,6 +91,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback {
             if (ui.start.isVisible) finish() else showStart()
         }
+        showStart(automatic = true)
     }
 
     private fun hideStart() {
@@ -89,56 +102,115 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scan() {
+        closeEditor()
         hideStart()
+        ui.loading.isVisible = false
         ui.scanner.isVisible = true
         scanner.start(this) { text ->
             if (text == null) showStart(R.string.camera_failed) else connect(text)
         }
     }
 
-    private fun connect(text: String) {
-        val connection = Connection.parse(text) ?: return showStart(R.string.invalid_address)
+    private fun showLoading(message: Int) {
+        closeEditor()
         hideStart()
         scanner.stop()
         ui.scanner.isVisible = false
+        ui.progress.setText(message)
         ui.loading.isVisible = true
+    }
+
+    private fun connect(text: String) {
+        val link = Connection.parse(text) ?: return showStart(R.string.invalid_address)
+        showLoading(R.string.connecting)
         verification = lifecycleScope.launch {
-            val verified = try {
-                connection.verify()
+            val connection = try {
+                link.verify()
             } catch (_: IOException) {
                 return@launch showStart(R.string.unreachable)
+            } ?: return@launch showStart(R.string.unauthorized)
+            if (connection.paired && !store.save(connection)) {
+                Toast.makeText(this@MainActivity, R.string.not_saved, Toast.LENGTH_LONG).show()
             }
-            if (!verified) return@launch showStart(R.string.unauthorized)
-            val view = PenWebView(this@MainActivity)
-            web = view
-            ui.editor.addView(view)
-            ui.editor.isVisible = true
-            ui.root.postDelayed(timeout, 12_000)
-            Editor(view, connection, files, onReady = {
-                if (web === view) {
-                    ui.root.removeCallbacks(timeout)
-                    ui.loading.isVisible = false
-                }
-            }, onExit = { message ->
-                if (web === view) showStart(message)
-            }).open()
+            openEditor(connection)
         }
     }
 
-    private fun showStart(message: Int = 0) {
+    private suspend fun waitForRetry(seconds: Int) {
+        ui.progress.text = getString(R.string.retrying, seconds)
+        delay(seconds * 1000L)
+        lifecycle.withStarted { ui.progress.setText(R.string.reconnecting) }
+    }
+
+    private fun reconnect(saved: Connection, afterLoadFailure: Boolean = false) {
+        showLoading(R.string.reconnecting)
+        verification = lifecycleScope.launch {
+            if (afterLoadFailure) waitForRetry(5)
+            when (saved.reconnect(::waitForRetry)) {
+                Connection.Reconnect.CONNECTED -> openEditor(saved)
+                Connection.Reconnect.REVOKED -> showStart(R.string.expired, forget = saved)
+                Connection.Reconnect.UNAVAILABLE -> showStart(R.string.unknown_server)
+            }
+        }
+    }
+
+    private fun openEditor(connection: Connection) {
+        val view = PenWebView(this)
+        web = view
+        ui.editor.addView(view)
+        ui.editor.isVisible = true
+
+        fun exit(message: Int) {
+            if (web !== view) return
+            when {
+                // Only tabletcontrol://connect signals an explicit exit from this editor.
+                message == 0 && connection.paired -> showStart(forget = connection)
+                message == R.string.load_failed && connection.paired && ui.loading.isVisible ->
+                    reconnect(connection, afterLoadFailure = true)
+                else -> showStart(message)
+            }
+        }
+
+        timeout = Runnable { exit(R.string.load_failed) }.also { ui.root.postDelayed(it, 12_000) }
+        Editor(view, connection, files, onReady = {
+            if (web === view) {
+                clearTimeout()
+                ui.loading.isVisible = false
+            }
+        }, onExit = ::exit).open()
+    }
+
+    private fun showStart(message: Int = 0, forget: Connection? = null, automatic: Boolean = false) {
         closeEditor()
         scanner.stop()
         ui.scanner.isVisible = false
-        ui.loading.isVisible = false
-        ui.start.isVisible = true
+        ui.start.isVisible = !automatic
+        ui.loading.isVisible = automatic
+        savedConnection = null
+        ui.saved.isVisible = false
         ui.error.isVisible = message != 0
         if (message != 0) ui.error.setText(message)
+        verification = lifecycleScope.launch {
+            if (forget != null) store.forget(forget)
+            val saved = store.load()
+            if (automatic && saved != null) return@launch reconnect(saved)
+            ui.loading.isVisible = false
+            ui.start.isVisible = true
+            savedConnection = saved
+            ui.saved.isVisible = saved != null
+            ui.origin.text = saved?.origin
+        }
+    }
+
+    private fun clearTimeout() {
+        timeout?.let { ui.root.removeCallbacks(it) }
+        timeout = null
     }
 
     private fun closeEditor() {
         verification?.cancel()
         verification = null
-        ui.root.removeCallbacks(timeout)
+        clearTimeout()
         files.clear()
         web?.let {
             web = null

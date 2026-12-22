@@ -5,16 +5,26 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.Strictness
+import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 // A regular class keeps the credential out of generated toString() output.
-internal class Connection private constructor(private val root: HttpUrl, private val key: String) {
+internal class Connection private constructor(
+    private val root: HttpUrl,
+    private val key: String,
+    private val serverId: String? = null,
+) {
+    val paired get() = serverId != null
     val origin = root.toString().removeSuffix("/")
     val editorUrl get() = "$root#key=$key"
 
@@ -40,36 +50,110 @@ internal class Connection private constructor(private val root: HttpUrl, private
         }
     }
 
-    suspend fun verify(): Boolean {
-        // The admin port must never receive the key. Cancellation after this read also stops here.
-        if (read("api/session")?.string("role") != "guest") return false
-        val status = read("api/status", key) ?: return false
-        val sharing = status["sharing"] ?: return false
-        if (!sharing.isJsonPrimitive || !sharing.asJsonPrimitive.isBoolean || !sharing.asBoolean) return false
-        val member = status["participant"] ?: return true // Main tablet
-        if (!member.isJsonObject) return false
-        val id = member.asJsonObject.string("id")
-        return !id.isNullOrBlank() && id != "main" && !member.asJsonObject.string("name").isNullOrBlank()
+    // QR codes and invitations are session-only. Only a new device key can be persisted.
+    suspend fun verify(): Connection? {
+        if (read("api/session").json?.string("role") != "guest") return null
+        val status = read("api/status", authenticated = true).json ?: return null
+        if (!status.enabled("sharing")) return null
+        val member = status["participant"]
+        if (member != null) {
+            if (!member.isJsonObject) return null
+            val id = member.asJsonObject.string("id")
+            return takeIf { !id.isNullOrBlank() && id != "main" && !member.asJsonObject.string("name").isNullOrBlank() }
+        }
+        if (!status.enabled("pairable")) return this
+
+        val registration = try {
+            read("api/pairing", authenticated = true, method = "POST").json
+        } catch (_: IOException) {
+            null // Pairing is optional. The verified QR session still works.
+        } ?: return this
+        val deviceKey = registration.string("key") ?: return this
+        val id = registration.string("serverId") ?: return this
+        if (deviceKey == key || id == key || !token.matches(deviceKey) || !token.matches(id)) return this
+        return Connection(root, deviceKey, id)
     }
+
+    enum class Reconnect { CONNECTED, REVOKED, UNAVAILABLE }
+
+    // A LAN address can be reassigned. Check both public endpoints before sending a stored key.
+    private suspend fun sameServer() = serverId != null &&
+        read("api/session").json?.string("role") == "guest" &&
+        read("api/pairing").json?.string("serverId") == serverId
+
+    suspend fun reconnect(waitForRetry: suspend (seconds: Int) -> Unit): Reconnect {
+        var seconds = 1
+        while (true) {
+            try {
+                if (!sameServer()) return Reconnect.UNAVAILABLE
+                val reply = read("api/status", authenticated = true)
+                if (reply.code == 401 || reply.code == 403) return Reconnect.REVOKED
+                val status = reply.json ?: return Reconnect.UNAVAILABLE
+                return if (status.enabled("sharing") && !status.has("participant")) Reconnect.CONNECTED
+                else Reconnect.UNAVAILABLE
+            } catch (_: IOException) {
+                waitForRetry(seconds)
+                seconds = minOf(seconds * 2, 30)
+            }
+        }
+    }
+
+    suspend fun revoke() {
+        try {
+            if (sameServer()) read("api/pairing", authenticated = true, method = "DELETE")
+        } catch (_: IOException) {
+            // Local deletion must work even when the Mac is offline.
+        }
+    }
+
+    fun pairingBytes() = "$origin\n$key\n${checkNotNull(serverId)}".toByteArray()
 
     private fun JsonObject.string(name: String): String? =
         get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
 
-    private suspend fun read(path: String, token: String? = null): JsonObject? = withContext(Dispatchers.IO) {
+    private fun JsonObject.enabled(name: String): Boolean =
+        get(name)?.let { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean && it.asBoolean } == true
+
+    private class Reply(val code: Int, val json: JsonObject?)
+
+    private suspend fun read(path: String, authenticated: Boolean = false, method: String = "GET"): Reply {
         val request = Request.Builder().url("$root$path")
-        if (token != null) request.header("Authorization", "Bearer $token")
-        client.newCall(request.build()).execute().use { response ->
-            val body = response.body
-            val mime = body.contentType()
-            if (response.code != 200 || mime?.type != "application" || mime.subtype != "json" ||
-                body.source().request(4097)
-            ) return@withContext null
-            try {
-                json.fromJson(body.string(), JsonElement::class.java)?.takeIf { it.isJsonObject }?.asJsonObject
-            } catch (_: JsonParseException) {
-                null
-            }
+        if (authenticated) request.header("Authorization", "Bearer $key")
+        if (method == "POST") request.post(ByteArray(0).toRequestBody())
+        if (method == "DELETE") request.delete()
+
+        // Deliver failures as values too, so cancelling a scan wins over a late I/O failure.
+        return suspendCancellableCoroutine<Reply?> { pending ->
+            val call = client.newCall(request.build())
+            pending.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = pending.resume(null)
+                override fun onResponse(call: Call, response: Response) {
+                    val reply = try {
+                        response.use { parseReply(it) }
+                    } catch (_: IOException) {
+                        null
+                    }
+                    pending.resume(reply)
+                }
+            })
+        } ?: throw IOException()
+    }
+
+    private fun parseReply(response: Response): Reply? {
+        val code = response.code
+        if (code == 408 || code == 429 || code in 500..599) return null
+        val body = response.body
+        val mime = body.contentType()
+        if (code != 200 || mime?.type != "application" || mime.subtype != "json" ||
+            body.source().request(4097)
+        ) return Reply(code, null)
+        val data = try {
+            json.fromJson(body.string(), JsonElement::class.java)?.takeIf { it.isJsonObject }?.asJsonObject
+        } catch (_: JsonParseException) {
+            null
         }
+        return Reply(code, data)
     }
 
     companion object {
@@ -83,6 +167,7 @@ internal class Connection private constructor(private val root: HttpUrl, private
                 .build()
         }
         private val json = GsonBuilder().setStrictness(Strictness.STRICT).create()
+        private val token = Regex("[A-Za-z0-9_-]{43}")
         private val link = Regex("""(https?)://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+])(?::([1-9][0-9]{0,4}))?/#key=([a-zA-Z0-9_-]{43})""")
         private val label = Regex("[a-zA-Z0-9-]{1,63}")
 
@@ -93,6 +178,16 @@ internal class Connection private constructor(private val root: HttpUrl, private
             if (!validHost(host.lowercase(), scheme == "https")) return null
             val root = text.substringBefore('#').toHttpUrlOrNull() ?: return null
             return Connection(root, key)
+        }
+
+        fun restore(bytes: ByteArray): Connection? {
+            val fields = bytes.decodeToString().split('\n')
+            if (fields.size != 3) return null
+            val (origin, key, serverId) = fields
+            if (!token.matches(serverId)) return null
+            val saved = parse("$origin/#key=$key") ?: return null
+            if (saved.origin != origin) return null
+            return Connection(saved.root, saved.key, serverId)
         }
 
         private fun validHost(host: String, https: Boolean): Boolean {

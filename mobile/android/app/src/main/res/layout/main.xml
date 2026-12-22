@@ -49,6 +49,39 @@
                 android:textColor="@color/muted"
                 android:textSize="15sp" />
 
+            <LinearLayout
+                android:id="@+id/saved"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/origin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/muted"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/reconnect"
+                    style="@style/Action"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/reconnect" />
+
+                <Button
+                    android:id="@+id/forget"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="@string/forget"
+                    android:textColor="@color/lavender" />
+            </LinearLayout>
+
             <Button
                 android:id="@+id/scan"
                 style="@style/Action"
@@ -146,11 +179,24 @@
             android:layout_height="40dp" />
 
         <TextView
+            android:id="@+id/progress"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
             android:text="@string/connecting"
             android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/cancelConnection"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/cancel_connection"
+            android:textColor="@color/lavender" />
     </LinearLayout>
 
     <FrameLayout
