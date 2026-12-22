@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { hash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 
 if (process.platform !== 'darwin') throw Error('데스크톱 앱은 macOS에서 빌드하세요.')
 
@@ -10,6 +11,16 @@ const version = JSON.parse(readFileSync('package.json')).version
 const minimum = '14.2'
 const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx' + minimum
 const output = 'release/' + name + '.app'
+// The pin is shared by all checkouts for this Mac user. Never silently fall back
+// to an ad-hoc signature if a configured signing key is missing or unreadable.
+const pin = join(homedir(), 'Library', 'Application Support', name, 'signing-identity')
+let identity = '-'
+try {
+  identity = readFileSync(pin, 'utf8').trim()
+  if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('TabletControl 로컬 서명 설정을 확인하세요.')
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
 mkdirSync('release', { recursive: true })
 // 컴파일이나 서명 검증이 실패해도 이전 빌드는 유지한다.
 const staging = mkdtempSync('release/.build-')
@@ -88,7 +99,15 @@ try {
   bundle()
   icon()
   buildMacControl()
-  run('codesign', '--force', '--sign', '-', app)
+  run('codesign', '--force', '--timestamp=none', '--sign', identity, app)
+  if (identity !== '-') {
+    run(
+      'codesign',
+      '--verify',
+      '-R=identifier "local.tabletcontrol.desktop" and certificate leaf = H"' + identity + '"',
+      app,
+    )
+  }
   run('codesign', '--verify', '--deep', '--strict', app)
   rmSync(output, { recursive: true, force: true })
   renameSync(app, output)
