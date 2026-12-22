@@ -186,14 +186,27 @@ async function availablePorts() {
   }
 }
 
-async function startBundle(t) {
+async function temporaryWebSession(t) {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-web-session-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function startBundle(t, sessionDir) {
+  sessionDir ??= await temporaryWebSession(t)
   const [host, guest] = await availablePorts()
   const child = spawn(
     resolve(contents, 'Helpers/node'),
     ['--import', './watch-parent.mjs', 'server/start.mjs'],
     {
       cwd: resolve(contents, 'Resources'),
-      env: { PORT: String(host), TABLET_PORT: String(guest), TABLET_BIND: local, TABLET_DESKTOP: '1' },
+      env: {
+        PORT: String(host),
+        TABLET_PORT: String(guest),
+        TABLET_BIND: local,
+        TABLET_DESKTOP: '1',
+        TABLET_WEB_SESSION_DIR: sessionDir,
+      },
       stdio: ['pipe', 'pipe', 'inherit'],
     },
   )
@@ -264,36 +277,68 @@ async function verifyReleased(...ports) {
   }
 }
 
+async function openWebBundle(t, sessionDir, url, device) {
+  const bundle = await startBundle(t, sessionDir)
+  const api = 'http://' + local + ':' + bundle.host + '/api/'
+  const { token } = await (await fetch(api + 'session')).json()
+  async function send(path, data, method = 'POST') {
+    const res = await fetch(api + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+    assert.ok(res.ok, path + ' ' + res.status)
+    return res
+  }
+  await send('session', { enabled: true, autoPaste: false })
+  const { id } = await (await send('control', { kind: 'web', url, device })).json()
+  await send('control', { id }, 'PUT')
+  return bundle
+}
+
 const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 for (const stop of ['SIGTERM', 'EOF']) {
   test(
-    '웹 조작 중에도 Mac 앱 종료 시 두 포트를 해제한다 · ' + stop,
-    { skip: !chrome, timeout: 20000 },
+    '웹 조작 중에도 Mac 앱 종료 시 두 포트를 해제하고 재시작 후 다른 기기에서도 로그인을 유지한다 · ' + stop,
+    { skip: !chrome, timeout: 40000 },
     async (t) => {
-      const page = httpServer((_, res) => res.end('ok')).listen(0, local)
+      const sessionDir = await temporaryWebSession(t)
+      const cookies = []
+      let report
+      const page = httpServer((req, res) => {
+        if (req.url === '/login') {
+          res.setHeader('Set-Cookie', 'session=test; HttpOnly; Max-Age=3600; Path=/')
+          return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
+            localStorage.setItem('user', 'test-user')
+          </script>`)
+        }
+        if (req.url === '/account') {
+          cookies.push(req.headers.cookie)
+          return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
+            fetch('/state?user=' + localStorage.getItem('user') + '&cookie=' + document.cookie)
+          </script>`)
+        }
+        if (req.url.startsWith('/state?')) report ??= req.url
+        res.writeHead(204).end()
+      }).listen(0, local)
       await once(page, 'listening')
       t.after(() => page.close())
-      const { child, exited, host, guest } = await startBundle(t)
-      const api = 'http://' + local + ':' + host + '/api/'
-      const { token } = await (await fetch(api + 'session')).json()
-      async function send(path, data, method = 'POST') {
-        const res = await fetch(api + path, {
-          method,
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-        })
-        assert.ok(res.ok, path + ' ' + res.status)
-        return res
-      }
-      await send('session', { enabled: true, autoPaste: false })
       const url = 'http://' + local + ':' + page.address().port
-      const { id } = await (await send('control', { kind: 'web', url, device: 'web' })).json()
-      await send('control', { id }, 'PUT')
-      if (stop === 'EOF') child.stdin.end()
-      else child.kill('SIGTERM')
-      const [code] = await exited
-      assert.equal(code, 0)
-      await verifyReleased(host, guest)
+      async function shutdown({ child, exited, host, guest }) {
+        if (stop === 'EOF') child.stdin.end()
+        else child.kill('SIGTERM')
+        const [code] = await exited
+        assert.equal(code, 0)
+        await verifyReleased(host, guest)
+      }
+
+      const first = await openWebBundle(t, sessionDir, url + '/login', 'web')
+      await shutdown(first)
+      const second = await openWebBundle(t, sessionDir, url + '/account', 'phone')
+      await t.waitFor(() => assert.ok(report, '페이지의 로그인 상태 보고가 없습니다.'), { timeout: 3500 })
+      await shutdown(second)
+      assert.equal(cookies[0], 'session=test')
+      assert.equal(report, '/state?user=test-user&cookie=')
     },
   )
 }
