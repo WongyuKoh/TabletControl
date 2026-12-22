@@ -717,7 +717,7 @@ h2,
 .section-title,
 .row,
 .dimensions,
-.slider span,
+.slider-heading,
 .toggle,
 .layer,
 .layer-tools {
@@ -769,14 +769,14 @@ h2,
 }
 .row,
 .dimensions,
-.slider span,
+.slider-heading,
 .toggle {
   justify-content: space-between;
   gap: 8px;
 }
 .colors strong,
 .toggle,
-.slider span,
+.slider-heading,
 .dimensions,
 .colors {
   font-size: 13px;
@@ -837,22 +837,64 @@ h2,
 .slider {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-bottom: 6px;
+  gap: 6px;
+}
+.slider-heading > label {
+  white-space: nowrap;
   cursor: pointer;
 }
-.slider output {
-  font-weight: 600;
-  color: #d6d5e2;
-  font-size: 12px;
-  min-width: 52px;
-  text-align: center;
+.stepper {
+  display: flex;
+  flex: 0 1 140px;
   background: #33343b;
-  border-radius: 6px;
-  padding: 4px 6px;
-  font-variant-numeric: tabular-nums;
+  border-radius: 9px;
 }
-.slider input {
+.stepper button {
+  flex-shrink: 1;
+  min-width: 36px;
+}
+.stepper svg {
+  width: 17px;
+  height: 17px;
+}
+.stepper label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  background: #191a20;
+  border-block: 1px solid var(--rule);
+  cursor: text;
+}
+.stepper label:focus-within {
+  outline: 2px solid var(--lavender);
+  border-radius: 6px;
+}
+.stepper input {
+  appearance: textfield;
+  width: 40px;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  outline: none;
+  font-size: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.stepper input::-webkit-inner-spin-button,
+.stepper input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.stepper span {
+  color: var(--muted);
+  font-size: 12px;
+  padding-right: 6px;
+}
+.slider input[type='range'] {
   width: 100%;
   margin: 0;
   appearance: none;
@@ -863,7 +905,7 @@ h2,
   background-clip: content-box !important;
   box-sizing: content-box;
 }
-.slider input::-webkit-slider-thumb {
+.slider input[type='range']::-webkit-slider-thumb {
   appearance: none;
   background: #f4f3fc;
   border-radius: 50%;
