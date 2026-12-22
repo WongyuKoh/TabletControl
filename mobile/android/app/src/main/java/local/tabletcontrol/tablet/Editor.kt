@@ -83,7 +83,7 @@ internal class Editor(
         view.loadUrl(connection.editorUrl)
     }
 
-    // The only permitted message asks to show the native confirmation. Never accept an APK URL.
+    // The editor can only request a version check. Never accept an APK URL.
     internal fun updateMessage(origin: Uri, main: Boolean, data: String?) {
         if (!loading && main && origin.toString().removeSuffix("/") == connection.origin && data == "check") {
             onUpdate()

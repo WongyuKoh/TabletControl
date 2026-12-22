@@ -21,6 +21,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -55,13 +56,13 @@ class TabletUpdatesTest {
 
     private fun archive(vararg keys: Int) = PackageInfo().apply {
         packageName = APP
-        setBuild(3, "1.2", *keys)
+        setBuild(4, "1.3", *keys)
     }
 
     @Before fun installedTablet() {
         // Each Robolectric test has a different cache root. Reattach the manifest provider to it.
         Robolectric.setupContentProvider(FileProvider::class.java)
-        manager.getInternalMutablePackageInfo(APP).setBuild(2, "1.1", 1)
+        manager.getInternalMutablePackageInfo(APP).setBuild(3, "1.2", 1)
         manager.setCanRequestPackageInstalls(false)
     }
 
@@ -70,16 +71,16 @@ class TabletUpdatesTest {
         val installed = manager.getInternalMutablePackageInfo(APP)
         assertTrue(update.matches(installed, archive(1)))
         assertFalse(update.matches(installed, archive(1).apply { packageName = "other.app" }))
-        assertFalse(update.matches(installed, archive(1).apply { versionName = "1.3" }))
-        assertFalse(update.matches(installed, archive(1).apply { versionCode = 4 }))
+        assertFalse(update.matches(installed, archive(1).apply { versionName = "1.4" }))
+        assertFalse(update.matches(installed, archive(1).apply { versionCode = 5 }))
         assertFalse(update.matches(installed, archive(2)))
         assertFalse(update.matches(installed, archive(1, 2)))
         assertFalse(update.matches(installed, archive()))
-        installed.setBuild(2, "1.1")
+        installed.setBuild(3, "1.2")
         assertFalse(update.matches(installed, archive()))
-        installed.setBuild(2, "1.1", 2, 1)
+        installed.setBuild(3, "1.2", 2, 1)
         assertTrue(update.matches(installed, archive(1, 2)))
-        installed.setBuild(3, "1.2", 1)
+        installed.setBuild(4, "1.3", 1)
         assertFalse(update.matches(installed, archive(1)))
     }
 
@@ -128,18 +129,6 @@ class TabletUpdatesTest {
         assertEquals(1, prompts)
     }
 
-    @Test fun editorNeedsExplicitConsentBeforeAnyNetworkRequest() = UpdateMac().use { mac ->
-        manager.getInternalMutablePackageInfo(APP).setBuild(4, "1.3", 1)
-        updates.fromEditor(mac.connection)
-        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(mac.requests.isEmpty())
-        updates.fromEditor(mac.connection)
-        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_current) }
-        assertEquals(listOf("GET /api/updates"), mac.requests)
-    }
-
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!condition()) {
@@ -149,26 +138,95 @@ class TabletUpdatesTest {
         }
     }
 
-    @Test fun checksInstalledCodeAgainAndSkipsTheApk() = UpdateMac().use { mac ->
-        manager.getInternalMutablePackageInfo(APP).setBuild(4, "1.3", 1)
-        updates.request(mac.connection)
-        await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_current) }
+    private fun prompt(mac: UpdateMac): AlertDialog {
+        updates.fromEditor(mac.connection)
+        await { ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true }
+        return ShadowAlertDialog.getLatestAlertDialog()
+    }
+
+    private fun approve(mac: UpdateMac): AlertDialog {
+        val dialog = prompt(mac)
+        assertEquals(listOf("GET /api/updates"), mac.requests)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        return dialog
+    }
+
+    @Test fun checkShowsBothVersionsAndOriginOnceAndLaterSkipsTheApk() = UpdateMac().use { mac ->
+        val view = WebView(activity)
+        val editor = Editor(view, mac.connection, files, {}, { updates.fromEditor(mac.connection) }, {})
+        editor.onPageFinished(view, mac.connection.editorUrl)
+        fun check() = editor.updateMessage(Uri.parse(mac.connection.origin), true, "check")
+        check()
+        check()
+        await { ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true }
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val message = shadowOf(dialog).message.toString()
+        assertTrue(message.contains("1.2 (3)"))
+        assertTrue(message.contains("1.3 (4)"))
+        assertTrue(message.contains(mac.connection.origin))
+        assertFalse(message.contains("#key"))
+        assertEquals("나중에", dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text)
+        assertEquals("업데이트", dialog.getButton(AlertDialog.BUTTON_POSITIVE).text)
+        check()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
+        assertEquals(listOf("GET /api/updates"), mac.requests)
+        prompt(mac).cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("GET /api/updates", "GET /api/updates"), mac.requests)
+        assertNull(shadow.nextStartedActivityForResult)
+    }
+
+    @Test fun closingEditorDiscardsQueuedApproval() = UpdateMac().use { mac ->
+        val dialog = prompt(mac)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        updates.clear()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
         assertEquals(listOf("GET /api/updates"), mac.requests)
         assertNull(shadow.nextStartedActivityForResult)
     }
 
+    @Test fun noPromptOrDownloadWithoutANewerBuild() = UpdateMac().use { mac ->
+        for (code in listOf(4, 5)) {
+            manager.getInternalMutablePackageInfo(APP).setBuild(code, "1.${code - 1}", 1)
+            ShadowToast.reset()
+            updates.fromEditor(mac.connection)
+            await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_current) }
+        }
+        mac.metadata = """{"ipad":{}}"""
+        updates.fromEditor(mac.connection)
+        await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_unavailable) }
+        assertEquals(List(3) { "GET /api/updates" }, mac.requests)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(shadow.nextStartedActivityForResult)
+    }
+
+    @Test fun rejectsAnApkChangedWhileThePromptWasOpen() = UpdateMac().use { mac ->
+        val dialog = prompt(mac)
+        mac.bytes = apkBytes.reversedArray()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_failed) }
+        assertEquals(listOf("GET /api/updates", "GET /api/updates/android.apk"), mac.requests)
+        assertSame(dialog, ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(shadow.nextStartedActivityForResult)
+        assertTrue(directory.listFiles()!!.isEmpty())
+    }
+
     @Test fun refusesWrongSignatureBeforeAskingForPermission() = UpdateMac().use { mac ->
         mac.onDownload = { manager.setPackageArchiveInfo(directory.listFiles()!!.single().path, archive(2)) }
-        updates.request(mac.connection)
+        val dialog = approve(mac)
         await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_invalid) }
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertSame(dialog, ShadowAlertDialog.getLatestAlertDialog())
         assertNull(shadow.nextStartedActivityForResult)
         assertTrue(directory.listFiles()!!.isEmpty())
     }
 
     private fun askPermission(mac: UpdateMac): Intent {
         mac.onDownload = { manager.setPackageArchiveInfo(directory.listFiles()!!.single().path, archive(1)) }
-        repeat(2) { updates.request(mac.connection) }
+        approve(mac)
         await { ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true }
         assertEquals(listOf("GET /api/updates", "GET /api/updates/android.apk"), mac.requests)
         assertNull(shadow.nextStartedActivityForResult)
@@ -196,15 +254,18 @@ class TabletUpdatesTest {
         assertTrue(directory.listFiles()!!.isEmpty())
     }
 
-    @Test fun approvedSourceSkipsSettingsAndReplacesAnyOldCacheFile() = UpdateMac().use { mac ->
+    @Test fun oneTapForApprovedSourceOpensInstallerWithoutAnotherPrompt() = UpdateMac().use { mac ->
         directory.mkdirs()
         File(directory, "stale.apk").writeText("old")
         manager.setCanRequestPackageInstalls(true)
         mac.onDownload = { manager.setPackageArchiveInfo(directory.listFiles()!!.single().path, archive(1)) }
-        updates.request(mac.connection)
+        val dialog = approve(mac)
+        updates.fromEditor(mac.connection)
         await { shadow.peekNextStartedActivityForResult() != null }
         assertEquals(Intent.ACTION_INSTALL_PACKAGE, shadow.nextStartedActivityForResult.intent.action)
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertSame(dialog, ShadowAlertDialog.getLatestAlertDialog())
+        assertFalse(dialog.isShowing)
+        assertEquals(listOf("GET /api/updates", "GET /api/updates/android.apk"), mac.requests)
         updates.clear()
     }
 

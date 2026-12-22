@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
@@ -17,13 +18,14 @@ import androidx.lifecycle.withResumed
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class TabletUpdates(private val activity: ComponentActivity) {
-    private var download: Job? = null
+    private var updateJob: Job? = null
     private var pending: File? = null
     private var dialog: AlertDialog? = null
     private val settings = activity.registerForActivityResult(StartActivityForResult()) {
@@ -38,29 +40,17 @@ internal class TabletUpdates(private val activity: ComponentActivity) {
     }
 
     fun fromEditor(connection: Connection) {
-        if (dialog != null || download?.isActive == true || pending != null) return
-        // The editor may request a prompt, but only a tap in Android can start a download.
-        dialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.update_confirm)
-            .setMessage(activity.getString(R.string.update_origin, connection.origin))
-            .setNegativeButton(R.string.cancel) { _, _ -> finish() }
-            .setOnCancelListener { finish() }
-            .setPositiveButton(R.string.update_download) { _, _ ->
-                dialog = null
-                request(connection)
-            }
-            .show()
-    }
-
-    fun request(connection: Connection) {
-        if (download?.isActive == true || pending != null) return
-        download = activity.lifecycleScope.launch {
+        if (updateJob?.isActive == true || pending != null) return
+        updateJob = activity.lifecycleScope.launch {
             try {
                 val update = connection.androidUpdate(activity.packageName)
                     ?: return@launch finish(R.string.update_unavailable)
                 val installed = activity.packageManager.getPackageInfo(activity.packageName, 0)
                 if (installed.code >= update.versionCode) return@launch finish(R.string.update_current)
 
+                // Use exactly the release the user approved, even if the Mac changes its manifest.
+                if (!confirm(connection, installed, update)) return@launch finish()
+                dialog = null
                 notify(R.string.update_downloading)
                 prepare(connection, update)
             } catch (_: IOException) {
@@ -71,6 +61,24 @@ internal class TabletUpdates(private val activity: ComponentActivity) {
                 finish(R.string.update_failed)
             }
         }
+    }
+
+    private suspend fun confirm(connection: Connection, installed: PackageInfo, update: ApkUpdate): Boolean {
+        val choice = CompletableDeferred<Boolean>()
+        activity.lifecycle.withResumed {
+            val message = activity.getString(
+                R.string.update_details, installed.versionName, installed.code,
+                update.versionName, update.versionCode, connection.origin,
+            )
+            dialog = AlertDialog.Builder(activity)
+                .setTitle(R.string.update_confirm)
+                .setMessage(message)
+                .setNegativeButton(R.string.update_later) { _, _ -> choice.complete(false) }
+                .setOnCancelListener { choice.complete(false) }
+                .setPositiveButton(R.string.update_install) { _, _ -> choice.complete(true) }
+                .show()
+        }
+        return choice.await()
     }
 
     private suspend fun prepare(connection: Connection, update: ApkUpdate) {
@@ -132,8 +140,8 @@ internal class TabletUpdates(private val activity: ComponentActivity) {
     }
 
     fun clear() {
-        download?.cancel()
-        download = null
+        updateJob?.cancel()
+        updateJob = null
         finish()
     }
 

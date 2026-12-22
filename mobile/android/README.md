@@ -12,16 +12,29 @@ npm run tablet:android
 
 단위 테스트가 통과하면 디버그 APK가 `release/TabletControl.apk`에 생성됩니다. 앱 ID는 `local.tabletcontrol.tablet`입니다. 첫 빌드에는 인터넷 연결이 필요합니다.
 
-기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=2`, `tabletVersionName=1.1`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=3 -PtabletVersionName=1.2`로 일시적으로 덮어쓸 수 있습니다.
+기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=3`, `tabletVersionName=1.2`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=4 -PtabletVersionName=1.3`으로 일시적으로 덮어쓸 수 있습니다.
 
 ## Mac에서 앱 업데이트
 
-기존 1.0 앱은 업데이트 기능이 없어 1.1 이상 APK를 한 번 직접 설치해야 합니다. 그다음부터 Mac이 제공하는 Android APK와 설치된 앱의 버전 코드를 비교합니다. 같은 버전이거나 탭이 더 최신이면 설치하지 않습니다.
+1.2 이상 앱과 최신 Mac 편집기를 함께 쓰면 별도 설치 QR 없이 **업데이트** 한 번으로 Android 설치 화면을 열 수 있습니다. 설치된 앱보다 Mac의 Android 버전 코드가 높을 때만 업데이트 창이 뜹니다.
 
-1. QR 코드로 연결하거나 저장한 Mac에 자동으로 연결합니다. 편집기에 새 버전이 표시되면 **업데이트**를 누릅니다. 다운로드 확인창이 뜨면 Mac 주소를 확인하고 **다운로드**를 누르세요.
-2. 탭이 연결된 Mac에서 APK를 받아 검증합니다. 출처 허용 안내가 뜨면 **설정 열기**를 누르고 TabletControl의 **이 출처 허용**을 켠 뒤 돌아옵니다.
-3. Android 설치 화면에서 앱 이름을 확인하고 업데이트를 승인합니다. 취소하면 기존 앱과 저장된 연결을 그대로 사용할 수 있습니다.
-4. 설치 후 TabletControl을 다시 엽니다. 필요하면 Android 설정의 **알 수 없는 앱 설치**에서 TabletControl의 허용을 다시 끕니다.
+1. 메인 연결 QR을 스캔하거나 저장한 Mac에 자동으로 연결합니다. 작업 저장이 끝나면 앱에서 새 버전을 확인합니다.
+2. 업데이트 창에서 현재 버전, 새 버전과 Mac 주소를 확인하고 **업데이트**를 누릅니다. 탭이 APK를 받아 검증합니다.
+3. 출처 허용 안내가 뜨면 **설정 열기**를 누르고 TabletControl의 **이 출처 허용**을 켠 뒤 돌아옵니다.
+4. Android 설치 화면에서 앱 이름을 확인하고 업데이트를 승인합니다. 취소하면 기존 앱과 저장된 연결을 그대로 사용할 수 있습니다.
+5. 설치 후 TabletControl을 다시 엽니다. 필요하면 Android 설정의 **알 수 없는 앱 설치**에서 TabletControl의 허용을 다시 끕니다.
+
+**나중에**를 누르면 파일을 받지 않습니다. 다시 확인하려면 **Mac 연결됨 → 앱 업데이트**를 여세요.
+
+### 이전 버전을 쓰는 경우
+
+- 1.0 앱은 새 APK를 한 번 직접 설치해야 합니다.
+- 1.1 앱에서는 편집기의 **업데이트**를 누른 뒤 앱에서 **다운로드**를 한 번 더 누르세요.
+- 이전 Mac 편집기에서 **업데이트**를 눌렀다면 1.2 이상 앱의 업데이트 창에서 한 번 더 눌러야 합니다.
+
+### 설치 파일 검증
+
+앱은 연결한 편집기의 메인 프레임에서 `check` 메시지를 받으면 같은 Mac의 `/api/updates`에서 배포 정보를 확인합니다. 사용자가 앱에서 **업데이트**를 누른 뒤에만 `/api/updates/android.apk`에서 파일을 받습니다. 두 요청 모두 연결 키로 인증하며 다른 주소로 이동하지 않습니다.
 
 앱은 128 MiB 이하인 파일만 받아 크기, SHA-256, 앱 ID, 버전 코드와 이름, 현재 설치된 앱과의 서명 일치를 확인합니다. 디버그 APK는 빌드한 Mac마다 서명 키가 다를 수 있습니다. 서명 오류가 나면 기존 앱을 설치할 때 쓴 키로 새 APK를 빌드하세요.
 
