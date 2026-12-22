@@ -583,6 +583,11 @@ export function Board({
                 <i />
                 <i />
                 <i />
+                {live?.navigation && (
+                  <nav className="titlebar-nav" aria-label="웹 탐색">
+                    {live.navigation}
+                  </nav>
+                )}
                 <span>{live?.title ?? (device === 'web' && doc.sample ? 'altura.example' : doc.name)}</span>
               </div>
             )}

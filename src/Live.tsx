@@ -401,21 +401,6 @@ export function useLive(
       })
     }
   }
-  const nav = web && (
-    <>
-      <Button label="웹 뒤로" icon={ArrowLeft} onClick={() => send({ type: 'back' })} />
-      <Button label="웹 앞으로" icon={ArrowRight} onClick={() => send({ type: 'forward' })} />
-      <Button label="웹 새로고침" icon={RotateCw} onClick={() => send({ type: 'reload' })} />
-      {!!tab && (
-        <Button
-          label="현재 탭 닫기"
-          icon={X}
-          disabled={!controls || sending}
-          onClick={() => send({ type: 'closeTab', tab })}
-        />
-      )}
-    </>
-  )
   const tools = [
     ['scroll', '스크롤', ArrowUpDown],
     ['drag', '드래그', Move],
@@ -524,9 +509,31 @@ export function useLive(
     void send({ type: 'shortcut', key })
     screen.current?.focus({ preventScroll: true })
   }
+  const navigationActions = [
+    ['back', '웹 뒤로', ArrowLeft],
+    ['forward', '웹 앞으로', ArrowRight],
+    ['reload', '웹 새로고침', RotateCw],
+  ] as const
+  const navigation =
+    web &&
+    navigationActions.map(([type, label, icon]) => (
+      <Button key={type} label={label} icon={icon} disabled={!controls} onClick={() => send({ type })} />
+    ))
   const toolButtons = target && !changed && (
     <div className="remote-tools">
-      {web && <div className="remote-nav">{nav}</div>}
+      {web && (
+        <div className="remote-nav">
+          {navigation}
+          {!!tab && (
+            <Button
+              label="현재 탭 닫기"
+              icon={X}
+              disabled={!controls || sending}
+              onClick={() => send({ type: 'closeTab', tab })}
+            />
+          )}
+        </div>
+      )}
       {tools.map(([action, label, Icon]) => (
         <Button
           key={action}
@@ -566,6 +573,7 @@ export function useLive(
     freeze,
     waiting,
     collaboration,
+    navigation,
     toolButtons,
     title:
       !frame || changed

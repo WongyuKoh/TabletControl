@@ -328,6 +328,7 @@ b {
   border-radius: 0 0 11px 11px;
 }
 .titlebar {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   height: 32px;
@@ -355,6 +356,27 @@ b {
 .titlebar i:nth-child(3) {
   background: #4fd585;
 }
+.titlebar-nav {
+  display: flex;
+  align-items: center;
+}
+.titlebar-nav::before {
+  content: '';
+  width: 1px;
+  height: 14px;
+  background: #585960;
+  margin-inline: 6px;
+}
+.titlebar-nav .icon {
+  width: 36px;
+  height: 32px;
+  border-radius: 6px;
+  outline-offset: -3px;
+}
+.titlebar-nav svg {
+  width: 17px;
+  height: 17px;
+}
 .titlebar span {
   position: absolute;
   left: 50%;
@@ -371,6 +393,26 @@ b {
   text-align: center;
   color: #c8c8d0;
   line-height: 21px;
+}
+@container (width < 590px) {
+  .titlebar-nav + span {
+    position: static;
+    transform: none;
+    margin-inline: auto;
+  }
+}
+@container (width < 180px) {
+  .titlebar:has(.titlebar-nav) i,
+  .titlebar-nav::before,
+  .titlebar-nav + span {
+    display: none;
+  }
+  .titlebar-nav {
+    margin-inline: auto;
+  }
+  .titlebar-nav .icon {
+    width: min(36px, 33cqw);
+  }
 }
 .viewport {
   width: 100%;

@@ -89,6 +89,14 @@ test.beforeEach(async ({ page, request }) => {
           field.oncancel = () => report('취소')
         </script>`
         }`)
+    } else if (req.url === '/history' || req.url === '/next') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+        <a href="/next" style="position:fixed;inset:0">Next</a>
+        <script>
+          onpageshow = () => fetch('/state', {method:'POST', body:JSON.stringify({
+            text: location.pathname + (performance.getEntriesByType('navigation')[0].type === 'reload' ? ':reload' : '')
+          })})
+        </script>`)
     } else if (req.url === '/motion') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
         <style>
@@ -238,6 +246,35 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(page, '기기 연결').click()
   await button(page, '조작 종료').click()
   await t.close()
+})
+
+test('태블릿에서 웹 제목 표시줄을 눌러 뒤로 가기, 앞으로 가기, 새로고침을 실행한다', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/history')
+  await page.getByLabel('캡처 기기').selectOption('web')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 820, height: 1180 })
+  await tablet.goto(client)
+  const nav = tablet.getByRole('navigation', { name: '웹 탐색' })
+  await expect(nav).toBeVisible()
+  await expect.poll(() => webState.text).toBe('/history')
+  await tablet.getByAltText('Mac 공유 화면').tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  await nav.getByRole('button', { name: '웹 뒤로' }).tap()
+  await expect.poll(() => webState.text).toBe('/history')
+  await nav.getByRole('button', { name: '웹 앞으로' }).tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  await tablet.setViewportSize({ width: 390, height: 844 })
+  await nav.getByRole('button', { name: '웹 새로고침' }).tap()
+  await expect.poll(() => webState.text).toBe('/next:reload')
+  await button(tablet, '화면 고정 후 편집').tap()
+  await expect(tablet.locator('.art canvas')).toBeVisible()
+  await expect(nav).toHaveCount(0)
+  await tablet.close()
 })
 
 test('태블릿에서 새 탭의 첨부 버튼을 눌러 파일을 전달하고 취소한 뒤 원래 탭으로 돌아간다', async ({
