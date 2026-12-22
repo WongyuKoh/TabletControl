@@ -25,7 +25,7 @@ test('입력은 좌표, 허용 키, 짧은 단일 행 텍스트로 제한한다'
     { type: 'key', key: 'Cmd+Q' },
     { type: 'scroll', x: 0.4, y: 0.3, dx: 0, dy: 6000 },
     { type: 'drag', x: 0, y: 0, toX: 0, toY: 0, duration: 50000 },
-    { type: 'back' },
+    { type: 'shortcut', key: 'back' },
   ]) {
     assert.throws(() => parseEvent(event, 'mac'), { status: 400 })
   }
@@ -35,6 +35,34 @@ test('입력은 좌표, 허용 키, 짧은 단일 행 텍스트로 제한한다'
     key: 'Enter',
   })
   assert.deepEqual(parseEvent({ type: 'text', text: '한국어' }, 'mac'), { type: 'text', text: '한국어' })
+})
+test('웹과 Mac에서 뒤로 가기, 앞으로 가기, 새로고침은 종류만 받는다', () => {
+  for (const type of ['back', 'forward', 'reload']) {
+    const event = { type }
+    for (const kind of ['web', 'mac']) {
+      assert.deepEqual(parseEvent(event, kind), event)
+      assert.throws(() => parseEvent({ ...event, windowId: 17 }, kind), { status: 400 })
+    }
+    assert.throws(() => parseEvent(event, 'unknown'), { status: 400 })
+  }
+})
+test('Mac 탐색 입력은 현재 조작 중인 창에만 전달하고 보기 전용 창에서는 거절한다', async (t) => {
+  const driver = mockDriver(t)
+  const control = createControl({ openMac: async () => driver })
+  t.after(() => control.stop())
+  const { id } = await control.start(spec)
+  const events = [{ type: 'back' }, { type: 'forward' }, { type: 'reload' }]
+  for (const event of events) await control.input({ id, event })
+  control.stop()
+  const viewer = await control.start({ ...spec, windowId: 17, viewOnly: true })
+  for (const event of events) {
+    await assert.rejects(control.input({ id, event }), { status: 409 })
+    await assert.rejects(control.input({ id: viewer.id, event }), { status: 403 })
+  }
+  assert.deepEqual(
+    driver.input.mock.calls.map((call) => call.arguments),
+    events.map((event) => [event]),
+  )
 })
 test('기기 전환은 웹만 허용하고 편집 단축키와 이동 키는 정해진 이름만 전달한다', () => {
   const close = { type: 'closeTab', tab: 1 }
