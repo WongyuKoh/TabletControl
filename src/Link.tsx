@@ -18,6 +18,7 @@ import {
   Save,
   FolderOpen,
   Trash2,
+  X,
 } from 'lucide-react'
 import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
@@ -487,8 +488,76 @@ export type Capture = (
   source?: WebSource,
   tool?: Tool,
 ) => Promise<void>
+
+function parseWebAddress(url: string) {
+  let site: URL
+  try {
+    site = new URL(url)
+  } catch {
+    return
+  }
+  if (site.username || site.password) return
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname)
+  if (site.protocol === 'https:' || (local && site.protocol === 'http:'))
+    return { local, origin: site.origin }
+}
+
+function WebSession({
+  origin,
+  token,
+  run,
+}: {
+  origin: string
+  token: string
+  run: (fn: () => Promise<void>) => Promise<void>
+}) {
+  const [state, setState] = useState<'idle' | 'confirm' | 'cleared' | 'conflict' | 'failed'>('idle')
+  async function clear() {
+    try {
+      const response = await request('web-session', token, 'DELETE', { url: origin })
+      setState(response.status === 204 ? 'cleared' : 'failed')
+    } catch (error) {
+      setState(error instanceof Error && 'status' in error && error.status === 409 ? 'conflict' : 'failed')
+    }
+  }
+  if (state === 'confirm')
+    return (
+      <div className="web-session" role="group" aria-labelledby="reset-question">
+        <p id="reset-question">
+          이 Mac의 TabletControl에서 <strong>{origin}</strong>의 로그인 정보와 사이트 데이터를 삭제할까요?
+          모든 경로와 기기에 적용되며 되돌릴 수 없습니다.
+        </p>
+        <div className="row">
+          <Button label="취소" icon={X} autoFocus onClick={() => setState('idle')}>
+            취소
+          </Button>
+          <Button label="삭제 확인" icon={Trash2} className="stop" onClick={() => run(clear)}>
+            삭제 확인
+          </Button>
+        </div>
+      </div>
+    )
+  return (
+    <div className="web-session">
+      <div className="row">
+        <strong>TabletControl 전용 로그인 유지</strong>
+        <Button label="로그인 초기화" icon={Trash2} onClick={() => setState('confirm')}>
+          로그인 초기화
+        </Button>
+      </div>
+      {state === 'cleared' && <p role="status">{origin}의 로그인 정보와 사이트 데이터를 삭제했습니다.</p>}
+      {state === 'conflict' && <p role="alert">웹 조작을 종료한 뒤 다시 시도하세요.</p>}
+      {state === 'failed' && <p role="alert">초기화하지 못했습니다. Mac 연결과 웹 주소를 확인하세요.</p>}
+      <p className="small">
+        프로토콜·호스트·포트가 같으면 경로나 기기가 달라도 로그인이 유지됩니다. 로그아웃하거나 만료되면 다시
+        로그인하세요. 개인 Chrome이나 웹 캡처와는 로그인을 공유하지 않습니다.
+      </p>
+    </div>
+  )
+}
+
 export function Connection({
-  direct,
+  direct: initialDirect,
   guide,
   displaySettings,
   link,
@@ -505,6 +574,7 @@ export function Connection({
   device: Device
 }) {
   const { session: s, host, sharing } = link
+  const [direct, setDirect] = useState(initialDirect)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [key, setKey] = useState('')
@@ -525,16 +595,9 @@ export function Connection({
   const [mode, setMode] = useState<Device>(device === 'original' ? 'web' : device)
   const web = { kind: 'web' as const, url: url.trim(), device: mode }
   const saved = link.shortcuts.some((v) => v.kind === 'web' && v.url === web.url && v.device === mode)
+  const site = parseWebAddress(web.url)
   function saveWeb() {
-    if (!URL.canParse(web.url)) throw Error('http:// 또는 https://로 시작하는 웹 주소를 입력하세요.')
-    const target = new URL(web.url)
-    if (
-      target.username ||
-      target.password ||
-      !['https:', 'http:'].includes(target.protocol) ||
-      (target.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
-    )
-      throw Error('localhost 또는 HTTPS 주소를 입력하세요.')
+    if (!site) throw Error('localhost 또는 HTTPS 주소를 입력하세요.')
     link.saveShortcut(web)
   }
   const [auto, setAuto] = useState(s.autoPaste || !s.enabled)
@@ -613,7 +676,14 @@ export function Connection({
           {!direct && (
             <div className="pairing-settings">
               {!s.control && !sharing && link.shortcuts.length > 0 && (
-                <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+                <>
+                  <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+                  {!s.enabled && (
+                    <Button label="서비스 연결" icon={Link2} onClick={() => setDirect(true)}>
+                      서비스 연결
+                    </Button>
+                  )}
+                </>
               )}
               {!s.enabled ? (
                 <p>
@@ -836,18 +906,22 @@ export function Connection({
                         >
                           {saved ? '바로 연결에 저장됨' : '웹 주소 저장'}
                         </Button>
-                        <p className="small">
-                          localhost 또는 HTTPS 주소를 사용하세요. 저장한 주소는 이 Mac 화면에서 바로 열 수
-                          있습니다.
-                        </p>
-                        <p className="small">
-                          별도 Chrome 창에서 이 주소만 엽니다. 기존 로그인이나 외부 서비스가 필요하면 앱 창을
-                          선택하세요.
-                        </p>
+                        {site?.local ? (
+                          <WebSession key={url} origin={site.origin} token={s.token} run={run} />
+                        ) : site ? (
+                          <p className="small">
+                            외부 HTTPS 사이트는 웹 조작을 끝내면 로그인 상태가 사라집니다. 개인 Chrome의
+                            로그인을 쓰려면 앱 · 데스크톱에서 해당 창을 선택하세요.
+                          </p>
+                        ) : (
+                          <p className="small">로그인 정보가 없는 localhost 또는 HTTPS 주소를 입력하세요.</p>
+                        )}
                         {!direct && (
                           <details>
                             <summary>localhost 웹을 기기 크기로 캡처</summary>
-                            <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
+                            <p className="small">
+                              웹 조작의 로그인 정보를 쓰지 않고 화면 한 장만 가져옵니다.
+                            </p>
                             <Button
                               label="웹 캡처"
                               icon={Camera}

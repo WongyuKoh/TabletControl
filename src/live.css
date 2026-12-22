@@ -304,6 +304,22 @@ dialog header button.guide-link {
   border-top: 1px solid var(--rule);
   padding-top: 16px;
 }
+.web-session {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.web-session .row {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.web-session .action {
+  padding-inline: 9px;
+  gap: 5px;
+}
+.web-session svg {
+  width: 16px;
+}
 .connection-actions {
   flex-wrap: wrap;
 }
