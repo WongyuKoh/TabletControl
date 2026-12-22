@@ -389,9 +389,15 @@ export function createHandler({
       case 'GET /api/updates':
         if (!updates || (!host && !tabletPort)) throw new RequestError(404, '업데이트 정보가 없습니다.')
         return json(res, updates.manifest)
+      case 'POST /api/updates/tablet-link':
       case 'GET /api/updates/android.apk':
         if (!updates || !tabletPort || !isTablet)
           throw new RequestError(403, '메인 태블릿에서만 업데이트할 수 있습니다.')
+        if (req.method === 'POST') {
+          if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0)
+            throw new RequestError(400, '설치 주소는 요청 본문 없이 발급하세요.')
+          return json(res, updates.issueTablet(deviceKey))
+        }
         return updates.download(req, res)
       case 'POST /api/pairing':
         if (!pairingPort || !isTablet || deviceKey)
@@ -400,6 +406,7 @@ export function createHandler({
       case 'DELETE /api/pairing':
         if (!deviceKey) throw new RequestError(403, '등록한 기기에서만 연결을 지울 수 있습니다.')
         pairings.remove(deviceKey)
+        updates?.revokeTablet(deviceKey)
         return json(res, { ok: true })
       case 'POST /api/choose-app':
         try {
