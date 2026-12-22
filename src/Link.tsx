@@ -1152,8 +1152,8 @@ export function Connection({
           </p>
           {s.remembered && (
             <p className="small">
-              다음부터 이 Mac에 자동으로 연결됩니다. {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}를 누르면
-              이 기기의 등록이 삭제됩니다.
+              다음부터 이 Mac에 자동으로 연결됩니다. {nativeTablet ? '‘다른 Mac에 연결’을' : '‘연결 끊기’를'}{' '}
+              누르면 이 기기의 등록이 삭제됩니다.
             </p>
           )}
           <div className="row connection-actions">
