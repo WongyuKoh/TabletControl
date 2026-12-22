@@ -154,6 +154,52 @@ test('태블릿의 획 미리보기 대상과 같은 레이어의 추가·실행
   assert.deepEqual((await (await host()).json()).layers, [drawing])
 })
 
+test('Mac의 자 레이어와 태블릿의 새 측정을 미리보기부터 저장까지 분리한다', async (t) => {
+  const { host, tablet } = await setup(t)
+  const first = {
+    ...layer,
+    id: 'ruler-1',
+    kind: 'ruler',
+    name: '자 · 120 px',
+    w: 120,
+    originalW: 120,
+    pressure: false,
+    points: [
+      [0, 0, 0.5],
+      [120, 0, 0.5],
+    ],
+  }
+  const saved = await (await host('workspace', { ...doc, layers: [first] })).json()
+  assert.deepEqual((await (await tablet()).json()).layers, [first])
+
+  const preview = {
+    ...first,
+    id: 'ruler-2',
+    name: '자 · 80 px',
+    w: 1,
+    originalW: 1,
+    h: 80,
+    originalH: 80,
+    points: [
+      [0, 80, 0.5],
+      [0, 0, 0.5],
+    ],
+  }
+  assert.equal((await tablet('workspace-preview', { ...draft, preview })).status, 204)
+  const invalid = { ...preview, targetLayerId: first.id }
+  assert.equal((await tablet('workspace-preview', { ...draft, preview: invalid })).status, 400)
+  const current = await (await host()).json()
+  assert.deepEqual(current.preview, preview)
+  assert.deepEqual(current.layers, [first])
+
+  const layers = [first, preview]
+  const edit = { ...doc, ...saved, base: undefined, client: draft.client, layers }
+  assert.equal((await tablet('workspace', edit)).status, 200)
+  const updated = await (await host()).json()
+  assert.deepEqual(updated.layers, layers)
+  assert.equal(updated.preview, null)
+})
+
 test('잘못된 원본·레이어·메타데이터를 거절해도 기존 문서와 미리보기는 유지한다', async (t) => {
   const { host, tablet } = await setup(t)
   await host('workspace', doc)
