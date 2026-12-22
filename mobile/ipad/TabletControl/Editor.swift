@@ -17,17 +17,20 @@ struct Editor: UIViewControllerRepresentable {
 }
 
 final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelegate {
-    private let root: URL
+    private let connection: Connection
+    private var root: URL { connection.root }
     private var initialURL: URL?
     private var editorLoaded = false
     private var close: ((EditorExit) -> Void)?
     private var web: WKWebView?
     private var timeout: Task<Void, Never>?
+    private var updateCheck: Task<Void, Never>?
+    private weak var updateAlert: UIAlertController?
     private let spinner = UIActivityIndicatorView(style: .large)
     private lazy var exporter = PNGExporter(presenter: self)
 
     init(connection: Connection, close: @escaping (EditorExit) -> Void) {
-        root = connection.root
+        self.connection = connection
         initialURL = connection.url
         self.close = close
         super.init(nibName: nil, bundle: nil)
@@ -102,6 +105,8 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
     func stop() {
         close = nil
         timeout?.cancel()
+        updateCheck?.cancel()
+        updateAlert?.dismiss(animated: false)
         web?.stopLoading()
         exporter.cancel()
     }
@@ -116,8 +121,58 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
         finish(.failed)
     }
 
+    private var canUpdate: Bool {
+        close != nil && editorLoaded && timeout == nil
+            && viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
+            && web?.url?.absoluteString.hasPrefix(root.absoluteString) == true
+    }
+
+    private func checkForUpdate() {
+        guard canUpdate, updateCheck == nil, presentedViewController == nil else { return }
+        spinner.startAnimating()
+        updateCheck = Task { [weak self, connection] in
+            let update = try? await connection.checkForUpdate()
+            guard let self, !Task.isCancelled else { return }
+            self.updateCheck = nil
+            spinner.stopAnimating()
+            guard canUpdate, presentedViewController == nil else { return }
+            guard let update else {
+                return updateFailed("Mac에 연결되어 있는지, 더 높은 빌드와 배포 링크가 있는지 확인하세요.")
+            }
+            confirmUpdate(update)
+        }
+    }
+
+    private func confirmUpdate(_ update: AppUpdate) {
+        let store = update.url.host() == "testflight.apple.com" ? "TestFlight" : "App Store"
+        let alert = UIAlertController(title: "\(store) 링크를 열까요?",
+                                      message: "TabletControl \(update.name) (빌드 \(update.code))\n\(update.url.absoluteString)\n\n필요한 수정안은 설치 전에 저장하세요.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "취소", style: .cancel))
+        alert.addAction(UIAlertAction(title: "열기", style: .default) { [weak self] _ in
+            guard let self, canUpdate else { return }
+            UIApplication.shared.open(update.url) { [weak self] opened in
+                if !opened { self?.updateFailed("링크를 열 수 없습니다. Mac에서 배포 주소를 확인하세요.") }
+            }
+        })
+        updateAlert = alert
+        present(alert, animated: true)
+    }
+
+    private func updateFailed(_ message: String) {
+        guard canUpdate, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "업데이트할 수 없습니다", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "확인", style: .default))
+        updateAlert = alert
+        present(alert, animated: true)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.targetFrame?.isMainFrame == true, let url = action.request.url else { return .cancel }
+        if webView === web, canUpdate, await WebConfiguration.isUpdateRequest(action, in: webView, for: root) {
+            checkForUpdate()
+            return .cancel
+        }
         if editorLoaded, action.sourceFrame.isMainFrame, url.absoluteString == "tabletcontrol://connect" {
             finish(.forget)
             return .cancel

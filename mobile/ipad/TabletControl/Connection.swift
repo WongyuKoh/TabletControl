@@ -117,6 +117,15 @@ struct Connection {
         _ = try await request("api/pairing", in: session, method: "DELETE", authenticated: true)
     }
 
+    func checkForUpdate() async throws -> AppUpdate? {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        try await checkServer(in: session)
+        guard let data = try await request("api/updates", in: session, authenticated: true) else { return nil }
+        try Task.checkCancellation()
+        return AppUpdate(manifest: data)
+    }
+
     // 같은 IP가 다른 Mac에 할당될 수 있으므로 기기 키를 보내기 전에 서버를 확인한다.
     private func checkServer(in session: URLSession) async throws {
         struct Session: Decodable { let role: String }

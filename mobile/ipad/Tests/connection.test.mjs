@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
@@ -12,8 +12,16 @@ import { createHandler } from '../../../server/relay.mjs'
 const dir = await mkdtemp(resolve(tmpdir(), 'tablet-ipad-'))
 const binary = resolve(dir, 'connection-tests')
 before(async () => {
+  // 앱 프로젝트와 다른 버전을 넣어 UA와 버전 비교가 실제 번들 정보를 사용하는지 확인한다.
+  const plist = resolve(dir, 'Info.plist')
+  await writeFile(plist, `<plist version="1.0"><dict>
+    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>3.2.1</string>
+  </dict></plist>`)
   await promisify(execFile)('swiftc', [
     '-swift-version', '6', '-parse-as-library',
+    '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', plist,
+    resolve(import.meta.dirname, '../TabletControl/AppUpdate.swift'),
     resolve(import.meta.dirname, '../TabletControl/Connection.swift'),
     resolve(import.meta.dirname, '../TabletControl/ConnectionModel.swift'),
     resolve(import.meta.dirname, '../TabletControl/PairingKeychain.swift'),
@@ -77,9 +85,61 @@ test('관리자에게는 키를 보내지 않고 리디렉션과 비정상 응�
   for (const mode of ['host', '/api/session']) await check(mode, 'wrongServer', session)
   for (const mode of ['expired', 'large', 'malformed', 'closed', '/api/status'])
     await check(mode, 'invalidKey', session, status)
-  await t.test('WebKit 편집기에서 세션 키와 초안 저장소를 분리한다', () =>
+  await t.test('WebKit 편집기에서 세션 키 분리, 설치 버전 표시와 업데이트 요청을 확인한다', () =>
     check('web', 'accepted', session, status, ['/', 'none'], ['/same', 'none']),
   )
+})
+
+test('등록한 Mac에서 기기 키로 다시 확인한 새 iPad 빌드의 Apple 링크만 허용한다', async (t) => {
+  const key = 'd'.repeat(43)
+  const serverId = 's'.repeat(43)
+  const flight = 'https://testflight.apple.com/join/1BcD23eF'
+  const store = 'https://apps.apple.com/app/id12345678'
+  const release = { versionCode: 13, versionName: '3.3', url: flight }
+  const calls = []
+  let response
+  const base = await listen(t, createServer((req, res) => {
+    const auth = req.headers.authorization
+    const credential = auth === undefined ? 'none' : auth === 'Bearer ' + key ? 'device' : 'other'
+    calls.push([req.method, req.url, credential].join(' '))
+    const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+    if (req.url === '/api/session') return json({ role: 'guest' })
+    if (req.url === '/api/pairing')
+      return json({ serverId: response === 'changed' && calls.length > 3 ? 'x'.repeat(43) : serverId })
+    if (req.url === '/api/status') return json({ sharing: true, pairable: true })
+    if (req.url !== '/api/updates') return res.writeHead(404).end()
+    if (response === 'redirect') return res.writeHead(307, { Location: '/redirect' }).end()
+    if (response === 'revoked') return res.writeHead(401).end()
+    if (response === 'html')
+      return res.writeHead(200, { 'Content-Type': 'text/html' }).end(JSON.stringify({ ipad: release }))
+    return json({ android: release, ipad: response })
+  }))
+  const identity = ['GET /api/session none', 'GET /api/pairing none']
+  const address = base + '/#key=' + 'q'.repeat(43)
+  assert.equal(await run(address, '--model', 'cancelUpdate'), 'cancelled')
+  assert.deepEqual(calls, [...identity, 'GET /api/status device'])
+  async function check(value, expected = 'blocked') {
+    response = value
+    calls.length = 0
+    assert.equal(await run(address, '--model', 'update'), expected, JSON.stringify(value))
+    assert.deepEqual(calls, [
+      ...identity, 'GET /api/status device', ...identity,
+      ...(value === 'changed' ? [] : ['GET /api/updates device']),
+    ])
+  }
+  await check(release, '13 3.3 ' + flight)
+  await check({ ...release, url: store }, '13 3.3 ' + store)
+  for (const value of ['changed', 'redirect', 'revoked', 'html', undefined, null]) await check(value)
+  for (const versionCode of [0, 11, 12, 12.5, '13', true, null]) await check({ ...release, versionCode })
+  for (const versionName of ['', '3.x', '3.3\n주소', null]) await check({ ...release, versionName })
+  for (const url of [
+    undefined, '', flight + '/', flight + 'A', flight.slice(0, -1), flight.slice(0, -1) + '_',
+    flight + '?', flight + '#', flight + '\n', flight.replace('https:', 'http:'),
+    flight.replace('com/', 'com:443/'), flight.replace('//', '//user:password@'),
+    flight.replace('apple.com', 'apple.com.example'), flight.replace('1B', '%31B'),
+    store + '/extra', store + '?id=1', store + '#fragment', store + 'a', store + '９',
+    store.replace('/app/', '/kr/app/'), 'itms-services://example', 'https://example.com/app/id1',
+  ]) await check({ ...release, url })
 })
 
 test('기존 Mac 서버에서 메인 키와 참여자 키를 검증하고 초대 해제를 반영한다', async (t) => {
