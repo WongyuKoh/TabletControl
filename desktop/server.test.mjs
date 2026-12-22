@@ -19,7 +19,75 @@ test('내장 Node가 앱 밖에서 패키지 설정을 찾지 않도록 번들�
   assert.equal(manifest.type, 'module')
 })
 
-// 실제 앱과 서버를 시작하지 않고 숨긴 웹뷰로 초대 처리만 실행한다.
+// 실제 앱과 서버를 시작하지 않고 숨긴 웹뷰로 검사한다.
+async function compileOffline(t, source) {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-desktop-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const harness = resolve(dir, 'Offline.swift')
+  const binary = resolve(dir, 'offline')
+  const exec = promisify(execFile)
+  await writeFile(harness, source)
+  await exec('/usr/bin/swiftc', [
+    '-parse-as-library',
+    '-D',
+    'OFFLINE_TEST',
+    'desktop/main.swift',
+    harness,
+    '-o',
+    binary,
+  ])
+  return async (...args) => (await exec(binary, args, { timeout: 15000 })).stdout.trim()
+}
+
+const pickerTest = String.raw`
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+@main
+@MainActor
+final class Picker: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(EditorFilePicker.captureAccept)
+        let web = WKWebView(frame: .zero, configuration: config)
+        let delegate = Picker()
+        web.navigationDelegate = delegate
+        web.uiDelegate = delegate
+        web.loadHTMLString("<input type=file hidden \(CommandLine.arguments[1])>", baseURL: nil)
+        withExtendedLifetime((web, delegate)) { NSApp.run() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("document.querySelector('input').click()")
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        let panel = await EditorFilePicker.panel(for: webView, parameters: parameters, frame: frame)
+        print(panel.allowsMultipleSelection, panel.allowedContentTypes.map(\.identifier).joined(separator: ","))
+        exit(0)
+    }
+}
+`
+
+test('Mac 편집기에서 이미지 가져오기와 웹 첨부 각각의 파일 형식과 다중 선택 설정을 따른다', async (t) => {
+  const picker = await compileOffline(t, pickerTest)
+  assert.equal(
+    await picker('accept="image/png,image/jpeg,image/webp,image/avif"'),
+    'false public.png,public.jpeg,org.webmproject.webp,public.avif',
+  )
+  assert.equal(
+    await picker('multiple accept="application/pdf, .TXT"'),
+    'true com.adobe.pdf,public.plain-text',
+  )
+  assert.equal(await picker('multiple'), 'true')
+  assert.equal(await picker('accept="application/x-tabletcontrol-unknown"'), 'false')
+  assert.equal(await picker('accept="image/*"'), 'false public.image')
+})
+
 const invitationTest = String.raw`
 import AppKit
 import WebKit
@@ -61,21 +129,7 @@ struct Offline {
 `
 
 test('Mac 참여 창이 키와 리디렉션을 검증하고 관리자 기능과 외부 요청을 차단한다', async (t) => {
-  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-invite-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const harness = resolve(dir, 'Offline.swift')
-  const binary = resolve(dir, 'offline')
-  const exec = promisify(execFile)
-  await writeFile(harness, invitationTest)
-  await exec('/usr/bin/swiftc', [
-    '-parse-as-library',
-    '-D',
-    'OFFLINE_TEST',
-    'desktop/main.swift',
-    harness,
-    '-o',
-    binary,
-  ])
+  const run = await compileOffline(t, invitationTest)
   const key = 'a'.repeat(43)
   let mode
   const requests = []
@@ -112,8 +166,7 @@ test('Mac 참여 창이 키와 리디렉션을 검증하고 관리자 기능과 
   async function check(scenario, result, ...expected) {
     mode = scenario
     requests.length = 0
-    const { stdout } = await exec(binary, [base], { timeout: 15000 })
-    assert.equal(stdout.trim(), result, scenario)
+    assert.equal(await run(base), result, scenario)
     assert.deepEqual(requests, expected, scenario)
   }
   for (const scenario of ['host', '/api/session']) await check(scenario, 'rejected', session)
