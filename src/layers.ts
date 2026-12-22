@@ -1,4 +1,4 @@
-import { defaults, uid, type Layer, type Rect } from './model'
+import { defaults, label, stroke, uid, type Layer, type Rect } from './model'
 
 export function newLayer(layers: Layer[]): Layer {
   const names = new Set(layers.map((l) => l.name))
@@ -70,6 +70,38 @@ export function replaceItem(parent: Layer, item: Layer) {
     parent,
     parent.items!.map((v) => (v.id === item.id ? item : v)),
   )
+}
+
+// The original bounds of strokes include padding equal to the brush size.
+// Rebuild local points and padding without shifting the path or resetting its scale.
+export function resizeInk(item: Layer, size: number): Layer {
+  const scaleX = item.w / item.originalW
+  const scaleY = item.h / item.originalH
+  if (item.kind === 'text' && item.text) {
+    const text = label(item.text, item.x, item.y, { ...defaults, size })
+    const { originalW, originalH } = text
+    return { ...item, size, originalW, originalH, w: originalW * scaleX, h: originalH * scaleY }
+  }
+  if (
+    item.points &&
+    (item.kind === 'line' || item.kind === 'arrow' || item.kind === 'pen' || item.kind === 'marker')
+  ) {
+    const { originalW, originalH, points } = stroke(item.kind, item.points, { ...defaults, size })
+    const w = originalW * scaleX,
+      h = originalH * scaleY
+    return {
+      ...item,
+      size,
+      points,
+      originalW,
+      originalH,
+      w,
+      h,
+      x: item.x + (item.w - w) / 2,
+      y: item.y + (item.h - h) / 2,
+    }
+  }
+  return { ...item, size }
 }
 
 // Preserve the id and position of an existing layer. Old single-object documents

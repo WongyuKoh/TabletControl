@@ -48,7 +48,7 @@ import {
   picture,
 } from './model'
 import { type Device, example } from './example'
-import { activeId, addMark, newLayer, replaceItem, transformLayer, withItems } from './layers'
+import { activeId, addMark, newLayer, replaceItem, resizeInk, transformLayer, withItems } from './layers'
 import type { Axis } from './ruler'
 import { historyTitle, nextStep, record, selectLayer, travel, type History } from './history'
 import { useAutosave } from './work'
@@ -135,22 +135,32 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const [palette, setPalette] = useState(presets)
   const ink = { ...defaults, ...palette[tool] }
   const selected = doc.layers.find((l) => l.id === selection)
-  const selectedText =
+  const focusedMark =
     tool === 'select' &&
     selected &&
     !selected.locked &&
     !selected.hidden &&
     typeof focus === 'object' &&
     focus.layer === selected.id
-      ? selected.items?.find((item) => item.id === focus.id && item.kind === 'text')
+      ? selected.items?.find((item) => item.id === focus.id)
       : undefined
-  const selectedObject = tool === 'select' && focus !== 'layer' ? selectedText : selected
+  // A tap can target one mark's stroke settings without changing the layer move/delete controls.
+  const selectedText = focusedMark?.kind === 'text' ? focusedMark : undefined
+  const selectedObject =
+    tool === 'select' && focus !== 'layer' && !focusedMark ? undefined : (selectedText ?? selected)
+  const selectedMark =
+    focusedMark ??
+    (selectedObject?.items
+      ? selectedObject.items.length === 1
+        ? selectedObject.items[0]
+        : undefined
+      : selectedObject)
   const drawingLayer = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (selected?.kind !== 'ruler') drawingLayer.current = selected?.id
   }, [selected])
-  function select(id?: string, textId?: string) {
-    setFocus(id && textId ? { layer: id, id: textId } : 'layer')
+  function select(id?: string, markId?: string) {
+    setFocus(id && markId ? { layer: id, id: markId } : 'layer')
     if (id === selection && !history.immediate) return
     lastPatch.current.key = ''
     dirty.current = true
@@ -384,12 +394,23 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   }
   function patch(change: Partial<Layer>, l = selected) {
     if (!l) return
-    const styling = Object.keys(change).length === 1 && ('opacity' in change || 'color' in change)
-    const child = styling && l === selected ? selectedText : undefined
+    const single = Object.keys(change).length === 1
+    const strokeEdit = single && ('size' in change || 'lineStyle' in change || 'dashGap' in change)
+    const styling = strokeEdit || (single && ('opacity' in change || 'color' in change))
+    const child =
+      styling && l === selected && l.items ? (strokeEdit ? selectedMark : selectedText) : undefined
+    if (strokeEdit && (l.hidden || l.locked || (l.items && !child))) return
     const key = l.id + '/' + (child?.id ?? '') + Object.keys(change).join()
     const time = performance.now()
-    const merge = styling && key === lastPatch.current.key && time - lastPatch.current.time < 420
-    const updated = child ? replaceItem(l, { ...child, ...change }) : { ...l, ...change }
+    const merge =
+      styling &&
+      !('lineStyle' in change) &&
+      key === lastPatch.current.key &&
+      time - lastPatch.current.time < 420
+    const subject = child ?? l
+    if (strokeEdit && (change.size === subject.size || change.dashGap === (subject.dashGap ?? 12))) return
+    const next = single && change.size != null ? resizeInk(subject, change.size) : { ...subject, ...change }
+    const updated = child ? replaceItem(l, next) : next
     if (!child && l.items && change.color && !change.items)
       updated.items = l.items.map((item) =>
         item.asset || item.kind === 'eraser' ? item : { ...item, color: updated.color },
@@ -1033,6 +1054,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
               setAxis={setAxis}
               rulerPreview={rulerPreview}
               selectedObject={selectedObject}
+              selectedMark={selectedMark}
               people={team.active && <People team={team} take={take} />}
               eraserMode={eraserMode}
               {...{
@@ -1274,6 +1296,10 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           <p>
             ④ Mac에서 이미지를 받을 앱의 입력창을 클릭한 뒤 태블릿에서 첨부하세요. 클립보드의 내용이 이미지로
             바뀝니다. 메시지는 직접 전송하세요.
+          </p>
+          <p>
+            굵기와 글자 크기는 숫자를 눌러 입력하거나 −와 +로 조절하세요. 직선·화살표·도형은 파선이나 점선을
+            고르면 간격도 조절할 수 있습니다. 그린 뒤에는 선택 · 이동으로 바꿀 선을 누르세요.
           </p>
           <p>F 패널 접기·펼치기 · V 선택 · M 영역 선택 · U 자 · P 펜 · E 지우개 · T 텍스트</p>
           <p>

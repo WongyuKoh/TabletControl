@@ -44,6 +44,7 @@ import {
 } from './model'
 import { measure, type Axis } from './ruler'
 import { Button, Slider, Switch } from './controls'
+import { hasOutline, LineOptions, previewBackground } from './LineOptions'
 
 const palette = ['#ff535e', '#ff913f', '#ffd249', '#58d68e', '#4ab9ff', '#9874ff', '#ffffff', '#141419']
 const icons: Record<Tool, LucideIcon> = {
@@ -189,15 +190,7 @@ function Preview({ ink, tool }: { ink: Ink; tool: Tool }) {
       height={112}
       ref={ref}
       className="brush-preview"
-      style={{
-        background:
-          parseInt(ink.color.slice(1, 3), 16) +
-            parseInt(ink.color.slice(3, 5), 16) +
-            parseInt(ink.color.slice(5, 7), 16) <
-          180
-            ? '#abaebe'
-            : undefined,
-      }}
+      style={previewBackground(ink.color)}
       aria-label="획 미리보기"
     />
   )
@@ -288,6 +281,7 @@ function Measurement({ line }: { line?: Layer }) {
 }
 type Props = {
   selectedObject?: Layer
+  selectedMark?: Layer
   axis: Axis
   setAxis: (value: Axis) => void
   rulerPreview?: Layer
@@ -321,6 +315,7 @@ export function Inspector({
   doc,
   selected: l,
   selectedObject: focus,
+  selectedMark: mark,
   axis,
   setAxis,
   rulerPreview,
@@ -347,6 +342,7 @@ export function Inspector({
   const max = tool === 'text' ? 200 : tool === 'eraser' ? 160 : 80
   const line = rulerPreview ?? (focus?.kind === 'ruler' ? focus : undefined)
   const items = tool === 'select' && focus ? (focus.items ?? [focus]) : []
+  const outline = mark && hasOutline(mark.kind, mark.fill)
   const texts = items.filter((item) => item.kind === 'text')
   const inks = items.filter((item) => !item.asset && item.kind !== 'eraser')
   const color = inks.every((item) => item.color === inks[0].color) ? inks[0]?.color : undefined
@@ -412,6 +408,18 @@ export function Inspector({
                 </Button>
               ))}
               {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
+              {mark && (outline || mark.kind === 'text' || mark.kind === 'pen' || mark.kind === 'marker') && (
+                <Slider
+                  key={mark.id}
+                  label={mark.kind === 'text' ? '글자 크기' : '굵기'}
+                  value={mark.size}
+                  unit=" px"
+                  min={mark.kind === 'text' ? 8 : 1}
+                  max={mark.kind === 'text' ? 200 : 80}
+                  onChange={(size) => patch({ size })}
+                />
+              )}
+              {mark && outline && <LineOptions ink={mark} change={patch} />}
               <Slider
                 label="불투명도"
                 value={Math.round(focus.opacity * 100)}
@@ -425,6 +433,7 @@ export function Inspector({
         {colors && <PaletteControl color={ink.color} setColor={(color) => change({ color })} />}
         {size && (
           <Slider
+            key={tool}
             label={tool === 'text' ? '글자 크기' : '굵기'}
             value={ink.size}
             unit=" px"
@@ -433,6 +442,7 @@ export function Inspector({
             onChange={(size) => change({ size })}
           />
         )}
+        {hasOutline(tool, ink.fill) && <LineOptions ink={ink} change={change} />}
         {colors && tool !== 'picker' && (
           <Slider
             label="불투명도"
