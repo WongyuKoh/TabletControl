@@ -324,7 +324,6 @@ b {
 }
 .device.web,
 .device.desktop {
-  margin-top: 32px;
   border-radius: 0 0 11px 11px;
 }
 .titlebar {
@@ -360,7 +359,7 @@ b {
   display: flex;
   align-items: center;
 }
-.titlebar-nav::before {
+.titlebar .titlebar-nav::before {
   content: '';
   width: 1px;
   height: 14px;
@@ -376,6 +375,18 @@ b {
 .titlebar-nav svg {
   width: 17px;
   height: 17px;
+}
+.device > .titlebar-nav {
+  position: absolute;
+  bottom: calc(100% + 20px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+}
+:is(.device, .viewbar) > .titlebar-nav .icon {
+  width: 42px;
+  height: 36px;
+  border-radius: 8px;
 }
 .titlebar span {
   position: absolute;
@@ -577,6 +588,7 @@ b {
   padding: 10px 16px;
   box-shadow: 0 4px 20px #0004;
 }
+:is(.device, .viewbar) > .titlebar-nav,
 .devices,
 .zoom,
 .viewfooter > .action {
@@ -588,6 +600,7 @@ b {
   color: #ceceda;
   padding: 3px;
 }
+:is(.device, .viewbar) > .titlebar-nav,
 .devices,
 .zoom {
   gap: 2px;

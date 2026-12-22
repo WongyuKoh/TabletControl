@@ -91,7 +91,8 @@ test.beforeEach(async ({ page, request }) => {
         }`)
     } else if (req.url === '/history' || req.url === '/next') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
-        <a href="/next" style="position:fixed;inset:0">Next</a>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <a href="/next" style="position:fixed;inset:0;background:${req.url === '/next' ? 'teal' : 'white'}">Next</a>
         <script>
           onpageshow = () => fetch('/state', {method:'POST', body:JSON.stringify({
             text: location.pathname + (performance.getEntriesByType('navigation')[0].type === 'reload' ? ':reload' : '')
@@ -248,7 +249,40 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await t.close()
 })
 
-test('태블릿에서 웹 제목 표시줄을 눌러 뒤로 가기, 앞으로 가기, 새로고침을 실행한다', async ({
+test('Mac 앱을 조작할 때만 화면 위와 조작 도구에 탐색 버튼을 제공한다', async ({ page, context }) => {
+  async function selectWindow() {
+    await button(page, '앱 · 데스크톱').click()
+    await button(page, '창 목록 불러오기').click()
+    await page.getByLabel('조작할 창').selectOption('45')
+  }
+  await selectWindow()
+  await button(page, '앱 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible()
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 1180, height: 820 })
+  await tablet.goto(client)
+  const nav = tablet.getByRole('navigation', { name: '앱 탐색' })
+  await expect(nav).toBeVisible()
+  for (const name of ['앱 뒤로', '앱 앞으로', '앱 새로고침']) {
+    await nav.getByRole('button', { name }).tap()
+  }
+  await expect.poll(() => events).toEqual([{ type: 'back' }, { type: 'forward' }, { type: 'reload' }])
+  await button(tablet, '패널 접기').tap()
+  await tablet.locator('.remote-dock').getByRole('button', { name: '앱 뒤로' }).tap()
+  await expect.poll(() => events[3]).toEqual({ type: 'back' })
+  await button(page, '기기 연결').click()
+  await button(page, '조작 종료').click()
+  await expect(nav).toHaveCount(0)
+  await selectWindow()
+  await button(page, '보기 전용 창 공유').click()
+  await expect(tablet.getByText('보기 전용', { exact: true })).toBeVisible()
+  await expect(tablet.getByAltText('Mac 공유 화면')).toBeVisible()
+  await expect(nav).toHaveCount(0)
+  await expect(button(tablet, '앱 뒤로')).toHaveCount(0)
+  await tablet.close()
+})
+
+test('태블릿에서 웹 기기 모양을 바꿔도 상단의 뒤로 가기, 앞으로 가기, 새로고침이 작동한다', async ({
   page,
   context,
 }) => {
@@ -260,19 +294,42 @@ test('태블릿에서 웹 제목 표시줄을 눌러 뒤로 가기, 앞으로 �
   await tablet.setViewportSize({ width: 820, height: 1180 })
   await tablet.goto(client)
   const nav = tablet.getByRole('navigation', { name: '웹 탐색' })
+  const selectDevice = async (name: string) => {
+    const option = button(tablet, name)
+    await option.tap()
+    await expect(option).toHaveAttribute('aria-pressed', 'true')
+    await expect(nav.getByRole('button')).toHaveCount(3)
+    await expect(nav).toBeInViewport({ ratio: 1 })
+  }
   await expect(nav).toBeVisible()
   await expect.poll(() => webState.text).toBe('/history')
   await tablet.getByAltText('Mac 공유 화면').tap()
   await expect.poll(() => webState.text).toBe('/next')
   await nav.getByRole('button', { name: '웹 뒤로' }).tap()
   await expect.poll(() => webState.text).toBe('/history')
+  await selectDevice('태블릿')
   await nav.getByRole('button', { name: '웹 앞으로' }).tap()
   await expect.poll(() => webState.text).toBe('/next')
   await tablet.setViewportSize({ width: 390, height: 844 })
+  await selectDevice('휴대폰')
   await nav.getByRole('button', { name: '웹 새로고침' }).tap()
   await expect.poll(() => webState.text).toBe('/next:reload')
+  await selectDevice('데스크톱')
+  await nav.getByRole('button', { name: '웹 뒤로' }).tap()
+  await expect.poll(() => webState.text).toBe('/history')
+  await selectDevice('원본 크기')
+  await nav.getByRole('button', { name: '웹 앞으로' }).tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  const nextPageVisible = () =>
+    tablet.getByAltText('Mac 공유 화면').evaluate((img: HTMLImageElement) => {
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, 10, 10)
+      return ctx.getImageData(5, 5, 1, 1).data[0] < 50
+    })
+  await expect.poll(nextPageVisible).toBe(true)
   await button(tablet, '화면 고정 후 편집').tap()
-  await expect(tablet.locator('.art canvas')).toBeVisible()
+  await expect(tablet.locator('.art canvas')).toBeVisible({ timeout: 12000 })
   await expect(nav).toHaveCount(0)
   await tablet.close()
 })

@@ -164,10 +164,14 @@ export function Board({
   const { width, height } = live?.frame ?? doc.base
   const phone = device === 'phone' || device === 'tablet'
   const chrome = device === 'web' || device === 'desktop'
+  // 제목 표시줄이 없으면 도구와 나란히 두고, 기기 선택 줄이 좁으면 아래로 옮긴다.
+  const floatingNav = !chrome && live?.navigation
+  const navRow = floatingNav && live?.onDevice && bounds.width < 560 ? 52 : 0
+  const headerHeight = chrome ? 32 : navRow
   const natural = devices[device]
   const aspect = device === 'original' ? width / height : natural.width / natural.height
   // Fit leaves room for controls. The full workspace remains available when panning or zooming.
-  const availableH = Math.max(20, bounds.height - (chrome ? 172 : 154))
+  const availableH = Math.max(20, bounds.height - (chrome ? 172 : 154 + navRow))
   const availableW = Math.max(20, bounds.width - (bounds.width > 850 ? 88 : 32))
   const frameW = Math.min(availableW, availableH * aspect) * view.z,
     frameH = frameW / aspect
@@ -260,7 +264,7 @@ export function Board({
   }
   function stagePoint(e: { clientX: number; clientY: number }): Pt {
     const r = stage.current!.getBoundingClientRect()
-    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2 - (chrome ? 16 : 0), 0.5]
+    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2 - headerHeight / 2, 0.5]
   }
   function magnify(ratio: number, p: Pt = [0, 0, 0.5], initial = view, q = p) {
     const z = clamp(initial.z * ratio, 0.2, 8)
@@ -525,7 +529,7 @@ export function Board({
   const area = marquee ?? crop?.area ?? selectedArea
   function actionPosition(r: Rect, angle?: number) {
     const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
-    const y = bounds.height / 2 + view.y + (chrome ? 16 : 0) + (r.y + r.h / 2 - height / 2) * zoom
+    const y = bounds.height / 2 + view.y + headerHeight / 2 + (r.y + r.h / 2 - height / 2) * zoom
     const h = angle ? r.w * Math.abs(Math.sin(angle)) + r.h * Math.abs(Math.cos(angle)) : r.h
     const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24)
     const above = y - (h * zoom) / 2 - (angle == null ? 62 : 96)
@@ -567,10 +571,12 @@ export function Board({
             style={{
               width: frameW,
               height: frameH,
+              marginTop: headerHeight,
               transform: 'translate(' + view.x + 'px,' + view.y + 'px)',
             }}
           >
-            <div className="viewbar">
+            <div className="viewbar" style={{ marginBottom: navRow }}>
+              {!navRow && floatingNav}
               {(!live || live.onDevice) && (
                 <fieldset disabled={switching || live?.deviceDisabled} className="device-options">
                   <DeviceBar device={device} onDevice={live?.onDevice ?? onDevice} />
@@ -578,19 +584,17 @@ export function Board({
               )}
               {live?.collaboration || actions}
             </div>
-            {chrome && (
+            {chrome ? (
               <div className="titlebar">
                 <i />
                 <i />
                 <i />
-                {live?.navigation && (
-                  <nav className="titlebar-nav" aria-label="웹 탐색">
-                    {live.navigation}
-                  </nav>
-                )}
+                {live?.navigation}
                 <span>{live?.title ?? (device === 'web' && doc.sample ? 'altura.example' : doc.name)}</span>
               </div>
-            )}
+            ) : navRow ? (
+              floatingNav
+            ) : null}
             <div className={'viewport ' + (phone ? 'rounded' : '')}>
               {live ? (
                 live.content

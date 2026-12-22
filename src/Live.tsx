@@ -510,30 +510,36 @@ export function useLive(
     screen.current?.focus({ preventScroll: true })
   }
   const navigationActions = [
-    ['back', '웹 뒤로', ArrowLeft],
-    ['forward', '웹 앞으로', ArrowRight],
-    ['reload', '웹 새로고침', RotateCw],
+    ['back', '뒤로', ArrowLeft],
+    ['forward', '앞으로', ArrowRight],
+    ['reload', '새로고침', RotateCw],
   ] as const
+  const targetName = web ? '웹' : '앱'
   const navigation =
-    web &&
+    target &&
+    !changed &&
     navigationActions.map(([type, label, icon]) => (
-      <Button key={type} label={label} icon={icon} disabled={!controls} onClick={() => send({ type })} />
+      <Button
+        key={type}
+        label={targetName + ' ' + label}
+        icon={icon}
+        disabled={!controls}
+        onClick={() => send({ type })}
+      />
     ))
   const toolButtons = target && !changed && (
     <div className="remote-tools">
-      {web && (
-        <div className="remote-nav">
-          {navigation}
-          {!!tab && (
-            <Button
-              label="현재 탭 닫기"
-              icon={X}
-              disabled={!controls || sending}
-              onClick={() => send({ type: 'closeTab', tab })}
-            />
-          )}
-        </div>
-      )}
+      <div className="remote-nav">
+        {navigation}
+        {web && !!tab && (
+          <Button
+            label="현재 탭 닫기"
+            icon={X}
+            disabled={!controls || sending}
+            onClick={() => send({ type: 'closeTab', tab })}
+          />
+        )}
+      </div>
       {tools.map(([action, label, Icon]) => (
         <Button
           key={action}
@@ -573,7 +579,11 @@ export function useLive(
     freeze,
     waiting,
     collaboration,
-    navigation,
+    navigation: navigation && (
+      <nav className="titlebar-nav" aria-label={targetName + ' 탐색'}>
+        {navigation}
+      </nav>
+    ),
     toolButtons,
     title:
       !frame || changed
