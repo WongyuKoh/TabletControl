@@ -511,7 +511,7 @@ export function pickLayer(layers: Layer[], point: Pt, base: Picture) {
       continue
     for (let j = layer.items.length - 1; j >= 0; j--) {
       const item = layer.items[j]
-      if (hit(item, point, base)) return { layer, text: item.kind === 'text' ? item : undefined }
+      if (hit(item, point, base)) return { layer, mark: item }
     }
   }
 }

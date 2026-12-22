@@ -69,7 +69,7 @@ type Props = {
   tolerance: number
   selected?: Layer
   selectedObject?: Layer
-  select: (id: string, textId?: string) => void
+  select: (id: string, markId?: string) => void
   clearSelection: () => void
   axis: Axis
   onMeasure: (l?: Layer) => void
@@ -378,8 +378,9 @@ export function Board({
         gesture.current = { ...contact, mode: 'select', start, background }
         return
       }
-      const child = picked ? picked.text : selectedText
-      if (!background) select(item.id, child?.id)
+      const mark = picked ? picked.mark : selectedText
+      const child = mark?.kind === 'text' ? mark : undefined
+      if (!background) select(item.id, mark?.id)
       if (child) {
         parent = item
         item = child
