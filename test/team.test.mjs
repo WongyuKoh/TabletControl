@@ -31,6 +31,26 @@ const doc = { device: 'web', name: '웹 캡처', base, layers: [mark] }
 const drawing = { ...mark, kind: 'drawing', items: [] }
 const eraser = { ...mark, id: 'eraser', kind: 'eraser' }
 const area = { ...eraser, id: 'area', rectangular: true, points: undefined, angle: 0.5 }
+const ruler = {
+  ...mark,
+  id: 'ruler-1',
+  kind: 'ruler',
+  name: '자 · 5 px',
+  x: 10,
+  y: 20,
+  w: 3,
+  h: 4,
+  originalW: 3,
+  originalH: 4,
+  hidden: false,
+  locked: false,
+  fill: false,
+  pressure: false,
+  points: [
+    [0, 4, 0],
+    [3, 0, 1],
+  ],
+}
 
 async function setup(t) {
   const portal = createServer().listen(0, '127.0.0.1')
@@ -198,6 +218,34 @@ test('공동 편집은 드로잉을 한 레이어로 세고 복제된 레이어�
   assert.ok(!('points' in original) && !('points' in label))
 })
 
+test('공동 편집에서 참여자의 측정마다 독립된 자 레이어와 두 끝점을 유지한다', async (t) => {
+  const { host, request, invite } = await setup(t)
+  const { board } = await (await host('board', doc)).json()
+  const layers = [ruler, { ...ruler, id: 'ruler-2', x: 30, hidden: true }]
+  const saved = await request(invite.key, 'layers', { board: board.id, version: 0, layers }, 'PUT')
+  assert.equal(saved.status, 200)
+  const { people } = await (await host('team')).json()
+  assert.equal(people.find((person) => person.id === invite.id).count, 2)
+  const loaded = await (await host('layers?board=' + board.id + '&owner=' + invite.id)).json()
+  assert.deepEqual(loaded.layers, layers)
+})
+
+test('자는 서로 다른 두 좌표와 유효한 필압·크기를 갖는 최상위 레이어만 허용한다', () => {
+  for (const invalid of [
+    { ...drawing, items: [ruler] },
+    { ...ruler, targetLayerId: drawing.id },
+    { ...ruler, points: undefined },
+    { ...ruler, points: mark.points },
+    { ...ruler, points: [...ruler.points, ...mark.points] },
+    { ...ruler, points: [ruler.points[0], [0, 4, 1]] },
+    { ...ruler, points: [ruler.points[0], [3, 0]] },
+    { ...ruler, points: [ruler.points[0], [3, 0, 1.1]] },
+    { ...ruler, points: [ruler.points[0], [1e6 + 1, 0, 1]] },
+    { ...ruler, size: 201 },
+  ])
+    assert.throws(() => validateLayers([invalid]), { status: 400 })
+})
+
 test('공유 캔버스의 잘못된 도형·외부 이미지·이미지 크기를 거절한다', async (t) => {
   const { host, request, invite } = await setup(t)
   const { board } = await (await host('board', doc)).json()
@@ -241,7 +289,7 @@ test('최상위 레이어 1,000개와 드로잉 전체 자식 10,000개를 별�
   assert.throws(() => validateLayers([original, overflow]), { status: 400 })
 })
 
-test('최상위 도형과 모든 드로잉의 펜 포인트 12만 개와 이미지 1,200만 픽셀을 합산한다', () => {
+test('자와 드로잉을 포함한 모든 레이어의 점 12만 개와 이미지 1,200만 픽셀을 합산한다', () => {
   // 픽셀 합계만 검사하도록 PNG 검증은 대체하고 헤더의 크기를 맞춘다.
   const bytes = Buffer.from(base.src.slice(22), 'base64')
   bytes.writeUInt32BE(2000, 16)
@@ -250,7 +298,13 @@ test('최상위 도형과 모든 드로잉의 펜 포인트 12만 개와 이미�
   const image = { ...mark, id: 'image', kind: 'image', asset }
   const pen = { ...mark, points: Array(40000).fill(mark.points[0]) }
   const items = [pen, image]
-  const layers = [...items, { ...drawing, id: 'first', items }, { ...drawing, id: 'second', items }]
+  const layers = [
+    { ...pen, points: pen.points.slice(ruler.points.length) },
+    ruler,
+    image,
+    { ...drawing, id: 'first', items },
+    { ...drawing, id: 'second', items },
+  ]
   const validate = (list) => validateLayers(list, () => true)
   assert.doesNotThrow(() => validate(layers))
   for (const extra of [mark, { ...image, asset: base }])
