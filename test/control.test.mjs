@@ -201,6 +201,32 @@ test('이전 캡처와 기기 전환을 순서대로 처리하고 같은 JPEG에
   await Promise.all([switchTo('phone'), switchTo('tablet')])
   assert.deepEqual((await controls.frame()).info, { ...info, device: 'tablet' })
 })
+test('웹 탐색은 진행 중인 원본 캡처가 끝난 뒤 실행하고 다음 캡처에 같은 기기를 유지한다', async (t) => {
+  const driver = mockDriver(t)
+  const control = createControl({ openWeb: async () => driver })
+  t.after(() => control.stop())
+  const info = await control.start({ kind: 'web', url: 'http://localhost', device: 'tablet' })
+  for (const type of ['back', 'forward', 'reload']) {
+    const capture = Promise.withResolvers()
+    const navigate = Promise.withResolvers()
+    driver.frame.mock.mockImplementationOnce(() => capture.promise)
+    driver.input.mock.mockImplementationOnce(() => navigate.promise)
+    const before = control.frame()
+    const calls = driver.input.mock.callCount()
+    const input = control.input({ id: info.id, event: { type } })
+    const after = control.frame()
+    await Promise.resolve()
+    assert.equal(driver.input.mock.callCount(), calls)
+    capture.resolve(Buffer.from('before'))
+    const previous = await before
+    navigate.resolve()
+    await input
+    const current = await after
+    assert.deepEqual(current.info, info)
+    assert.equal(current.bytes.toString(), 'jpeg')
+    assert.notEqual(previous.etag, current.etag)
+  }
+})
 test('실시간 미리보기가 대기 중이어도 원본을 즉시 고정하고 이전 기기 화면은 버린다', async (t) => {
   const driver = mockDriver(t)
   const preview = Buffer.from('jpeg')

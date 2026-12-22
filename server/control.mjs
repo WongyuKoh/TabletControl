@@ -24,6 +24,7 @@ const keys = new Set([
   'PageDown',
 ])
 const shortcuts = new Set(['copy', 'paste', 'cut', 'selectAll', 'undo', 'redo'])
+const navigation = new Set(['back', 'forward', 'reload'])
 const coordinate = (n) => Number.isFinite(n) && n >= 0 && n <= 1
 const delta = (n) => Number.isFinite(n) && Math.abs(n) <= 2400
 const badInput = () => new RequestError(400, '지원하지 않는 입력입니다.')
@@ -44,7 +45,7 @@ export function parseEvent(event, kind) {
     !/[\u0000-\u001f\u007f-\u009f]/u.test(text)
   )
     return { type, text }
-  if ((kind === 'web' || kind === 'mac') && ['back', 'forward', 'reload'].includes(type)) {
+  if ((kind === 'web' || kind === 'mac') && navigation.has(type)) {
     if (!Object.hasOwn(event, 'type') || Object.keys(event).length !== 1) throw badInput()
     return { type }
   }
@@ -168,7 +169,7 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       if (current !== target) throw stopped()
       if (info !== target.info || target.switching) preview = undefined
     }
-    // 기기 전환을 요청한 뒤 시작한 캡처는 새 뷰포트와 기기 정보가 모두 준비될 때까지 기다린다.
+    // 기기 전환이나 페이지 이동을 요청한 뒤 시작한 캡처는 새 화면을 기다린다.
     while (target.switching) {
       await target.switching
       if (target !== current) throw stopped()
@@ -209,9 +210,10 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
     const event = files ? { type: 'files' } : parseEvent(data.event, target.info.kind)
     if (target.waiting >= 6) throw new RequestError(429, '이전 동작이 끝나면 다시 조작하세요.')
     target.waiting++
-    const switching = event.type === 'device'
+    const resize = event.type === 'device'
+    const switching = resize || (target.info.kind === 'web' && navigation.has(event.type))
     const task = target.queue.then(async () => {
-      // 진행 중인 캡처는 이전 기기에서 마친다. 드래그 등 일반 입력은 계속 캡처와 병행한다.
+      // Chrome은 원본 캡처 도중 페이지가 바뀌면 응답을 잃을 수 있다. 일반 입력은 캡처와 병행한다.
       if (switching && target.reading) await target.reading.catch(() => {})
       if (target !== current) throw stopped()
       if (files) return target.adapter.chooseFiles(data.chooser, files)
@@ -222,14 +224,14 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
         data.tab !== (target.adapter.webState?.tab ?? 0)
       )
         throw new RequestError(409, '조작할 탭이 바뀌었습니다. 새 화면을 확인하세요.')
-      if (switching && event.device === target.info.device) return
+      if (resize && event.device === target.info.device) return
       if (target.info.kind === 'web' && Number.isSafeInteger(data.client))
         await target.adapter.input(event, data.client)
       else await target.adapter.input(event)
       if (switching) {
         if (target !== current) throw stopped()
-        target.info = { ...target.info, device: event.device }
-        // 웹과 데스크톱처럼 이미지가 같아도 기기가 바뀌면 다음 응답에 새 ETag가 필요하다.
+        // 대기 중이던 이전 화면의 미리보기를 버리고 픽셀이 같아도 새 ETag를 보낸다.
+        target.info = { ...target.info, device: resize ? event.device : target.info.device }
         target.bytes = undefined
       }
     })

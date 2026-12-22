@@ -644,6 +644,8 @@ struct MacControl {
                 return
             }
             guard op == "open" else { throw Failure.missing }
+            // 창 필터를 만들기 전에 AppKit의 디스플레이 연결을 초기화하고 대상 앱의 포커스를 유지한다.
+            NSApplication.shared.setActivationPolicy(.prohibited)
             let session: Session
             if args.count == 4, args[2] == "app" {
                 session = try await launchApp(args[3])
