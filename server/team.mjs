@@ -7,6 +7,8 @@ const stale = () => new RequestError(409, '공동 편집 화면이 변경되었�
 const line = ['pen', 'marker', 'eraser', 'arrow', 'line', 'ruler']
 const image = ['image', 'bucket', 'mosaic']
 const primitiveKinds = [...line, ...image, 'text', 'ellipse', 'rect']
+const styledKinds = ['line', 'arrow', 'rect', 'ellipse']
+const lineStyles = ['solid', 'dashed', 'dotted']
 const finite = (n) => Number.isFinite(n) && Math.abs(n) <= 1e6
 const string = (v, limit) => typeof v === 'string' && v.length <= limit
 const validLayerId = (id) => string(id, 96) && /^[\w-]+$/.test(id)
@@ -63,6 +65,17 @@ export function validateLayers(list, validPng) {
     const result = layerFields(item, ids)
     const { kind, points, text, targetLayerId } = item
     if (!primitiveKinds.includes(kind)) throw bad()
+    if (styledKinds.includes(kind)) {
+      const { lineStyle, dashGap } = item
+      if (lineStyle !== undefined) {
+        if (!lineStyles.includes(lineStyle)) throw bad()
+        result.lineStyle = lineStyle
+      }
+      if (dashGap !== undefined) {
+        if (!Number.isInteger(dashGap) || dashGap < 1 || dashGap > 100) throw bad()
+        result.dashGap = dashGap
+      }
+    }
     if (kind === 'ruler' && (inDrawing || targetLayerId !== undefined || points?.length !== 2)) throw bad()
     if (targetLayerId !== undefined) {
       if (!validLayerId(targetLayerId)) throw bad()
