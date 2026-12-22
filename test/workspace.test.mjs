@@ -154,6 +154,33 @@ test('태블릿의 획 미리보기 대상과 같은 레이어의 추가·실행
   assert.deepEqual((await (await host()).json()).layers, [drawing])
 })
 
+test('채운 타원의 선 스타일과 간격을 태블릿 미리보기부터 드로잉 저장까지 유지한다', async (t) => {
+  const { host, tablet } = await setup(t)
+  const drawing = { ...layer, kind: 'drawing', name: '필기', items: [stroke] }
+  const saved = await (await host('workspace', { ...doc, layers: [drawing] })).json()
+  const ellipse = {
+    ...layer,
+    id: 'ellipse-1',
+    kind: 'ellipse',
+    name: '타원',
+    fill: true,
+    lineStyle: 'dotted',
+    dashGap: 12,
+  }
+  const preview = { ...ellipse, targetLayerId: drawing.id }
+  assert.equal((await tablet('workspace-preview', { ...draft, preview })).status, 204)
+  const invalid = { ...preview, dashGap: 0 }
+  assert.equal((await tablet('workspace-preview', { ...draft, preview: invalid })).status, 400)
+  assert.deepEqual((await (await host(poll(1, 0, false))).json()).preview, preview)
+
+  const layers = [{ ...drawing, items: [stroke, ellipse] }]
+  const edit = { ...doc, ...saved, base: undefined, client: draft.client, layers }
+  assert.equal((await tablet('workspace', edit)).status, 200)
+  const updated = await (await host()).json()
+  assert.deepEqual(updated.layers, layers)
+  assert.equal(updated.preview, null)
+})
+
 test('Mac의 자 레이어와 태블릿의 새 측정을 미리보기부터 저장까지 분리한다', async (t) => {
   const { host, tablet } = await setup(t)
   const first = {

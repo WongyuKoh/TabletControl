@@ -218,6 +218,51 @@ test('공동 편집은 드로잉을 한 레이어로 세고 복제된 레이어�
   assert.ok(!('points' in original) && !('points' in label))
 })
 
+test('공동 편집에서 메인의 직선과 참여자가 드로잉에 추가한 화살표의 선 스타일과 간격을 유지한다', async (t) => {
+  const { host, request, invite } = await setup(t)
+  const line = { ...ruler, kind: 'line', name: '직선', id: 'line', lineStyle: 'dashed', dashGap: 1 }
+  const { board } = await (await host('board', { ...doc, layers: [line] })).json()
+  const shared = await (await request(invite.key, 'layers?board=' + board.id + '&owner=main')).json()
+  assert.deepEqual(shared.layers, [line])
+
+  const arrow = { ...line, kind: 'arrow', name: '화살표', id: 'arrow', lineStyle: 'dotted', dashGap: 100 }
+  const layers = [{ ...drawing, items: [arrow] }]
+  const saved = await request(invite.key, 'layers', { board: board.id, version: 0, layers }, 'PUT')
+  assert.equal(saved.status, 200)
+  const loaded = await (await host('layers?board=' + board.id + '&owner=' + invite.id)).json()
+  assert.deepEqual(loaded.layers[0].items, [arrow])
+})
+
+test('선 스타일과 간격은 각각 생략할 수 있고 다른 도구에는 저장하지 않는다', () => {
+  const rect = { ...mark, kind: 'rect' }
+  const [legacy] = validateLayers([rect])
+  assert.ok(!('lineStyle' in legacy) && !('dashGap' in legacy))
+  for (const fields of [{ lineStyle: 'solid' }, { dashGap: 8 }])
+    assert.deepEqual(validateLayers([{ ...rect, ...fields }]), [{ ...legacy, ...fields }])
+
+  for (const item of [mark, { ...mark, kind: 'marker' }, eraser, ruler, drawing]) {
+    const [saved] = validateLayers([{ ...item, lineStyle: 'dotted', dashGap: 4 }])
+    assert.ok(!('lineStyle' in saved) && !('dashGap' in saved))
+  }
+})
+
+test('잘못된 선 스타일과 1~100 범위의 정수가 아닌 간격을 거절한다', () => {
+  for (const fields of [
+    { lineStyle: 'dash' },
+    { lineStyle: null },
+    { lineStyle: ['solid'] },
+    { dashGap: 0 },
+    { dashGap: 101 },
+    { dashGap: 1.5 },
+    { dashGap: '10' },
+    { dashGap: null },
+  ]) {
+    const item = { ...mark, kind: 'rect', fill: true, ...fields }
+    assert.throws(() => validateLayers([item]), { status: 400 })
+    assert.throws(() => validateLayers([{ ...drawing, items: [item] }]), { status: 400 })
+  }
+})
+
 test('공동 편집에서 참여자의 측정마다 독립된 자 레이어와 두 끝점을 유지한다', async (t) => {
   const { host, request, invite } = await setup(t)
   const { board } = await (await host('board', doc)).json()
