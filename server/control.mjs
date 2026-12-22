@@ -44,7 +44,10 @@ export function parseEvent(event, kind) {
     !/[\u0000-\u001f\u007f-\u009f]/u.test(text)
   )
     return { type, text }
-  if (kind === 'web' && ['back', 'forward', 'reload'].includes(type)) return { type }
+  if ((kind === 'web' || kind === 'mac') && ['back', 'forward', 'reload'].includes(type)) {
+    if (!Object.hasOwn(event, 'type') || Object.keys(event).length !== 1) throw badInput()
+    return { type }
+  }
   if (kind === 'web' && type === 'closeTab' && Number.isSafeInteger(event.tab) && event.tab > 0)
     return { type, tab: event.tab }
   if (!coordinate(x) || !coordinate(y)) throw badInput()
