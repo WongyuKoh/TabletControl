@@ -7,11 +7,16 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 struct Connection {
-    enum Failure: Error { case wrongServer, invalidKey }
+    enum Failure: Error { case wrongServer, invalidKey, revoked }
+
+    struct Pairing: Codable, Equatable {
+        let origin, key, serverId: String
+    }
 
     let root: URL
     let url: URL
     private let key: String
+    private(set) var pairing: Pairing?
 
     init?(_ address: String) {
         guard address.utf8.count <= 512,
@@ -35,6 +40,15 @@ struct Connection {
         key = String(fragment.dropFirst(4))
     }
 
+    init?(pairing: Pairing) {
+        guard pairing.serverId.utf8.count == 43, pairing.key.utf8.count == 43,
+              pairing.serverId.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil,
+              pairing.serverId != pairing.key else { return nil }
+        self.init(pairing.origin + "/#key=" + pairing.key)
+        guard pairing.origin + "/" == root.absoluteString else { return nil }
+        self.pairing = pairing
+    }
+
     private static func validHost(_ host: String, https: Bool) -> Bool {
         if host.lowercased() == "localhost" || host == "[::1]" { return true }
         var ip = in_addr()
@@ -56,14 +70,72 @@ struct Connection {
         }
     }
 
-    func verify() async throws {
-        struct Session: Decodable { let role: String }
+    // QR과 초대는 한 번만 사용한다. 등록에 실패해도 이미 확인한 연결은 유효하다.
+    func verify() async throws -> Connection {
         struct Status: Decodable {
             struct Participant: Decodable { let id, name: String }
-            let sharing: Bool
+            enum Field: CodingKey { case sharing, participant, pairable }
+            let sharing, pairable: Bool
             let participant: Participant?
-        }
 
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: Field.self)
+                sharing = try fields.decode(Bool.self, forKey: .sharing)
+                participant = try fields.decodeIfPresent(Participant.self, forKey: .participant)
+                pairable = !fields.contains(.participant) && (try? fields.decode(Bool.self, forKey: .pairable)) == true
+            }
+        }
+        struct Registration: Decodable { let key, serverId: String }
+
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        try await checkServer(in: session)
+        guard let data = try await request("api/status", in: session, authenticated: true),
+              let status = try? JSONDecoder().decode(Status.self, from: data), status.sharing else {
+            throw Failure.invalidKey
+        }
+        if let person = status.participant {
+            guard pairing == nil, !person.id.isEmpty, person.id != "main", !person.name.isEmpty else {
+                throw Failure.invalidKey
+            }
+            return self
+        }
+        guard pairing == nil, status.pairable,
+              let result = try? await request("api/pairing", in: session, method: "POST", authenticated: true),
+              let registration = try? JSONDecoder().decode(Registration.self, from: result),
+              registration.key != key, registration.serverId != key else { return self }
+        let saved = Pairing(origin: String(root.absoluteString.dropLast()), key: registration.key,
+                            serverId: registration.serverId)
+        return Connection(pairing: saved) ?? self
+    }
+
+    func revoke() async throws {
+        guard pairing != nil else { return }
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        try await checkServer(in: session)
+        _ = try await request("api/pairing", in: session, method: "DELETE", authenticated: true)
+    }
+
+    // 같은 IP가 다른 Mac에 할당될 수 있으므로 기기 키를 보내기 전에 서버를 확인한다.
+    private func checkServer(in session: URLSession) async throws {
+        struct Session: Decodable { let role: String }
+        struct Identity: Decodable { let serverId: String }
+
+        guard let data = try await request("api/session", in: session),
+              (try? JSONDecoder().decode(Session.self, from: data))?.role == "guest" else {
+            throw Failure.wrongServer
+        }
+        if let pairing {
+            guard let data = try await request("api/pairing", in: session),
+                  let identity = try? JSONDecoder().decode(Identity.self, from: data),
+                  identity.serverId.utf8.elementsEqual(pairing.serverId.utf8) else {
+                throw Failure.wrongServer
+            }
+        }
+    }
+
+    private func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 8
@@ -71,33 +143,25 @@ struct Connection {
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
         config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }
 
-        func read<T: Decodable>(_ path: String, as type: T.Type, token: String? = nil) async throws -> T? {
-            var request = URLRequest(url: root.appending(path: path))
-            if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-            let (bytes, response) = try await session.bytes(for: request)
-            guard response.url == request.url, (response as? HTTPURLResponse)?.statusCode == 200,
-                  response.mimeType == "application/json" else { return nil }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < 4096 else { return nil }
-                data.append(byte)
-            }
-            return try? JSONDecoder().decode(type, from: data)
-        }
-
-        // 관리자 포트에는 키를 보내지 않는다. 메인 태블릿 응답에는 participant가 없다.
-        guard try await read("api/session", as: Session.self)?.role == "guest" else {
-            throw Failure.wrongServer
-        }
+    private func request(_ path: String, in session: URLSession, method: String = "GET",
+                         authenticated: Bool = false) async throws -> Data? {
         try Task.checkCancellation()
-        guard let status = try await read("api/status", as: Status.self, token: key), status.sharing else {
-            throw Failure.invalidKey
+        var request = URLRequest(url: root.appending(path: path))
+        request.httpMethod = method
+        if authenticated { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard response.url == request.url, let http = response as? HTTPURLResponse else { return nil }
+        if authenticated, pairing != nil, [401, 403].contains(http.statusCode) { throw Failure.revoked }
+        if [408, 429].contains(http.statusCode) || http.statusCode >= 500 { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200, http.mimeType == "application/json" else { return nil }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 4096 else { return nil }
+            data.append(byte)
         }
-        if let person = status.participant, person.id.isEmpty || person.id == "main" || person.name.isEmpty {
-            throw Failure.invalidKey
-        }
+        return data
     }
 }

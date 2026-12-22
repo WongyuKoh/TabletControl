@@ -19,10 +19,73 @@ private func checkAddresses() {
                  "https://.a", "https://-a.com", "https://a%2Eb", "http://[fe80::1]"] {
         precondition(Connection(base + suffix) == nil)
     }
+    let key = String(repeating: "d", count: 43)
+    let id = String(repeating: "s", count: 43)
+    let origin = "http://127.0.0.1:4176"
+    for invalid in [origin + "/", origin + "/path", origin + "?query", origin + "#fragment", "http://example.com"] {
+        precondition(Connection(pairing: .init(origin: invalid, key: key, serverId: id)) == nil)
+    }
+    for invalid in ["", key + "a", String(key.dropLast()) + "+", String(key.dropLast()) + "한"] {
+        precondition(Connection(pairing: .init(origin: origin, key: invalid, serverId: id)) == nil)
+        precondition(Connection(pairing: .init(origin: origin, key: key, serverId: invalid)) == nil)
+    }
     for tail in ["", String(suffix.dropLast()), suffix + "b", suffix + "&x", suffix + "#", suffix + "\n",
                  String(suffix.dropLast()) + "+", String(suffix.dropFirst()), "/?key=" + String(suffix.dropFirst(6))] {
         precondition(Connection("http://localhost:4176" + tail) == nil)
     }
+}
+
+private actor MemoryStore: PairingStore {
+    var value: Connection.Pairing?
+    init(_ initial: Connection.Pairing?) { value = initial }
+    func load() -> Connection.Pairing? { value }
+    func save(_ pairing: Connection.Pairing) { value = pairing }
+    func remove() { value = nil }
+}
+
+@MainActor
+private func exerciseModel(_ link: Connection, mode: String) async throws {
+    let pairing = Connection.Pairing(origin: String(link.root.absoluteString.dropLast()),
+                                     key: String(repeating: "d", count: 43),
+                                     serverId: String(repeating: "s", count: 43))
+    let store = MemoryStore(mode == "initial" ? nil : pairing)
+    let model = ConnectionModel(store: store)
+    func waitForIdle() async throws {
+        while model.phase != .idle { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    await model.start()
+    switch mode {
+    case "initial":
+        model.connect(link)
+    case "delete":
+        await model.forget()?.value
+    case "cancel":
+        while model.message == nil { try await Task.sleep(for: .milliseconds(5)) }
+        model.cancel()
+        model.connect(link)
+        try await Task.sleep(for: .milliseconds(1100))
+    default: break
+    }
+    try await waitForIdle()
+    let editor = model.connection
+    if let editor {
+        if let saved = editor.pairing {
+            precondition(saved == pairing)
+            precondition(editor.url.absoluteString == pairing.origin + "/#key=" + pairing.key)
+        } else {
+            precondition(editor.url == link.url)
+        }
+        model.close(mode == "webDelete" || mode == "cancel" ? .forget : .back)
+        try await waitForIdle()
+        await model.start()
+        precondition(model.connection == nil && model.phase == .idle)
+    }
+    let stored = await store.load()
+    precondition(stored == model.saved?.pairing)
+    precondition(stored == nil || stored == pairing)
+    print(editor == nil ? "closed" : editor?.pairing == nil ? "temporary" : "device",
+          stored == nil ? "empty" : "saved")
 }
 
 // iPad와 동일한 WebKit 구성을 macOS에서 창을 띄우지 않고 시험한다.
@@ -70,8 +133,11 @@ struct ConnectionTests {
     @MainActor static func main() async throws {
         if CommandLine.arguments.contains("--addresses") { return checkAddresses() }
         guard let address = readLine(), let connection = Connection(address) else { fatalError("잘못된 테스트 주소") }
+        if CommandLine.arguments.contains("--model"), let mode = CommandLine.arguments.last {
+            return try await exerciseModel(connection, mode: mode)
+        }
         do {
-            try await connection.verify()
+            _ = try await connection.verify()
         } catch Connection.Failure.wrongServer {
             return print("wrongServer")
         } catch Connection.Failure.invalidKey {
