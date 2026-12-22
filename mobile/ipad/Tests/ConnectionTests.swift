@@ -70,6 +70,18 @@ private func exerciseModel(_ link: Connection, mode: String) async throws {
     try await waitForIdle()
     let editor = model.connection
     if let editor {
+        if mode == "cancelUpdate" {
+            let task = Task { try await editor.checkForUpdate() }
+            task.cancel()
+            do {
+                _ = try await task.value
+                preconditionFailure("취소한 업데이트 요청이 완료됨")
+            } catch is CancellationError { return print("cancelled") }
+        }
+        if mode == "update" {
+            guard let update = try? await editor.checkForUpdate() else { return print("blocked") }
+            return print(update.code, update.name, update.url.absoluteString)
+        }
         if let saved = editor.pairing {
             precondition(saved == pairing)
             precondition(editor.url.absoluteString == pairing.origin + "/#key=" + pairing.key)
@@ -91,9 +103,13 @@ private func exerciseModel(_ link: Connection, mode: String) async throws {
 // iPad와 동일한 WebKit 구성을 macOS에서 창을 띄우지 않고 시험한다.
 @MainActor
 private final class Navigation: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+    let root: URL
     var loaded: CheckedContinuation<Void, Never>?
     var downloaded: CheckedContinuation<Void, Never>?
+    var update: CheckedContinuation<Bool, Never>?
     var returned: CheckedContinuation<Void, Never>?
+
+    init(root: URL) { self.root = root }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         loaded?.resume()
@@ -101,6 +117,16 @@ private final class Navigation: NSObject, WKNavigationDelegate, WKDownloadDelega
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let isUpdate = await WebConfiguration.isUpdateRequest(action, in: webView, for: root)
+        if action.request.url?.scheme == "tabletcontrol", action.request.url?.host() == "update" {
+            let otherRoot = URL(string: "http://127.0.0.1/")!
+            let other = await WebConfiguration.isUpdateRequest(action, in: webView, for: otherRoot)
+            precondition(!other)
+            update?.resume(returning: isUpdate)
+            update = nil
+            return .cancel
+        }
+        precondition(!isUpdate)
         if action.shouldPerformDownload {
             precondition(action.request.url?.absoluteString.hasPrefix("blob:http://127.0.0.1:") == true)
             precondition(action.targetFrame?.isMainFrame == true)
@@ -148,7 +174,7 @@ struct ConnectionTests {
             let config = try await WebConfiguration.make(for: connection.root)!
             let web = WKWebView(frame: .zero, configuration: config)
             precondition(web.configuration.websiteDataStore.isPersistent)
-            let navigation = Navigation()
+            let navigation = Navigation(root: connection.root)
             web.navigationDelegate = navigation
             await withCheckedContinuation {
                 navigation.loaded = $0
@@ -160,7 +186,7 @@ struct ConnectionTests {
                 sessionStorage.setItem("paired", "current")
                 const crossOrigin = await fetch(location.origin.replace("127.0.0.1", "localhost") + "/other",
                     {mode:"no-cors"}).then(() => false, () => true)
-                return navigator.userAgent.endsWith(" TabletControlTablet/1.0") &&
+                return navigator.userAgent.endsWith(" TabletControlTablet/1.0 TabletControlIPad/12/3.2.1") &&
                     !localStorage.getItem("paired") && sessionStorage.getItem("paired") === "current" &&
                     localStorage.getItem("test") === "1" && received && !location.hash && crossOrigin &&
                     (await fetch("/same")).ok && window.open("/popup") === null
@@ -177,6 +203,26 @@ struct ConnectionTests {
                     }, "image/png")
                     """)
             }
+            func checkUpdate(_ script: String, allowed: Bool) async {
+                let result = await withCheckedContinuation {
+                    navigation.update = $0
+                    web.evaluateJavaScript(script)
+                }
+                precondition(result == allowed, script)
+            }
+            await checkUpdate("window.location.assign('tabletcontrol://update?url=https://example.com')", allowed: false)
+            await checkUpdate("""
+                const frame = document.createElement("iframe")
+                frame.src = "tabletcontrol://update"
+                document.body.appendChild(frame)
+                """, allowed: false)
+            await checkUpdate("""
+                frame.remove()
+                const child = document.createElement("iframe")
+                child.srcdoc = "<script>top.location.assign('tabletcontrol://update')</script>"
+                document.body.appendChild(child)
+                """, allowed: false)
+            await checkUpdate("child.remove(); window.location.assign('tabletcontrol://update')", allowed: true)
             await withCheckedContinuation {
                 navigation.returned = $0
                 web.evaluateJavaScript("location.href = 'tabletcontrol://connect'")
