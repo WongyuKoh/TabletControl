@@ -188,6 +188,31 @@ async function readJSON(req, limit = 8192) {
   }
 }
 
+async function readWebFiles(req) {
+  // multipart 헤더 여유분은 별도로 제한한다. 파일 경로나 서버에 있는 파일은 받지 않는다.
+  const { bytes } = await readBody(req, 21 * MiB, 'multipart/form-data')
+  const form = await new Response(bytes, {
+    headers: { 'Content-Type': req.headers['content-type'] },
+  })
+    .formData()
+    .catch(() => {
+      throw new RequestError(400, '파일 선택 내용을 확인해 주세요.')
+    })
+  const selected = form.getAll('file')
+  if (selected.some((file) => !(file instanceof File) || !file.name || /[\\/\x00-\x1f\x7f]/.test(file.name)))
+    throw new RequestError(400, '파일 이름을 확인해 주세요.')
+  if (selected.length > 20 || selected.reduce((total, file) => total + file.size, 0) > 20 * MiB)
+    throw new RequestError(413, '한 번에 파일 20개, 합계 20MB까지 첨부할 수 있습니다.')
+  const files = await Promise.all(
+    selected.map(async (file) => ({
+      name: file.name,
+      mimeType: file.type,
+      buffer: Buffer.from(await file.arrayBuffer()),
+    })),
+  )
+  return { id: form.get('id'), chooser: form.get('chooser'), files }
+}
+
 async function readSettings(req) {
   const { bytes } = await readBody(req, 1024, 'application/json')
   const invalid = new RequestError(400, '공유 및 자동 붙여넣기 설정을 확인해 주세요.')
@@ -472,6 +497,12 @@ export function createHandler({
         await control.input(data)
         return res.writeHead(204).end()
       }
+      case 'POST /api/web-files': {
+        const { id, chooser, files } = await readWebFiles(req)
+        authorize(req)
+        await control.input({ id, chooser }, files)
+        return res.writeHead(204).end()
+      }
       case 'POST /api/preview': {
         if (rendering) throw new RequestError(429, '이미 화면을 불러오고 있습니다.')
         rendering = true
@@ -539,6 +570,7 @@ export function createHandler({
           res.setHeader('X-Control-Id', source.info.id)
           res.setHeader('X-Control-Kind', source.info.kind)
           res.setHeader('X-Control-Device', source.info.device)
+          if (source.web) res.setHeader('X-Web-State', encodeURIComponent(JSON.stringify(source.web)))
         }
         res.setHeader('ETag', source.etag)
         const tags = req.headers['if-none-match']?.split(',').map((tag) => tag.trim().replace(/^W\//, ''))

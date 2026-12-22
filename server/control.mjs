@@ -45,6 +45,8 @@ export function parseEvent(event, kind) {
   )
     return { type, text }
   if (kind === 'web' && ['back', 'forward', 'reload'].includes(type)) return { type }
+  if (kind === 'web' && type === 'closeTab' && Number.isSafeInteger(event.tab) && event.tab > 0)
+    return { type, tab: event.tab }
   if (!coordinate(x) || !coordinate(y)) throw badInput()
   if (['tap', 'double', 'secondary'].includes(type)) return { type, x, y }
   if (type === 'scroll' && delta(dx) && delta(dy)) return { type, x, y, dx, dy }
@@ -179,24 +181,29 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       if (current !== target) throw stopped()
       const limit = target.info.kind === 'web' ? 24 : 15
       if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > limit * 1024 * 1024) throw Error()
-      if (!target.bytes?.equals(bytes)) target.revision++
+      // 파일 선택 요청은 사이트 화면의 픽셀이 바뀌지 않아도 전달해야 한다.
+      const web = target.adapter.webState
+      if (!target.bytes?.equals(bytes) || target.web !== web) target.revision++
+      target.web = web
       target.bytes = bytes
       return {
         bytes,
         etag: tag(),
         type: bytes[0] === 0x89 ? 'image/png' : 'image/jpeg',
         info: target.info,
+        web,
         stream,
       }
     } catch (e) {
       throw publicError(e, '화면을 읽지 못했습니다. Mac에서 창이 열려 있는지 확인하세요.', target.info.kind)
     }
   }
-  async function input(data) {
+  async function input(data, files) {
     const target = current
     if (!target?.confirmed || data?.id !== target.info.id) throw stopped()
     if (target.info.viewOnly) throw new RequestError(403, '보기 전용 창은 조작할 수 없습니다.')
-    const event = parseEvent(data.event, target.info.kind)
+    if (files && (!target.adapter.chooseFiles || target.info.kind !== 'web')) throw badInput()
+    const event = files ? { type: 'files' } : parseEvent(data.event, target.info.kind)
     if (target.waiting >= 6) throw new RequestError(429, '이전 동작이 끝나면 다시 조작하세요.')
     target.waiting++
     const switching = event.type === 'device'
@@ -204,8 +211,18 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       // 진행 중인 캡처는 이전 기기에서 마친다. 드래그 등 일반 입력은 계속 캡처와 병행한다.
       if (switching && target.reading) await target.reading.catch(() => {})
       if (target !== current) throw stopped()
+      if (files) return target.adapter.chooseFiles(data.chooser, files)
+      // 입력을 기다리는 사이 탭이 바뀌면 이전 화면의 좌표나 키를 새 탭에 전달하지 않는다.
+      if (
+        target.info.kind === 'web' &&
+        data.tab !== undefined &&
+        data.tab !== (target.adapter.webState?.tab ?? 0)
+      )
+        throw new RequestError(409, '조작할 탭이 바뀌었습니다. 새 화면을 확인하세요.')
       if (switching && event.device === target.info.device) return
-      await target.adapter.input(event)
+      if (target.info.kind === 'web' && Number.isSafeInteger(data.client))
+        await target.adapter.input(event, data.client)
+      else await target.adapter.input(event)
       if (switching) {
         if (target !== current) throw stopped()
         target.info = { ...target.info, device: event.device }

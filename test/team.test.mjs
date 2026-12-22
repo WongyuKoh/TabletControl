@@ -86,6 +86,7 @@ test('참여자 초대에는 조작·클립보드·공유 제어 권한과 메�
   assert.equal((await host('invitations', { name: '\n' })).status, 400)
   for (const route of [
     'POST input',
+    'POST web-files',
     'POST attach',
     'POST text',
     'POST invitations',

@@ -85,14 +85,15 @@ export async function request(
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (destination) headers.set('X-Attachment-Target', destination)
   if (etag) headers.set('If-None-Match', etag)
-  if (body && !(body instanceof Blob)) headers.set('Content-Type', 'application/json')
+  const binary = body instanceof Blob || body instanceof FormData
+  if (body && !binary) headers.set('Content-Type', 'application/json')
   let res: Response
   try {
     res = await fetch('/api/' + path, {
       method,
       headers,
       signal,
-      body: body instanceof Blob ? body : JSON.stringify(body),
+      body: binary ? body : JSON.stringify(body),
       cache: 'no-store',
     })
   } catch {

@@ -37,6 +37,11 @@ test('입력은 좌표, 허용 키, 짧은 단일 행 텍스트로 제한한다'
   assert.deepEqual(parseEvent({ type: 'text', text: '한국어' }, 'mac'), { type: 'text', text: '한국어' })
 })
 test('기기 전환은 웹만 허용하고 편집 단축키와 이동 키는 정해진 이름만 전달한다', () => {
+  const close = { type: 'closeTab', tab: 1 }
+  assert.deepEqual(parseEvent(close, 'web'), close)
+  assert.throws(() => parseEvent(close, 'mac'), { status: 400 })
+  assert.throws(() => parseEvent({ ...close, tab: 0 }, 'web'), { status: 400 })
+  assert.throws(() => parseEvent({ type: 'files', files: ['/tmp/image.png'] }, 'web'), { status: 400 })
   for (const device of ['web', 'desktop', 'tablet', 'phone']) {
     const event = { type: 'device', device }
     assert.deepEqual(parseEvent({ ...event, url: 'http://localhost:1234' }, 'web'), event)
@@ -55,6 +60,77 @@ test('기기 전환은 웹만 허용하고 편집 단축키와 이동 키는 정
     for (const key of ['Cmd+Q', 'Control+C', 'Enter', 'constructor', ['paste']])
       assert.throws(() => parseEvent({ type: 'shortcut', key }, kind), { status: 400 })
   }
+})
+test('새 탭 링크를 연속으로 두 번 눌러도 두 번째 입력을 새 탭에 보내지 않는다', async (t) => {
+  const driver = mockDriver(t)
+  const control = createControl({ openWeb: async () => driver })
+  t.after(() => control.stop())
+  const { id } = await control.start({ kind: 'web', url: 'http://localhost', device: 'tablet' })
+  driver.input.mock.mockImplementationOnce(async () => {
+    driver.webState = { tab: 1 }
+  })
+  const first = control.input({ id, tab: 0, event: tap })
+  const second = control.input({ id, tab: 0, event: tap })
+  await first
+  await assert.rejects(second, { status: 409 })
+  assert.equal(driver.input.mock.callCount(), 1)
+  await control.input({ id, tab: 1, event: tap })
+  assert.equal(driver.input.mock.callCount(), 2)
+})
+
+test('웹 첨부는 요청 상태만 바뀌어도 전달하며 경로 문자열과 한도를 넘는 파일을 거절한다', async (t) => {
+  const driver = mockDriver(t)
+  driver.chooseFiles = t.mock.fn(async () => {})
+  const server = createRelay({ guestPort: 1, lan: false, controllers: { openWeb: async () => driver } })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const api = 'http://127.0.0.1:' + server.address().port + '/api/'
+  const { token } = await (await fetch(api + 'session')).json()
+  const send = (route, data, method = 'POST') =>
+    fetch(api + route, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+  const { pairKey } = await (await send('session', { enabled: true, autoPaste: false })).json()
+  const { id } = await (
+    await send('control', { kind: 'web', url: 'http://localhost', device: 'tablet' })
+  ).json()
+  await send('control', { id }, 'PUT')
+  const headers = { Authorization: 'Bearer ' + pairKey }
+  const first = await fetch(api + 'frame', { headers })
+  driver.webState = { chooser: { id: 'pick', multiple: true, accept: 'image/*' } }
+  const frame = await fetch(api + 'frame', {
+    headers: { ...headers, 'If-None-Match': first.headers.get('etag') },
+  })
+  assert.equal(frame.status, 200)
+  assert.deepEqual(JSON.parse(decodeURIComponent(frame.headers.get('x-web-state'))), driver.webState)
+  const form = new FormData()
+  form.set('id', id)
+  form.set('chooser', 'pick')
+  const submit = async () => (await fetch(api + 'web-files', { method: 'POST', headers, body: form })).status
+  form.set('file', '/tmp/image.png')
+  assert.equal(await submit(), 400)
+  form.set('file', new Blob(['test']), '../image.png')
+  assert.equal(await submit(), 400)
+  form.set('file', new Blob([new Uint8Array(20 * 1024 * 1024 + 1)]), 'big.txt')
+  assert.equal(await submit(), 413)
+  form.delete('file')
+  for (let i = 0; i < 21; i++) form.append('file', new Blob(['x']), 'x.txt')
+  assert.equal(await submit(), 413)
+  form.set('file', new Blob(['한글'], { type: 'text/plain' }), '테스트.txt')
+  form.set('id', 'old')
+  assert.equal(await submit(), 409)
+  assert.equal(driver.chooseFiles.mock.callCount(), 0)
+  form.set('id', id)
+  assert.equal(await submit(), 204)
+  assert.deepEqual(driver.chooseFiles.mock.calls[0].arguments, [
+    'pick',
+    [{ name: '테스트.txt', mimeType: 'text/plain', buffer: Buffer.from('한글') }],
+  ])
+  await send('control', { id }, 'DELETE')
+  assert.equal(await submit(), 409)
 })
 test('이전 캡처와 기기 전환을 순서대로 처리하고 같은 JPEG에도 새 기기와 ETag를 보낸다', async (t) => {
   const driver = mockDriver(t)

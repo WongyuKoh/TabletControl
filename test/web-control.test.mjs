@@ -463,6 +463,165 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     }
   })
 
+  test('첨부 요청은 한 번만 사용하고 취소 시 기존 파일을 유지하며 이동한 페이지에는 전달하지 않는다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'tablet',
+      `
+      <button style="position:fixed;inset:0" onclick="field.click()">첨부</button>
+      <input type="file" id="field" hidden accept="text/plain,.pdf">
+      <script>
+        field.onchange = async () => {
+          const file = field.files[0]
+          report('selected', file.name, file.type, await file.text())
+        }
+        field.oncancel = () => report('cancel', field.files[0]?.name)
+      </script>`,
+    )
+    async function tap() {
+      await web.input({ type: 'tap', x: 0.5, y: 0.5 }, 123)
+      await t.waitFor(() => assert.ok(web.webState.chooser))
+      const { id, client, multiple, accept } = web.webState.chooser
+      assert.equal(client, 123)
+      assert.equal(multiple, false)
+      assert.equal(accept, 'text/plain,.pdf')
+      return id
+    }
+    const file = { name: '원본.txt', mimeType: 'text/plain', buffer: Buffer.from('태블릿') }
+    const first = await tap()
+    await assert.rejects(web.chooseFiles(first, [file, file]), { status: 400 })
+    await web.chooseFiles(first, [file])
+    assert.deepEqual(await take('selected'), ['원본.txt', 'text/plain', '태블릿'])
+    assert.equal(web.webState.chooser, undefined)
+    const second = await tap()
+    await assert.rejects(web.chooseFiles(first, [file]), { status: 409 })
+    await web.chooseFiles(second, [])
+    assert.deepEqual(await take('cancel'), ['원본.txt'])
+    const third = await tap()
+    await web.input({ type: 'reload' })
+    await assert.rejects(web.chooseFiles(third, [file]), { status: 409 })
+  })
+
+  test('첨부 버튼이 문서에 붙이지 않고 만든 파일 입력에도 전달한다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'phone',
+      `
+      <button style="position:fixed;inset:0">첨부</button>
+      <script>
+        document.querySelector('button').onclick = () => {
+          const input = document.createElement('input')
+          input.type = 'file'
+          input.onchange = () => report('file', input.files[0].name)
+          input.click()
+        }
+      </script>`,
+    )
+    await web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    await t.waitFor(() => assert.ok(web.webState.chooser))
+    await web.chooseFiles(web.webState.chooser.id, [
+      { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') },
+    ])
+    assert.deepEqual(await take('file'), ['a.txt'])
+  })
+
+  test('사용자가 연 탭에서 기기를 바꾸고 뒤로 가면 입력한 내용과 탭별 방문 기록이 유지된다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <input>
+      <button style="position:fixed;inset:0">새 탭</button>
+      <script>
+        document.querySelector('input').focus()
+        const button = document.querySelector('button')
+        let popup
+        button.onclick = () => {
+          if (location.pathname === '/') {
+            popup = window.open('/child', '_blank')
+            if (!popup) location.replace('/fallback')
+            else {
+              popup.focus()
+              const check = setInterval(() => {
+                if (!popup.closed) return
+                clearInterval(check)
+                report('closed', popup.closed)
+              }, 50)
+            }
+          } else if (!location.hash) history.pushState(null, '', '#detail')
+          report('tap', location.pathname, location.hash, innerWidth, document.querySelector('input').value)
+        }
+        onpopstate = () => report('pop', location.pathname, location.hash)
+        onkeydown = e => {
+          if (e.key !== 'Escape') return
+          if (location.pathname === '/child') window.close()
+          else report('parent', location.pathname, innerWidth, document.querySelector('input').value)
+        }
+      </script>`,
+    )
+    const tap = () => web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    await web.input({ type: 'text', text: '보존할 글' })
+    await tap()
+    assert.deepEqual(await take('tap'), ['/', '', 1440, '보존할 글'])
+    await t.waitFor(() => assert.ok(web.webState.tab))
+    const tab = web.webState.tab
+    await web.input({ type: 'device', device: 'tablet' })
+    await tap()
+    assert.deepEqual(await take('tap'), ['/child', '#detail', 1024, ''])
+    await web.input({ type: 'back' })
+    assert.deepEqual(await take('pop'), ['/child', ''])
+    assert.equal(web.webState.tab, tab)
+    await web.input({ type: 'back' })
+    assert.ok(!web.webState.tab)
+    assert.deepEqual(await take('closed'), [true])
+    await web.input({ type: 'key', key: 'Escape' })
+    assert.deepEqual(await take('parent'), ['/', 1024, '보존할 글'])
+    await tap()
+    await t.waitFor(() => assert.ok(web.webState.tab))
+    await assert.rejects(web.input({ type: 'closeTab', tab }), { status: 409 })
+    await web.input({ type: 'closeTab', tab: web.webState.tab })
+    assert.ok(!web.webState.tab)
+    await tap()
+    await t.waitFor(() => assert.ok(web.webState.tab))
+    await web.input({ type: 'key', key: 'Escape' })
+    await t.waitFor(() => assert.ok(!web.webState.tab))
+  })
+
+  test('클릭으로 연 새 탭도 다른 포트와 외부 리디렉션을 차단하고 원래 화면에서 계속 조작한다', async (t) => {
+    const requests = []
+    const other = await serve(t, (req, res) => {
+      requests.push(req.url)
+      res.end()
+    })
+    const { web, take } = await app(
+      t,
+      'tablet',
+      `
+      <button style="position:fixed;inset:0">열기</button>
+      <script>
+        let count = 0
+        document.querySelector('button').onclick = () => {
+          if (++count === 1) window.open('${other}/external')
+          else if (count === 2) window.open('/redirect')
+          else report('stay', location.pathname)
+        }
+      </script>`,
+      {
+        request: (path, res) =>
+          path === '/redirect' && res.writeHead(302, { Location: other + '/away' }).end(),
+      },
+    )
+    const tap = () => web.input({ type: 'tap', x: 0.5, y: 0.5 })
+    await tap()
+    await t.waitFor(() => assert.match(web.webState.notice, /같은 출처/))
+    await tap()
+    await t.waitFor(() => assert.match(web.webState.notice, /전환하지 못했습니다/))
+    await tap()
+    assert.deepEqual(await take('stay'), ['/'])
+    assert.deepEqual(requests, [])
+  })
+
   test('첫 문서가 허용 목록 밖의 다른 로컬 출처로 이동하면 세션을 열지 않는다', async (t) => {
     const hit = t.mock.fn()
     const other = await serve(t, (req, res) => {
@@ -474,7 +633,7 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     assert.equal(hit.mock.callCount(), 0)
   })
 
-  test('선택한 포트의 WebSocket만 허용하고 다른 포트 요청과 리디렉션, 팝업을 막는다', async (t) => {
+  test('선택한 포트의 WebSocket만 허용하고 다른 포트 요청과 리디렉션, 자동 팝업을 막는다', async (t) => {
     const requests = []
     const sockets = []
     const other = await serve(

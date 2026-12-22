@@ -26,8 +26,10 @@ import {
   Wifi,
   BookOpen,
   Users,
+  X,
 } from 'lucide-react'
 import { Button } from './controls'
+import { WebFilePicker, type FileRequest } from './WebFilePicker'
 import { request, reason, type Link, type Capture, type Target } from './Link'
 import { devices, type Device } from './example'
 import { remoteKey, type RemoteKey } from './remoteKeyboard'
@@ -35,7 +37,16 @@ import { clamp, decode, type Tool } from './model'
 import type { Team } from './useTeam'
 import './live.css'
 
-type Shot = { src: string; blob: Blob; width: number; height: number; target?: Target; preview: boolean }
+type WebState = { tab?: number; chooser?: FileRequest; switching?: boolean; notice?: string }
+type Shot = {
+  src: string
+  blob: Blob
+  width: number
+  height: number
+  target?: Target
+  preview: boolean
+  web?: WebState
+}
 type Point = { x: number; y: number }
 type Action = 'scroll' | 'drag' | 'double' | 'secondary'
 type Input =
@@ -44,6 +55,7 @@ type Input =
   | ({ type: 'drag'; toX: number; toY: number; duration: number } & Point)
   | RemoteKey
   | { type: 'back' | 'forward' | 'reload' }
+  | { type: 'closeTab'; tab: number }
 
 function useFrame(link: Link) {
   const [frame, setFrame] = useState<Shot>()
@@ -88,6 +100,7 @@ function useFrame(link: Link) {
                   device: res.headers.get('X-Control-Device') as Device,
                 }
               : undefined
+            const state = target?.kind === 'web' && res.headers.get('X-Web-State')
             const blob = await res.blob()
             const src = URL.createObjectURL(blob)
             let image
@@ -105,6 +118,7 @@ function useFrame(link: Link) {
               blob,
               src,
               target,
+              web: state ? JSON.parse(decodeURIComponent(state)) : undefined,
               width: image.naturalWidth,
               height: image.naturalHeight,
               preview: stream && blob.type === 'image/jpeg',
@@ -191,12 +205,21 @@ export function useLive(
   const pointer = useRef<Gesture | undefined>(undefined)
   const screen = useRef<HTMLImageElement>(null)
   const web = target?.kind === 'web'
-  const controls = !!target && !busy && !offline && !changed && !resizing && link.live
+  const tab = frame?.web?.tab ?? 0
+  const controls =
+    !!target && !busy && !offline && !changed && !resizing && !frame.web?.switching && link.live
   const channel = useMemo(
-    () => ({ controller: new AbortController(), queue: [] as Input[], active: false }),
-    [token, target?.id, link.live],
+    () => ({
+      controller: new AbortController(),
+      queue: [] as Input[],
+      active: false,
+      client: crypto.getRandomValues(new Uint32Array(1))[0],
+    }),
+    [token, target?.id, tab, link.live],
   )
+  const chooser = frame?.web?.chooser
   useEffect(() => {
+    pointer.current = undefined
     setMode('scroll')
     setKeyboard(false)
     setValue('')
@@ -209,6 +232,9 @@ export function useLive(
       channel.queue.length = 0
     }
   }, [channel])
+  useEffect(() => {
+    if (frame?.web?.notice) setError(frame.web.notice)
+  }, [frame?.web?.notice])
   useEffect(() => {
     pointer.current = undefined
     if (
@@ -279,7 +305,14 @@ export function useLive(
     try {
       while (pending.length) {
         const item = pending.shift()!
-        await request('input', token, 'POST', { id: target.id, event: item }, undefined, signal)
+        await request(
+          'input',
+          token,
+          'POST',
+          { id: target.id, event: item, ...(web && { client: channel.client, tab }) },
+          undefined,
+          signal,
+        )
         if (signal.aborted) return
         if (item.type === 'text') setValue((v) => (v === item.text ? '' : v))
         refresh.current()
@@ -373,6 +406,14 @@ export function useLive(
       <Button label="웹 뒤로" icon={ArrowLeft} onClick={() => send({ type: 'back' })} />
       <Button label="웹 앞으로" icon={ArrowRight} onClick={() => send({ type: 'forward' })} />
       <Button label="웹 새로고침" icon={RotateCw} onClick={() => send({ type: 'reload' })} />
+      {!!tab && (
+        <Button
+          label="현재 탭 닫기"
+          icon={X}
+          disabled={!controls || sending}
+          onClick={() => send({ type: 'closeTab', tab })}
+        />
+      )}
     </>
   )
   const tools = [
@@ -514,7 +555,7 @@ export function useLive(
       </Button>
     </div>
   )
-  const canFreeze = !!frame && !changed && !busy && !sending && !resizing
+  const canFreeze = !!frame && !changed && !busy && !sending && !resizing && !frame.web?.switching
   return {
     frame: changed ? undefined : frame,
     device: bare ? ('original' as const) : (target?.device ?? 'original'),
@@ -534,10 +575,23 @@ export function useLive(
           : !target
             ? '보기 전용'
             : web
-              ? '웹 화면'
+              ? tab
+                ? '새 탭'
+                : '웹 화면'
               : 'Mac 앱',
     content: frame && !changed && (
       <div className="screen">
+        {target && chooser?.client === channel.client && (
+          <WebFilePicker
+            key={chooser.id}
+            chooser={chooser}
+            target={target.id}
+            token={token}
+            signal={channel.controller.signal}
+            refresh={refresh.current}
+            notify={notify}
+          />
+        )}
         <img
           className={target ? 'controllable' : ''}
           ref={screen}
@@ -568,7 +622,11 @@ export function useLive(
               })
           }}
         />
-        {offline ? (
+        {frame.web?.switching ? (
+          <div className="live-error" role="status">
+            탭을 전환하는 중…
+          </div>
+        ) : offline ? (
           <button className="live-error" onClick={() => refresh.current()} role="alert">
             {offline} · 다시 연결 중
           </button>

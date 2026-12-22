@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import { parseEvent, RequestError } from './control.mjs'
+import { filePicker, interceptTabs } from './web-dialogs.mjs'
 import { deviceOptions, previewSpec } from './preview.mjs'
 
 const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
@@ -77,7 +78,6 @@ async function isolate(page, cdp, origin) {
       origin,
       permissions: ['loopbackNetwork'],
     })
-  await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true, mode: 'cancel' })
   page.on('popup', (popup) => popup.close().catch(() => {}))
   // about:blank, blob: 등 네트워크 요청이 없는 이동도 현재 화면에서 막는다.
   await page.addInitScript((origin) => {
@@ -363,16 +363,119 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
   const address = target.hostname + ':' + port
   const socket = target.protocol === 'https:' ? 'wss:' : 'ws:'
   const clipboard = { text: '', read: readClipboard }
-  let browser
-  let page
-  let closing
-  let frames
+  const tabs = []
+  let browser, context, closing, switching
+  let current = options
+  let sequence = 0
+  let state = {}
+  const picker = filePicker((chooser) => {
+    state = { ...state, chooser }
+  })
+  const active = () => tabs.at(-1)
+  function checkPage(tab = active()) {
+    if (closing || tab.page.isClosed() || !tab.page.url().startsWith(origin + '/'))
+      throw Error('웹 조작 세션이 종료되었거나 허용된 주소를 벗어났습니다.')
+  }
+  async function createTab(destination) {
+    const page = await context.newPage()
+    try {
+      const cdp = await context.newCDPSession(page)
+      const tab = { page, cdp, id: sequence++, frames: liveFrames(cdp, () => current.viewport) }
+      await isolate(page, cdp, origin)
+      await emulate(cdp, current)
+      await page.exposeBinding('tabletOpenTab', async (_, href, requestId) => {
+        if (!consumeGesture(tab)) return
+        const next = typeof href === 'string' && URL.parse(href)
+        if (
+          !next ||
+          next.origin !== origin ||
+          next.username ||
+          next.password ||
+          !next.href.startsWith(origin + '/')
+        ) {
+          state = { ...state, notice: '연결한 웹 주소와 같은 출처의 탭만 열 수 있습니다.' }
+          return
+        }
+        if (tabs.length >= 6) {
+          state = { ...state, notice: '현재 탭을 닫고 다시 시도하세요. 탭은 6개까지 열 수 있습니다.' }
+          return
+        }
+        let child
+        await switchTab(async () => {
+          child = await createTab(next.href)
+          child.requestId = requestId
+          tab.frames.stop()
+          tabs.push(child)
+        })
+        if (child && !child.page.isClosed())
+          await child.page.waitForEvent('close', { timeout: 0 }).catch(() => {})
+      })
+      await page.exposeBinding('tabletCloseTab', (_, requestId) => {
+        if (switching || closing || tabs.length < 2) return
+        const self = tab === active() && requestId === undefined
+        const opener = tab === tabs.at(-2) && requestId === active().requestId
+        if (self || opener) switchTab(closeTab)
+      })
+      await page.addInitScript(interceptTabs, !!tab.id)
+      page.on('filechooser', (chooser) => {
+        if (consumeGesture(tab)) void picker.open(chooser, tab.client)
+        else
+          void chooser
+            .element()
+            .dispose()
+            .catch(() => {})
+      })
+      page.on('framenavigated', (frame) => {
+        if (active() === tab && frame === page.mainFrame()) picker.reset()
+      })
+      await page.goto(destination, navigation)
+      checkPage(tab)
+      return tab
+    } catch (error) {
+      await page.close().catch(() => {})
+      throw error
+    }
+  }
+  // 페이지에서 직접 호출한 바인딩도 최근 조작 한 번당 하나만 처리한다.
+  function consumeGesture(tab) {
+    if (tab !== active() || closing || switching || !(tab.until > performance.now())) return false
+    tab.until = 0
+    return true
+  }
+  function switchTab(action) {
+    picker.reset()
+    state = { ...state, switching: true }
+    switching = action()
+      .then(
+        () => {
+          state = { tab: active().id }
+        },
+        () => {
+          state = { tab: active().id, notice: '탭을 전환하지 못했습니다. 웹 주소를 확인하세요.' }
+        },
+      )
+      .finally(() => {
+        switching = undefined
+      })
+    return switching
+  }
+  async function closeTab() {
+    const tab = active()
+    const parent = tabs.at(-2)
+    checkPage(parent)
+    await emulate(parent.cdp, current)
+    await parent.page.bringToFront()
+    tab.frames.stop()
+    tabs.pop()
+    await tab.page.close().catch(() => {})
+  }
   async function shutdown() {
-    frames?.stop()
+    picker.reset()
+    active()?.frames.stop()
     clipboard.text = ''
     // Mac에서 Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
     try {
-      await page?.context().close()
+      await context?.close()
     } catch {
       throw Error('웹 조작 세션을 닫지 못했습니다.')
     } finally {
@@ -392,43 +495,50 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       ],
     })
-    page = await browser.newPage({
+    context = await browser.newContext({
       viewport: null,
       acceptDownloads: false,
       serviceWorkers: 'block',
       permissions: [],
     })
-    const cdp = await page.context().newCDPSession(page)
-    await isolate(page, cdp, origin)
-    let current = options
-    await emulate(cdp, current)
-    frames = liveFrames(cdp, () => current.viewport)
-    await page.goto(url, navigation)
-    function checkPage() {
-      if (closing || page.isClosed() || !page.url().startsWith(origin + '/')) {
-        throw Error('웹 조작 세션이 종료되었거나 허용된 주소를 벗어났습니다.')
-      }
-    }
-    checkPage()
+    tabs.push(await createTab(url))
     return {
+      get webState() {
+        return state
+      },
+      chooseFiles: picker.choose,
       async liveFrame(previous) {
         checkPage()
-        const bytes = await frames.next(previous)
+        const tab = active()
+        const bytes = await tab.frames.next(previous)
         checkPage()
-        return bytes
+        if (tab === active()) return bytes
       },
       async frame() {
-        checkPage()
-        const bytes = await frames.capture().catch(() => {
-          throw Error('웹 화면을 가져오지 못했습니다.')
-        })
-        checkPage()
-        return bytes
+        while (true) {
+          checkPage()
+          const tab = active()
+          const bytes = await tab.frames.capture().catch(() => {
+            if (tab === active()) throw Error('웹 화면을 가져오지 못했습니다.')
+          })
+          if (tab === active()) {
+            checkPage()
+            return bytes
+          }
+        }
       },
-      async input(raw) {
+      async input(raw, client) {
         checkPage()
+        if (switching) throw new RequestError(409, '탭을 전환하는 중입니다.')
+        const tab = active()
+        const { page, cdp, frames } = tab
         try {
           const event = parseEvent(raw, 'web')
+          if (state.notice) state = { ...state, notice: undefined }
+          if (event.type === 'closeTab') {
+            if (tab.id !== event.tab) throw new RequestError(409, '조작할 탭이 바뀌었습니다.')
+            return await switchTab(closeTab)
+          }
           frames.interacting()
           if (event.type === 'shortcut') return await shortcut(page, event.key, clipboard)
           if (event.type === 'device') {
@@ -443,7 +553,16 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
             }
             return
           }
+          if (event.type === 'back' && tab.id) {
+            const { currentIndex, entries } = await cdp.send('Page.getNavigationHistory')
+            if (!entries[currentIndex - 1]?.url.startsWith(origin + '/')) return await switchTab(closeTab)
+          }
+          if (['tap', 'double', 'key'].includes(event.type)) {
+            tab.until = performance.now() + 1500
+            tab.client = client
+          }
           await dispatch(page, cdp, current.hasTouch, event)
+          if (switching) await switching
         } catch (error) {
           if (error instanceof RequestError && error.status === 409) throw error
           throw Error('웹 입력을 처리하지 못했습니다.')

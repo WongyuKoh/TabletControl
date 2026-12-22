@@ -72,7 +72,24 @@ test.beforeEach(async ({ page, request }) => {
   guest.on('request', handler)
   admin = 'http://127.0.0.1:' + (await listen(host))
   site = createServer((req, res) => {
-    if (req.url === '/motion') {
+    if (req.url === '/tabs' || req.url === '/files') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0}button,a{display:block;width:100%;height:100vh}</style>
+        ${
+          req.url === '/tabs'
+            ? '<a href="/files" target="_blank">새 탭</a>'
+            : `
+        <button onclick="field.click()">첨부</button>
+        <input id="field" type="file" multiple accept=".txt,application/pdf" hidden>
+        <script>
+          const report = text => fetch('/state', { method:'POST', body:JSON.stringify({text}) })
+          field.onchange = async () => report(JSON.stringify(await Promise.all(
+            Array.from(field.files, async f => [f.name, f.type, await f.text()]))))
+          field.oncancel = () => report('취소')
+        </script>`
+        }`)
+    } else if (req.url === '/motion') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
         <style>
           body { margin:0; background:white }
@@ -221,6 +238,72 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(page, '기기 연결').click()
   await button(page, '조작 종료').click()
   await t.close()
+})
+
+test('태블릿에서 새 탭의 첨부 버튼을 눌러 파일을 전달하고 취소한 뒤 원래 탭으로 돌아간다', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/tabs')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 820, height: 1180 })
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await screen.tap()
+  const close = button(tablet, '현재 탭 닫기')
+  await expect(close).toBeVisible()
+  await expect(close).toBeEnabled()
+  const panel = tablet.getByRole('dialog', { name: '웹에 파일 첨부' })
+  const automatic = tablet.waitForEvent('filechooser', { timeout: 5000 }).catch(() => null)
+  await screen.tap()
+  await expect(panel).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '웹에 파일 첨부' })).toHaveCount(0)
+  const fileChooser = await automatic
+  if (browserName === 'chromium') expect(fileChooser).toBeTruthy()
+  const picker =
+    fileChooser ??
+    (await Promise.all([tablet.waitForEvent('filechooser'), button(tablet, '파일 선택').tap()]))[0]
+  expect(picker.isMultiple()).toBe(true)
+  expect(await picker.element().getAttribute('accept')).toBe('.txt,application/pdf')
+  await picker.setFiles([
+    { name: '첨부.txt', mimeType: 'text/plain', buffer: Buffer.from('첫 파일') },
+    { name: 'second.txt', mimeType: 'text/plain', buffer: Buffer.from('둘') },
+  ])
+  await expect
+    .poll(() => webState.text)
+    .toBe(
+      JSON.stringify([
+        ['첨부.txt', 'text/plain', '첫 파일'],
+        ['second.txt', 'text/plain', '둘'],
+      ]),
+    )
+  await expect(panel).toHaveCount(0)
+  // 시스템 선택기에서 뒤로가기를 누르면 원래 사이트에 cancel만 보낸다.
+  const reopened = tablet.waitForEvent('filechooser')
+  await screen.tap()
+  await (await reopened).element().dispatchEvent('cancel', { bubbles: true })
+  await expect.poll(() => webState.text).toBe('취소')
+  await expect(panel).toHaveCount(0)
+  // 비동기 파일 선택이 차단된 WebView에서도 직접 선택하거나 취소할 수 있다.
+  await tablet.evaluate(() =>
+    Object.defineProperty(navigator, 'userActivation', { value: { isActive: false } }),
+  )
+  webState.text = ''
+  await screen.tap()
+  await expect(panel).toBeVisible()
+  await Promise.all([tablet.waitForEvent('filechooser'), button(tablet, '파일 선택').tap()])
+  await button(tablet, '취소').tap()
+  await expect.poll(() => webState.text).toBe('취소')
+  await expect(panel).toHaveCount(0)
+  await close.tap()
+  await expect(close).toHaveCount(0)
+  await screen.tap()
+  await expect(close).toBeVisible()
+  await tablet.close()
 })
 
 test('부분 첨부는 확대 화면에서 역방향으로 선택한 수정본 픽셀만 T3 Code로 보낸다', async ({ context }) => {
