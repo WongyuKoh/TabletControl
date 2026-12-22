@@ -549,8 +549,8 @@ function WebSession({
       {state === 'conflict' && <p role="alert">웹 조작을 종료한 뒤 다시 시도하세요.</p>}
       {state === 'failed' && <p role="alert">초기화하지 못했습니다. Mac 연결과 웹 주소를 확인하세요.</p>}
       <p className="small">
-        프로토콜·호스트·포트가 같으면 경로나 기기가 달라도 로그인이 유지됩니다. 로그아웃하거나 만료되면 다시
-        로그인하세요. 개인 Chrome이나 웹 캡처와는 로그인을 공유하지 않습니다.
+        같은 웹 주소와 포트에 다시 연결하면 이 Mac에 저장된 로그인을 이어 씁니다. 사이트에 따라 앱을 종료하면
+        다시 로그인해야 합니다. 개인 Chrome과 웹 캡처에는 적용되지 않습니다.
       </p>
     </div>
   )
@@ -914,7 +914,7 @@ export function Connection({
                             로그인을 쓰려면 앱 · 데스크톱에서 해당 창을 선택하세요.
                           </p>
                         ) : (
-                          <p className="small">로그인 정보가 없는 localhost 또는 HTTPS 주소를 입력하세요.</p>
+                          <p className="small">localhost 또는 HTTPS 주소를 입력하세요.</p>
                         )}
                         {!direct && (
                           <details>

@@ -338,6 +338,7 @@ export function createHandler({
         'POST /api/control',
         'PUT /api/control',
         'DELETE /api/control',
+        'DELETE /api/web-session',
         'POST /api/preview',
         'POST /api/session',
         'PUT /api/frame',
@@ -476,6 +477,14 @@ export function createHandler({
       }
       case 'GET /api/windows':
         return json(res, await control.windows())
+      case 'DELETE /api/web-session': {
+        const data = await readJSON(req)
+        if (control.pending || control.info?.kind === 'web')
+          throw new RequestError(409, '웹 조작을 종료한 뒤 다시 시도하세요.')
+        if (!controllers.clearWebSession) throw new RequestError(404, '웹 로그인 저장소가 없습니다.')
+        await controllers.clearWebSession(data?.url)
+        return res.writeHead(204).end()
+      }
       case 'POST /api/control': {
         const key = guestKey
         const spec = await readJSON(req)

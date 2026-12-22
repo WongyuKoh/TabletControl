@@ -1,9 +1,12 @@
 import { createServer } from 'node:http'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHandler } from './relay.mjs'
 import { paste, pasteText, listPasteTargets } from './paste.mjs'
 import { preview } from './preview.mjs'
 import { openWeb } from './web-control.mjs'
+import { createWebSessions } from './web-sessions.mjs'
 import { openMac, listWindows, chooseApp, openApp } from './mac-control.mjs'
 import { openDisplay, listDisplays } from './monitor.mjs'
 import { appWindow } from './app-window.mjs'
@@ -17,6 +20,11 @@ if (origin && (new URL(origin).protocol !== 'https:' || new URL(origin).origin !
   throw Error('TABLET_ORIGIN에는 경로 없이 https://호스트 이름만 입력하세요.')
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const bind = process.env.TABLET_BIND || '0.0.0.0'
+// 별도로 실행한 웹 서버와 Mac 앱이 같은 Chrome 프로필을 동시에 열지 않도록 분리한다.
+const sessions = createWebSessions(
+  process.env.TABLET_WEB_SESSION_DIR ||
+    join(homedir(), 'Library', 'Application Support', 'TabletControl', 'WebSessions', String(port)),
+)
 const handler = createHandler({
   dist,
   paste,
@@ -25,12 +33,32 @@ const handler = createHandler({
   preview,
   guestPort,
   origin,
-  controllers: { openWeb, openMac, listWindows, chooseApp, openApp },
+  controllers: {
+    openWeb: (spec, ports) => openWeb(spec, ports, undefined, sessions),
+    clearWebSession: sessions.clear,
+    openMac,
+    listWindows,
+    chooseApp,
+    openApp,
+  },
   displays: process.env.TABLET_DESKTOP === '1' ? { appWindow: appWindow() } : { listDisplays, openDisplay },
   lan: bind !== '127.0.0.1',
 })
 const host = createServer(handler)
 const guest = createServer(handler)
+// Chrome이 쿠키와 사이트 데이터를 기록하고 프로필 잠금을 해제한 다음 서버를 종료한다.
+let stopping = false
+async function stop() {
+  if (stopping) return
+  stopping = true
+  host.close()
+  guest.close()
+  setTimeout(() => process.exit(0), 5000).unref()
+  await sessions.shutdown()
+  process.exit(0)
+}
+process.on('SIGTERM', stop)
+process.on('SIGINT', stop)
 for (const server of [host, guest])
   server.on('error', (error) => {
     console.error(

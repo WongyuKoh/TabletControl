@@ -307,7 +307,10 @@ for (const stop of ['SIGTERM', 'EOF']) {
       let report
       const page = httpServer((req, res) => {
         if (req.url === '/login') {
-          res.setHeader('Set-Cookie', 'session=test; HttpOnly; Max-Age=3600; Path=/')
+          res.setHeader('Set-Cookie', [
+            'session=test; HttpOnly; Max-Age=3600; Path=/',
+            'temporary=test; HttpOnly; Path=/',
+          ])
           return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
             localStorage.setItem('user', 'test-user')
           </script>`)

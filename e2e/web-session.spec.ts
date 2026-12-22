@@ -1,21 +1,27 @@
 import { test, expect, type Page } from '@playwright/test'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { createHandler } from '../server/relay.mjs'
+import { createWebSessions } from '../server/web-sessions.mjs'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 test.use({ serviceWorkers: 'block' })
 
 let host: Server
 let admin: string
+let root: string
 test.beforeEach(async ({ page }) => {
+  root = await mkdtemp(resolve(tmpdir(), 'tablet-web-reset-'))
   const handler = createHandler({
     dist: resolve('dist'),
     guestPort: 4174,
     lan: false,
     controllers: {
+      clearWebSession: createWebSessions(root).clear,
       openWeb: async () => ({ frame: async () => readFileSync('src/alpine.jpg'), close: async () => {} }),
     },
   })
@@ -25,8 +31,9 @@ test.beforeEach(async ({ page }) => {
   await page.goto(admin)
   await expect(button(page, '서비스 연결')).toBeVisible()
 })
-test.afterEach(() => {
+test.afterEach(async () => {
   host.close()
+  await rm(root, { recursive: true, force: true })
 })
 
 test('페어링 전에도 확인한 로컬 출처만 초기화하고 주소를 바꾸면 확인을 취소한다', async ({
@@ -43,7 +50,7 @@ test('페어링 전에도 확인한 로컬 출처만 초기화하고 주소를 �
       authorized: req.headers().authorization === 'Bearer ' + token,
       body: req.postDataJSON(),
     })
-    return route.fulfill({ status: 204 })
+    return route.continue()
   })
   await button(page, '서비스 연결').click()
   const address = page.getByLabel('localhost 웹 주소')

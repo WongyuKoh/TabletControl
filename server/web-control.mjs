@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core'
 import { parseEvent, RequestError } from './control.mjs'
 import { filePicker, interceptTabs } from './web-dialogs.mjs'
 import { deviceOptions, previewSpec } from './preview.mjs'
+import { localSite } from './web-sessions.mjs'
 
 const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
 
@@ -357,14 +358,14 @@ async function dispatch(page, cdp, touch, event) {
   throw Error()
 }
 
-export async function openWeb(input, blockedPorts, readClipboard = readMacClipboard) {
+export async function openWeb(input, blockedPorts, readClipboard = readMacClipboard, sessions) {
   const { url, target, port, options } = webSpec(input, blockedPorts)
   const { origin } = target
   const address = target.hostname + ':' + port
   const socket = target.protocol === 'https:' ? 'wss:' : 'ws:'
   const clipboard = { text: '', read: readClipboard }
   const tabs = []
-  let browser, context, closing, switching
+  let browser, context, profile, closing, switching
   let current = options
   let sequence = 0
   let state = {}
@@ -475,7 +476,8 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     clipboard.text = ''
     // Mac에서 Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
     try {
-      await context?.close()
+      if (profile) await profile.close()
+      else await context?.close()
     } catch {
       throw Error('웹 조작 세션을 닫지 못했습니다.')
     } finally {
@@ -483,7 +485,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     }
   }
   try {
-    browser = await chromium.launch({
+    const launch = {
       channel: 'chrome',
       headless: true,
       chromiumSandbox: true,
@@ -494,13 +496,20 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         `--proxy-bypass-list=<-loopback>;${target.protocol}//${address};${socket}//${address}`,
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       ],
-    })
-    context = await browser.newContext({
+    }
+    const settings = {
       viewport: null,
       acceptDownloads: false,
       serviceWorkers: 'block',
       permissions: [],
-    })
+    }
+    if (sessions && localSite(origin)) {
+      profile = await sessions.open(origin, { ...launch, ...settings })
+      context = profile.context
+    } else {
+      browser = await chromium.launch(launch)
+      context = await browser.newContext(settings)
+    }
     tabs.push(await createTab(url))
     return {
       get webState() {
@@ -573,8 +582,9 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         await closing
       },
     }
-  } catch {
+  } catch (error) {
     await shutdown().catch(() => {})
+    if (error instanceof RequestError) throw error
     throw Error('웹 화면을 열지 못했습니다. localhost 주소와 Chrome 설치 여부를 확인해 주세요.')
   }
 }
