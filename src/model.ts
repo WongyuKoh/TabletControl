@@ -21,9 +21,18 @@ export const titles = {
 }
 export type Tool = keyof typeof titles
 export type EraserMode = 'area' | 'layer'
+export type LineStyle = 'solid' | 'dashed' | 'dotted'
 export type Pt = [number, number, number]
 export type Rect = { x: number; y: number; w: number; h: number }
-export type Ink = { color: string; size: number; opacity: number; fill: boolean; pressure: boolean }
+export type Ink = {
+  color: string
+  size: number
+  opacity: number
+  fill: boolean
+  pressure: boolean
+  lineStyle?: LineStyle
+  dashGap?: number
+}
 export type Picture = { src: string; width: number; height: number }
 export type Layer = Rect &
   Ink & {
@@ -168,19 +177,69 @@ export function inkPath(points: Pt[], size: number, pressure: boolean) {
   path.closePath()
   return path
 }
+
+function patterned({ lineStyle }: Ink) {
+  return lineStyle === 'dashed' || lineStyle === 'dotted'
+}
+
+function strokeOutline(ctx: Ctx, ink: Ink) {
+  if (!patterned(ink)) return ctx.stroke()
+  const { lineStyle, size, dashGap = 12 } = ink
+  const gap = Number.isFinite(dashGap) ? clamp(Math.round(dashGap), 1, 100) : 12
+  const { a, b } = ctx.getTransform()
+  ctx.save()
+  if (lineStyle === 'dotted' && size * Math.hypot(a, b) <= 1) {
+    // WebKit can drop zero-length dashes on hairlines, including in hit-test canvases.
+    ctx.lineCap = 'butt'
+    ctx.setLineDash([size, gap])
+  } else {
+    // Each round cap extends half a stroke into the gap. A zero-length dash makes a dot.
+    ctx.setLineDash([lineStyle === 'dotted' ? 0 : Math.max(6, size * 2), gap + size])
+  }
+  ctx.stroke()
+  ctx.restore()
+}
+
+function paintLine(ctx: Ctx, l: Layer, points: Pt[]) {
+  const [sx, sy] = points[0],
+    [ex, ey] = points[points.length - 1]
+  const length = Math.hypot(ex - sx, ey - sy)
+  if (length < 1 && patterned(l)) {
+    ctx.arc(sx, sy, l.size / 2, 0, Math.PI * 2)
+    ctx.fill()
+    return
+  }
+  ctx.moveTo(sx, sy)
+  ctx.lineTo(ex, ey)
+  if (l.kind === 'line') return strokeOutline(ctx, l)
+  if (patterned(l)) {
+    strokeOutline(ctx, l)
+    ctx.beginPath()
+  }
+  const angle = Math.atan2(ey - sy, ex - sx)
+  const d = Math.min(length * 0.48, Math.max(18, l.size * 4))
+  for (const a of [angle - 0.54, angle + 0.54]) {
+    ctx.moveTo(ex, ey)
+    ctx.lineTo(ex - d * Math.cos(a), ey - d * Math.sin(a))
+  }
+  ctx.stroke()
+}
+
 function paint(ctx: Ctx, l: Layer, bounds: Pick<Picture, 'width' | 'height'> = ctx.canvas) {
   if (l.hidden) return
   if (l.kind === 'ruler') return drawRuler(ctx, l, bounds)
-  if (l.items) {
-    if (!l.items.length) return
-    if (l.opacity === 1 && !l.items.some((item) => item.kind === 'eraser')) {
-      for (const item of l.items) paint(ctx, item)
+  // Apply opacity once where the patterned shaft and solid arrowhead overlap.
+  const items = l.kind === 'arrow' && l.opacity < 1 && patterned(l) ? [{ ...l, opacity: 1 }] : l.items
+  if (items) {
+    if (!items.length) return
+    if (l.opacity === 1 && !items.some((item) => item.kind === 'eraser')) {
+      for (const item of items) paint(ctx, item)
     } else {
       // Erase only the ink on this layer, then composite the result once.
       const ink = scratchContext(ctx.canvas)
       ink.save()
       ink.setTransform(ctx.getTransform())
-      for (const item of l.items) paint(ink, item)
+      for (const item of items) paint(ink, item)
       ink.restore()
       ctx.save()
       ctx.resetTransform()
@@ -217,24 +276,11 @@ function paint(ctx: Ctx, l: Layer, bounds: Pick<Picture, 'width' | 'height'> = c
     if (l.kind === 'rect') ctx.rect(0, 0, w, h)
     else ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
     if (l.fill) ctx.fill()
-    else ctx.stroke()
+    else strokeOutline(ctx, l)
   } else if (l.points) {
     const points = l.points
-    if (l.kind === 'line' || l.kind === 'arrow') {
-      const [sx, sy] = points[0],
-        [ex, ey] = points[points.length - 1]
-      ctx.moveTo(sx, sy)
-      ctx.lineTo(ex, ey)
-      if (l.kind === 'arrow') {
-        const angle = Math.atan2(ey - sy, ex - sx)
-        const d = Math.min(Math.hypot(ex - sx, ey - sy) * 0.48, Math.max(18, l.size * 4))
-        for (const a of [angle - 0.54, angle + 0.54]) {
-          ctx.moveTo(ex, ey)
-          ctx.lineTo(ex - d * Math.cos(a), ey - d * Math.sin(a))
-        }
-      }
-      ctx.stroke()
-    } else {
+    if (l.kind === 'line' || l.kind === 'arrow') paintLine(ctx, l, points)
+    else {
       if (l.kind === 'eraser') ctx.globalCompositeOperation = 'destination-out'
       const path = outlines.get(points) ?? inkPath(points, l.size, l.kind === 'pen' && l.pressure)
       outlines.set(points, path)
