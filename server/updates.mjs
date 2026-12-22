@@ -94,23 +94,45 @@ export function loadUpdates(root, desktop, url = process.env.TABLET_IPAD_UPDATE_
 }
 
 export function createUpdates(android, ipad, now = Date.now) {
-  // The camera download URL works without screen sharing. It has no access to the editor.
-  let installer
+  const installers = new Map()
   const lifetime = 10 * 60 * 1000
+
+  function issue(owner, limit) {
+    if (!android) throw new RequestError(404, '갤럭시 탭 설치 파일이 없습니다.')
+    const time = now()
+    const active = []
+    for (const [path, link] of installers) {
+      if (link.expires <= time) installers.delete(path)
+      else if (link.owner === owner) active.push(path)
+    }
+    if (active.length >= limit) installers.delete(active[0])
+    const path = '/api/updates/install/' + randomBytes(32).toString('base64url') + '/TabletControl.apk'
+    installers.set(path, { owner, expires: time + lifetime })
+    return { path, lifetime }
+  }
+
   return {
     manifest: { ...(android && { android: android.release }), ...(ipad && { ipad }) },
-    issue() {
-      if (!android) throw new RequestError(404, '갤럭시 탭 설치 파일이 없습니다.')
-      const path = '/api/updates/install/' + randomBytes(32).toString('base64url') + '/TabletControl.apk'
-      installer = { path, expires: now() + lifetime }
-      return { path, lifetime }
+    issue: () => issue('mac', 1),
+    issueTablet(deviceKey) {
+      // 등록한 기기는 각자 한 주소만 유지한다. 메인 QR 키는 여러 태블릿이 공유할 수 있다.
+      return deviceKey ? issue(hash('sha256', deviceKey), 1) : issue('shared', 64)
+    },
+    revokeTablet(deviceKey) {
+      const owner = hash('sha256', deviceKey)
+      for (const [path, link] of installers) if (link.owner === owner) installers.delete(path)
     },
     clear() {
-      installer = undefined
+      installers.clear()
     },
     download(req, res, path) {
-      if (path && (!installer || installer.path !== path || installer.expires <= now()))
-        throw new RequestError(404, '설치 주소가 만료되었습니다. Mac에서 새 설치 QR 코드를 열어 주세요.')
+      if (path && !(installers.get(path)?.expires > now())) {
+        installers.delete(path)
+        throw new RequestError(
+          404,
+          '설치 주소가 만료되었습니다. 태블릿에서 새 주소를 복사하거나 Mac에서 설치 QR 코드를 다시 열어 주세요.',
+        )
+      }
       if (!android) throw new RequestError(404, '갤럭시 탭 설치 파일이 없습니다.')
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
