@@ -243,7 +243,7 @@ b {
 }
 .toolbar button {
   width: 44px;
-  height: clamp(39px, calc((100dvh - 195px) / 15), 48px);
+  height: clamp(39px, calc((100dvh - 195px) / 16), 48px);
   color: #d5d5df;
 }
 .toolbar svg {
@@ -496,6 +496,45 @@ b {
   width: 18px;
   height: 18px;
 }
+.ruler-prompt {
+  left: 50%;
+  bottom: 62px;
+  pointer-events: none;
+  padding-left: 15px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.ruler-prompt button {
+  pointer-events: auto;
+}
+.ruler-point,
+.ruler-handle {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  cursor: crosshair;
+}
+.ruler-point {
+  pointer-events: none;
+}
+.ruler-point::before,
+.ruler-handle::before {
+  content: '';
+  border-radius: 50%;
+  background: var(--violet);
+  width: 10px;
+  height: 10px;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #5334b8;
+}
+.ruler-handle::before {
+  background: white;
+  border-color: var(--violet);
+  box-shadow: 0 0 0 1px white;
+}
 .crop-mask {
   position: absolute;
   inset: 0;
@@ -691,6 +730,35 @@ h2,
 }
 .section-title > svg {
   color: var(--muted);
+}
+.ruler-axis {
+  display: flex;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg);
+}
+.ruler-axis button {
+  flex: 1;
+  height: 38px;
+  font-size: 13px;
+}
+.ruler-axis button[aria-pressed='true'] {
+  color: white;
+  background: #49415f;
+}
+.measurement {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--muted);
+}
+.measurement strong {
+  color: var(--lavender);
+  font-size: 20px;
+}
+.measurement .row + .row {
+  border-top: 1px solid var(--rule);
+  margin-top: 10px;
+  padding-top: 10px;
 }
 .brush-preview {
   width: 100%;
@@ -1007,6 +1075,10 @@ dialog textarea {
   height: 124px;
   resize: vertical;
 }
+dialog textarea[data-initial-focus] {
+  font-size: 16px;
+  -webkit-user-select: text;
+}
 dialog button.action {
   background-color: #373841;
 }
@@ -1153,7 +1225,7 @@ dialog hr {
     margin: 5px 0;
   }
   .toolbar button {
-    height: clamp(35px, calc((100dvh - 150px) / 15), 42px);
+    height: clamp(35px, calc((100dvh - 150px) / 16), 42px);
   }
   .viewfooter {
     padding-bottom: 10px;
@@ -1328,7 +1400,7 @@ dialog hr {
   }
   .toolbar button {
     width: 39px;
-    height: clamp(36px, calc((100dvh - 150px) / 15), 46px);
+    height: clamp(36px, calc((100dvh - 150px) / 16), 46px);
   }
   .viewfooter {
     gap: 3px;

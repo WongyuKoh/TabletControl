@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { useLayoutEffect, useRef, type ReactNode, type ButtonHTMLAttributes } from 'react'
 import { X, Check, type LucideIcon } from 'lucide-react'
 export function Button({
   label,
@@ -99,9 +99,11 @@ export function Modal({
   action?: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  const press = useRef<'backdrop' | 'inside' | undefined>(undefined)
+  useLayoutEffect(() => {
     const node = ref.current!
     node.showModal()
+    node.querySelector<HTMLElement>('[data-initial-focus]')?.focus({ preventScroll: true })
     return () => node.close()
   }, [])
   return (
@@ -109,8 +111,26 @@ export function Modal({
       ref={ref}
       aria-label={title}
       onCancel={close}
+      onPointerDownCapture={(e) => {
+        press.current = e.target === e.currentTarget ? 'backdrop' : 'inside'
+      }}
+      onPointerCancel={() => {
+        press.current = undefined
+      }}
+      // After touchend a compatibility mouse event can land on the newly opened dialog.
+      // Only accept pointer clicks that started here. Keyboard activation has detail 0.
+      onMouseDownCapture={(e) => {
+        if (!press.current) e.preventDefault()
+      }}
+      onClickCapture={(e) => {
+        if (!press.current && e.detail) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) close()
+        if (press.current === 'backdrop' && e.target === e.currentTarget) close()
+        press.current = undefined
       }}
     >
       <div className="dialog-content">

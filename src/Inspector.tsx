@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import {
   MousePointer2,
+  Ruler,
   SquareDashedMousePointer,
   Hand,
   PenTool,
@@ -41,12 +42,14 @@ import {
   type Pt,
   type EraserMode,
 } from './model'
+import { measure, type Axis } from './ruler'
 import { Button, Slider, Switch } from './controls'
 
 const palette = ['#ff535e', '#ff913f', '#ffd249', '#58d68e', '#4ab9ff', '#9874ff', '#ffffff', '#141419']
 const icons: Record<Tool, LucideIcon> = {
   select: MousePointer2,
   region: SquareDashedMousePointer,
+  ruler: Ruler,
   hand: Hand,
   pen: PenTool,
   marker: Highlighter,
@@ -62,13 +65,15 @@ const icons: Record<Tool, LucideIcon> = {
   image: ImagePlus,
 }
 const groups: Tool[][] = [
-  ['select', 'region', 'hand'],
+  ['select', 'region', 'ruler', 'hand'],
   ['pen', 'marker', 'eraser'],
   ['arrow', 'line', 'rect', 'ellipse', 'text'],
   ['bucket', 'picker', 'mosaic', 'image'],
 ]
 const tips: Partial<Record<Tool, string>> = {
-  select: '표시를 드래그해 이동하고 모서리에서 크기와 각도를 조절하세요.',
+  select: '표시를 끌어 옮기세요. 글자를 누르면 텍스트만 선택되고 빈 곳을 누르면 선택이 풀립니다.',
+  text: '글자를 넣을 곳을 한 번 누른 뒤 입력하세요.',
+  ruler: '두 점을 차례로 누르거나 드래그하세요. 측정할 때마다 레이어가 추가됩니다.',
   region:
     '드래그해 영역을 고르세요. 휴지통을 누르면 선택한 레이어에서 상자 안만 지워집니다. 상자 안을 끌면 옮길 수 있습니다.',
   hand: '화면을 끌어 이동하거나 두 손가락으로 확대하세요.',
@@ -267,7 +272,25 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
     </div>
   )
 }
+function Measurement({ line }: { line?: Layer }) {
+  const value = line && measure(line)
+  return (
+    <div className="measurement" aria-label="측정값">
+      <div className="row">
+        거리 <strong>{value ? value.length + ' px' : '—'}</strong>
+      </div>
+      <div className="row">
+        <span>가로 {value ? Math.abs(value.dx) + ' px' : '—'}</span>
+        <span>세로 {value ? Math.abs(value.dy) + ' px' : '—'}</span>
+      </div>
+    </div>
+  )
+}
 type Props = {
+  selectedObject?: Layer
+  axis: Axis
+  setAxis: (value: Axis) => void
+  rulerPreview?: Layer
   people: React.ReactNode
   tool: Tool
   eraserMode: EraserMode
@@ -297,6 +320,10 @@ export function Inspector({
   change,
   doc,
   selected: l,
+  selectedObject: focus,
+  axis,
+  setAxis,
+  rulerPreview,
   select,
   patch,
   move,
@@ -315,10 +342,11 @@ export function Inspector({
     index = l ? doc.layers.indexOf(l) : -1
   const brush = tool === 'pen' || tool === 'marker',
     shape = tool === 'rect' || tool === 'ellipse'
-  const colors = !['hand', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
+  const colors = !['hand', 'ruler', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
   const size = (colors && !['picker', 'bucket'].includes(tool)) || tool === 'eraser'
   const max = tool === 'text' ? 200 : tool === 'eraser' ? 160 : 80
-  const items = tool === 'select' && l ? (l.items ?? [l]) : []
+  const line = rulerPreview ?? (focus?.kind === 'ruler' ? focus : undefined)
+  const items = tool === 'select' && focus ? (focus.items ?? [focus]) : []
   const texts = items.filter((item) => item.kind === 'text')
   const inks = items.filter((item) => !item.asset && item.kind !== 'eraser')
   const color = inks.every((item) => item.color === inks[0].color) ? inks[0]?.color : undefined
@@ -337,7 +365,21 @@ export function Inspector({
           </h2>
         </div>
         {brush && <Preview ink={ink} tool={tool} />}
-        {tips[tool] && <p className="tip">{tips[tool]}</p>}
+        {tool === 'ruler' && (
+          <div className="ruler-axis" role="group" aria-label="측정 방향">
+            {(['free', 'horizontal', 'vertical'] as const).map((mode, i) => (
+              <button key={mode} type="button" aria-pressed={mode === axis} onClick={() => setAxis(mode)}>
+                {['자유', '가로', '세로'][i]}
+              </button>
+            ))}
+          </div>
+        )}
+        {(tool === 'ruler' || (tool === 'select' && line)) && <Measurement line={line} />}
+        {tool === 'select' && line ? (
+          <p className="tip">양 끝점을 끌어 길이를 바꾸거나 측정선을 끌어 옮기세요.</p>
+        ) : (
+          tips[tool] && <p className="tip">{tips[tool]}</p>
+        )}
         {tool === 'eraser' && <p className="tip">{erasers[eraserMode].tip}</p>}
         {tool === 'region' && (
           <>
@@ -348,32 +390,38 @@ export function Inspector({
             <Switch label="원래 위치에도 남기기" value={copyMode} onChange={setCopyMode} />
           </>
         )}
-        {tool === 'select' && l && !l.locked && l.items?.length !== 0 && (
-          <>
-            <div className="dimensions">
-              {Math.round(l.w)} × {Math.round(l.h)} px<span>{Math.round((l.angle * 180) / Math.PI)}°</span>
-            </div>
-            {texts.map((item) => (
-              <Button
-                key={item.id}
-                label={texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
-                icon={PenLine}
-                onClick={() => edit(item)}
-              >
-                {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
-              </Button>
-            ))}
-            {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
-            <Slider
-              label="불투명도"
-              value={Math.round(l.opacity * 100)}
-              unit="%"
-              min={1}
-              max={100}
-              onChange={(v) => patch({ opacity: v / 100 })}
-            />
-          </>
-        )}
+        {tool === 'select' &&
+          focus &&
+          !line &&
+          !focus.locked &&
+          !focus.hidden &&
+          focus.items?.length !== 0 && (
+            <>
+              <div className="dimensions">
+                {Math.round(focus.w)} × {Math.round(focus.h)} px
+                <span>{Math.round((focus.angle * 180) / Math.PI)}°</span>
+              </div>
+              {texts.map((item) => (
+                <Button
+                  key={item.id}
+                  label={texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
+                  icon={PenLine}
+                  onClick={() => edit(item)}
+                >
+                  {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
+                </Button>
+              ))}
+              {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
+              <Slider
+                label="불투명도"
+                value={Math.round(focus.opacity * 100)}
+                unit="%"
+                min={1}
+                max={100}
+                onChange={(v) => patch({ opacity: v / 100 })}
+              />
+            </>
+          )}
         {colors && <PaletteControl color={ink.color} setColor={(color) => change({ color })} />}
         {size && (
           <Slider

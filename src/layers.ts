@@ -65,11 +65,19 @@ export function withItems(parent: Layer, items: Layer[]): Layer {
   }
 }
 
+export function replaceItem(parent: Layer, item: Layer) {
+  return withItems(
+    parent,
+    parent.items!.map((v) => (v.id === item.id ? item : v)),
+  )
+}
+
 // Preserve the id and position of an existing layer. Old single-object documents
 // only need a container when the user first adds a second mark to that object.
 export function addMark(layers: Layer[], mark: Layer, targetId?: string) {
+  if (mark.kind === 'ruler') return [...layers, mark]
   const target = layers.find((l) => l.id === targetId)
-  if (target?.locked || target?.hidden || target?.kind === 'eraser') return layers
+  if (target?.locked || target?.hidden || target?.kind === 'eraser' || target?.kind === 'ruler') return layers
   if (mark.kind === 'eraser' && (!target || target.items?.length === 0)) return layers
   if (!target) return [...layers, mark]
   const combined = withItems(target, [...(target.items ?? [target]), mark])
@@ -102,6 +110,6 @@ export function transformLayer(source: Layer, next: Layer): Layer {
 export function activeId(layers: Layer[], preferred?: string) {
   return (
     layers.find((l) => l.id === preferred)?.id ??
-    [...layers].reverse().find((l) => !l.hidden && !l.locked && l.kind !== 'eraser')?.id
+    [...layers].reverse().find((l) => !l.hidden && !l.locked && l.kind !== 'eraser' && l.kind !== 'ruler')?.id
   )
 }

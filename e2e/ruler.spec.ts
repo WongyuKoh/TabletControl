@@ -52,7 +52,7 @@ async function blank(page: Page) {
     expect(Math.abs(Number(name.match(/\d+/)![0]) - px)).toBeLessThanOrEqual(3)
     return name
   }
-  return { btn, layers, tap, drag, markedRows, measured }
+  return { btn, layers, tap, drag, markedRows, measured, point }
 }
 
 test('같은 길이를 두 번 재고 한쪽을 숨긴 채 다른 쪽의 삭제를 취소하고 다시 실행한다', async ({ page }) => {
@@ -112,4 +112,38 @@ test('자로 잰 뒤 펜을 누르면 원래 그림 레이어에 이어서 그�
   expect(await markedRows(300, 450, 600)).toEqual([true, true, true])
   await btn('숨기기 · 레이어 1').click()
   expect(await markedRows(300, 450, 600)).toEqual([false, true, false])
+})
+
+test('방향 고정과 끝점 조절은 이미지의 픽셀 단위를 유지하고 배경 탭은 선택만 해제한다', async ({ page }) => {
+  const { btn, layers, tap, measured, point } = await blank(page)
+  await page.keyboard.press('u')
+  await btn('가로').tap()
+  await tap(360, 280)
+  await btn('측정 취소').tap()
+  await tap(470, 280)
+  await tap(880, 310)
+  const first = await measured(410)
+  await expect(page.locator('.measurement')).toContainText('세로 0 px')
+  await btn('세로').tap()
+  await tap(620, 405)
+  await tap(670, 645)
+  const second = await measured(240)
+  await expect(page.locator('.measurement')).toContainText('가로 0 px')
+  await btn('선택 · 이동').tap()
+  const handles = page.locator('.ruler-handle')
+  await expect(handles).toHaveCount(2)
+  await page.mouse.move(...(await point(620, 645)))
+  await page.mouse.down()
+  await page.mouse.move(...(await point(800, 645)), { steps: 6 })
+  await page.mouse.up()
+  const adjusted = await measured(300)
+  await expect(layers).toHaveText([adjusted, first])
+  await tap(1000, 430)
+  await expect(handles).toHaveCount(0)
+  await page.keyboard.press('Delete')
+  await expect(layers).toHaveCount(2)
+  await btn('실행 취소').tap()
+  await expect(layers).toHaveText([second, first])
+  await tap(620, 500)
+  await expect(handles).toHaveCount(2)
 })

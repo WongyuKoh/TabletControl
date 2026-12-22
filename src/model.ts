@@ -1,8 +1,10 @@
 import { getStroke } from 'perfect-freehand'
+import { drawRuler, hitRuler, measure } from './ruler'
 
 export const titles = {
   select: '선택 · 이동',
   region: '영역 선택',
+  ruler: '자',
   hand: '화면 이동',
   pen: '펜',
   marker: '형광펜',
@@ -116,6 +118,22 @@ export function stroke(kind: Tool, points: Pt[], ink: Ink): Layer {
     points: points.map(([px, py, p]) => [px - x, py - y, p]),
   }
 }
+export function ruler(start: Pt, end: Pt, base: Picture, previous?: Layer): Layer | undefined {
+  if (start[0] === end[0] && start[1] === end[1]) return
+  const size = Math.min(
+    clamp(Math.round(Math.max(base.width, base.height) / 54), 14, 76),
+    base.width / 5.2,
+    base.height / 1.65,
+  )
+  const line = stroke('ruler', [start, end], { ...defaults, color: '#7044e3', size })
+  if (previous) {
+    line.id = previous.id
+    line.opacity = previous.opacity
+  }
+  line.name = '자 · ' + measure(line).length + ' px'
+  return line
+}
+
 export function label(text: string, x: number, y: number, ink: Ink): Layer {
   const ctx = surface(1, 1).getContext('2d')!
   ctx.font = font(ink.size)
@@ -150,8 +168,9 @@ export function inkPath(points: Pt[], size: number, pressure: boolean) {
   path.closePath()
   return path
 }
-function paint(ctx: Ctx, l: Layer) {
+function paint(ctx: Ctx, l: Layer, bounds: Pick<Picture, 'width' | 'height'> = ctx.canvas) {
   if (l.hidden) return
+  if (l.kind === 'ruler') return drawRuler(ctx, l, bounds)
   if (l.items) {
     if (!l.items.length) return
     if (l.opacity === 1 && !l.items.some((item) => item.kind === 'eraser')) {
@@ -282,8 +301,9 @@ export function eraseLayers(layers: Layer[], from: Pt, to: Pt, size: number, bas
     const lw = l.w + (border * l.w) / l.originalW,
       lh = l.h + (border * l.h) / l.originalH
     if (
-      Math.abs(x - l.x - l.w / 2) * 2 > Math.abs(dx) + size + cos * lw + sin * lh ||
-      Math.abs(y - l.y - l.h / 2) * 2 > Math.abs(dy) + size + sin * lw + cos * lh
+      l.kind !== 'ruler' &&
+      (Math.abs(x - l.x - l.w / 2) * 2 > Math.abs(dx) + size + cos * lw + sin * lh ||
+        Math.abs(y - l.y - l.h / 2) * 2 > Math.abs(dy) + size + sin * lw + cos * lh)
     )
       continue
     if (l.kind === 'eraser') {
@@ -298,7 +318,7 @@ export function eraseLayers(layers: Layer[], from: Pt, to: Pt, size: number, bas
     ctx.beginPath()
     ctx.rect(0, 0, base.width, base.height)
     ctx.clip()
-    paint(ctx, l)
+    paint(ctx, l, base)
     for (const mask of masks) paint(ctx, mask)
     ctx.restore()
     // Clip once after compositing. Clipping both passes leaves a thin ring of ink.
@@ -457,22 +477,43 @@ export function flood(c: HTMLCanvasElement, pt: Pt, ink: Ink, tolerance: number)
   ctx.putImageData(pixels, 0, 0)
   return { ...layer('bucket', { x: left, y: top, w: fill.width, h: fill.height }, ink), asset: picture(fill) }
 }
-export function hit(l: Layer, [x, y]: Pt): boolean {
+function hit(l: Layer, point: Pt, base: Picture): boolean {
   if (l.hidden || l.locked || l.kind === 'eraser') return false
-  if (l.items) {
-    if (l.items.some((item) => item.rectangular))
-      return hasInk(l, { x: Math.floor(x), y: Math.floor(y), w: 1, h: 1 })
-    return l.items.some((item) => hit(item, [x, y, 0.5]))
-  }
+  if (l.kind === 'ruler') return hitRuler(l, point, base)
+  const [x, y] = point
   const dx = x - l.x - l.w / 2,
     dy = y - l.y - l.h / 2
-  const u = (dx * Math.cos(l.angle) + dy * Math.sin(l.angle)) / l.w + 0.5
-  const v = (dy * Math.cos(l.angle) - dx * Math.sin(l.angle)) / l.h + 0.5
-  if (u < 0 || u > 1 || v < 0 || v > 1) return false
-  if (l.points && l.kind !== 'arrow' && l.kind !== 'line') {
-    return l.points.some((p) => Math.hypot(p[0] - u * l.originalW, p[1] - v * l.originalH) < l.size + 8)
+  const u = dx * Math.cos(l.angle) + dy * Math.sin(l.angle)
+  const v = dy * Math.cos(l.angle) - dx * Math.sin(l.angle)
+  if (l.kind === 'text') return Math.abs(u) <= l.w / 2 && Math.abs(v) <= l.h / 2
+  const edge = l.kind === 'rect' || l.kind === 'ellipse' ? l.size / 2 : 0
+  if (
+    Math.abs(u) > l.w / 2 + (edge * l.w) / l.originalW + 3 ||
+    Math.abs(v) > l.h / 2 + (edge * l.h) / l.originalH + 3
+  )
+    return false
+  // A hollow shape, transparent image, or gap between strokes is still background.
+  return hasInk(l, { x: Math.floor(x) - 3, y: Math.floor(y) - 3, w: 7, h: 7 })
+}
+
+export function pickLayer(layers: Layer[], point: Pt, base: Picture) {
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i]
+    if (layer.hidden || layer.locked) continue
+    if (!layer.items) {
+      if (hit(layer, point, base)) return { layer }
+      continue
+    }
+    if (
+      layer.items.some((item) => item.kind === 'eraser') &&
+      !hasInk(layer, { x: Math.floor(point[0]) - 3, y: Math.floor(point[1]) - 3, w: 7, h: 7 })
+    )
+      continue
+    for (let j = layer.items.length - 1; j >= 0; j--) {
+      const item = layer.items[j]
+      if (hit(item, point, base)) return { layer, text: item.kind === 'text' ? item : undefined }
+    }
   }
-  return true
 }
 export function layerAssets(layers: Layer[]) {
   return layers.flatMap((l) => (l.items ?? [l]).flatMap((item) => item.asset ?? []))

@@ -18,13 +18,15 @@ import {
 import { type Device, devices } from './example'
 import type { Live } from './Live'
 import { Button } from './controls'
-import { activeId, addMark, transformLayer } from './layers'
+import { activeId, addMark, replaceItem, transformLayer } from './layers'
+import { constrain, measure, pixelPoint, type Axis } from './ruler'
 import {
   clamp,
   eraseLayers,
-  hit,
+  pickLayer,
   pixel,
   render,
+  ruler,
   box,
   stroke,
   layer,
@@ -66,7 +68,11 @@ type Props = {
   copyMode: boolean
   tolerance: number
   selected?: Layer
-  select: (id: string) => void
+  selectedObject?: Layer
+  select: (id: string, textId?: string) => void
+  clearSelection: () => void
+  axis: Axis
+  onMeasure: (l?: Layer) => void
   canDraw: () => boolean
   pick: (color: string) => void
   addText: (p: Pt) => void
@@ -84,6 +90,8 @@ type Gesture = {
   layers?: Layer[]
   eraserButton?: number
   item?: Layer
+  parent?: Layer
+  background?: boolean
   targetId?: string
   initial: View
 }
@@ -137,7 +145,11 @@ export function Board({
   device: editorDevice,
   onDevice,
   selected,
+  selectedObject,
   select,
+  clearSelection,
+  axis,
+  onMeasure,
   canDraw,
   pick,
   addText,
@@ -151,6 +163,7 @@ export function Board({
     stage = useRef<HTMLDivElement>(null)
   const [view, setView] = useState(reset)
   const [bounds, setBounds] = useState({ width: 1, height: 1 })
+  const [anchor, setAnchor] = useState<Pt>()
   const [marquee, setMarquee] = useState<Rect>()
   const [preview, setPreview] = useState<Layer>()
   const [pendingLayers, setPendingLayers] = useState<Layer[]>()
@@ -176,7 +189,13 @@ export function Board({
   const frameW = Math.min(availableW, availableH * aspect) * view.z,
     frameH = frameW / aspect
   const zoom = Math.min(frameW / width, frameH / height)
-  const active = preview?.kind === 'eraser' && preview.id !== selected?.id ? selected : (preview ?? selected)
+  const selectedText = selectedObject !== selected ? selectedObject : undefined
+  const active =
+    preview && selected?.id === preview.id
+      ? selectedText
+        ? preview.items?.find((item) => item.id === selectedText.id)
+        : preview
+      : selectedObject
   const activeTool = crop ? 'crop' : tool
   const selectedVisible =
     active &&
@@ -236,7 +255,24 @@ export function Board({
     if (previousDevice.current !== device) setView(reset)
     previousDevice.current = device
   }, [device, !!live?.waiting])
-  useLayoutEffect(resetPointers, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
+  useLayoutEffect(() => {
+    resetPointers()
+    setAnchor(undefined)
+  }, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
+  useEffect(() => {
+    function cancelMeasurement(e: KeyboardEvent) {
+      if ((!anchor && gesture.current?.mode !== 'ruler') || document.querySelector('dialog[open]')) return
+      if (!['Escape', 'Backspace', 'Delete'].includes(e.key)) return
+      e.preventDefault()
+      resetPointers()
+      setAnchor(undefined)
+    }
+    window.addEventListener('keydown', cancelMeasurement, true)
+    return () => window.removeEventListener('keydown', cancelMeasurement, true)
+  }, [anchor])
+  useLayoutEffect(() => {
+    onMeasure(preview?.kind === 'ruler' ? preview : undefined)
+  }, [preview, onMeasure])
   useLayoutEffect(() => {
     onPreview(preview)
   }, [preview, onPreview])
@@ -275,7 +311,7 @@ export function Board({
     })
   }
   function begin(e: PE) {
-    const pen = !live && !crop && e.pointerType === 'pen'
+    const pen = !live && !crop && tool !== 'ruler' && e.pointerType === 'pen'
     const fromHover = hovering.current === e.pointerId && e.button !== 2
     const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e) || fromHover)
     if (e.button !== 0 && e.button !== 1 && !erasing) return
@@ -319,15 +355,41 @@ export function Board({
           ? 'eraser'
           : activeTool
     let item: Layer | undefined
+    let parent: Layer | undefined
+    let background = false
+    const contact = { id: e.pointerId, origin, points: [], initial: view }
     if (mode === 'crop') {
       crop?.select()
     } else if (mode === 'select') {
       const handle = (e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle
-      item = handle ? selected : [...doc.layers].reverse().find((l) => hit(l, start))
-      if (!item) return
-      select(item.id)
+      const inside = x >= 0 && y >= 0 && x <= width && y <= height
+      const onCanvas = !handle || handle === 'drag'
+      const picked = inside && onCanvas ? pickLayer(doc.layers, start, doc.base) : undefined
+      if (handle === 'start' || handle === 'end') {
+        if (selected?.kind !== 'ruler') return
+        const fixed = measure(selected)[handle === 'start' ? 'end' : 'start']
+        gesture.current = { ...contact, mode: 'ruler', item: selected, start: fixed }
+        return
+      }
+      // A tap between marks clears the selection. A drag there still moves the group.
+      background = onCanvas && !picked
+      item = picked?.layer ?? (handle ? selected : undefined)
+      if (!item) {
+        gesture.current = { ...contact, mode: 'select', start, background }
+        return
+      }
+      const child = picked ? picked.text : selectedText
+      if (!background) select(item.id, child?.id)
+      if (child) {
+        parent = item
+        item = child
+      }
       mode = handle === 'rotate' ? 'rotate' : handle === 'scale' ? 'scale' : 'drag'
     } else if (mode !== 'hand' && (x < 0 || y < 0 || x >= width || y >= height)) return
+    if (mode === 'ruler') {
+      gesture.current = { ...contact, mode, start: anchor ?? pixelPoint(start, doc.base) }
+      return
+    }
     if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) mode = 'moveRegion'
     if (mode === 'picker') return pick(pixel(canvas.current!, x, y))
     if (
@@ -340,20 +402,19 @@ export function Board({
       !canDraw()
     )
       return
-    if (mode === 'text') return addText(start)
     if (mode === 'bucket') {
       const fill = flood(canvas.current!, start, ink, tolerance)
       if (fill) commit({ ...doc, layers: addMark(doc.layers, fill, selected?.id) }, selected?.id ?? fill.id)
       return
     }
     const targetId = selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined)
-    gesture.current = { mode, id: e.pointerId, start, origin, points: [], initial: view, item, targetId }
+    gesture.current = { ...contact, mode, start, item, parent, background, targetId }
     // Some pens report the button only on pointerdown, leaving just the tip bit on moves.
     if (erasing && !eraserHeld(e)) gesture.current.eraserButton = fromHover ? 2 : e.button
     if (freehand(mode)) update(e)
   }
   function move(e: PE) {
-    if (!live && !crop && e.pointerType === 'pen') {
+    if (!live && !crop && tool !== 'ruler' && e.pointerType === 'pen') {
       const g = gesture.current
       // A held barrel can turn tip-down into a move, even without a prior event on the stage.
       if (!g || g.id !== e.pointerId) {
@@ -406,7 +467,19 @@ export function Board({
       setPendingLayers(g.layers)
     }
     const { item } = g
+    if (mode === 'ruler') {
+      const point = constrain(start, pixelPoint(end, doc.base), item ? 'free' : axis, e.shiftKey)
+      next = ruler(start, point, doc.base, item)
+      draft.current = next
+      setPreview(next)
+      return
+    }
     if (item) {
+      if (mode === 'drag' && distance(origin, screen) <= 3) {
+        draft.current = undefined
+        setPreview(undefined)
+        return
+      }
       const center: Pt = [item.x + item.w / 2, item.y + item.h / 2, 0.5]
       if (mode === 'rotate') {
         const a = (p: Pt) => Math.atan2(p[1] - center[1], p[0] - center[0])
@@ -416,8 +489,14 @@ export function Board({
         const w = Math.max(2, item.w * factor),
           h = Math.max(2, item.h * factor)
         next = { ...item, w, h, x: center[0] - w / 2, y: center[1] - h / 2 }
+      } else if (item.kind === 'ruler') {
+        const { start: a, end: b } = measure(item)
+        const dx = clamp(Math.round(end[0] - start[0]), -Math.min(a[0], b[0]), width - Math.max(a[0], b[0]))
+        const dy = clamp(Math.round(end[1] - start[1]), -Math.min(a[1], b[1]), height - Math.max(a[1], b[1]))
+        next = { ...item, x: item.x + dx, y: item.y + dy }
       } else next = { ...item, x: item.x + end[0] - start[0], y: item.y + end[1] - start[1] }
       next = transformLayer(item, next)
+      if (g.parent) next = replaceItem(g.parent, next)
     } else if (mode === 'crop' || mode === 'region') {
       setMarquee(cropBox(start, end))
       return
@@ -487,7 +566,7 @@ export function Board({
       (!l && layers.length === doc.layers.length && layers.every((item, i) => item === doc.layers[i]))
     )
       return
-    commit({ ...doc, layers }, activeId(layers, g.item?.id ?? g.targetId ?? l?.id))
+    commit({ ...doc, layers }, activeId(layers, g.parent?.id ?? g.item?.id ?? g.targetId ?? l?.id))
   }
   function finish(e: PE) {
     if (hovering.current === e.pointerId) {
@@ -500,7 +579,22 @@ export function Board({
     if (!g || g.id !== e.pointerId) return
     if (e.type === 'pointerup' && g.mode !== 'hand' && !live) {
       const end = local(e.clientX, e.clientY, 0.5)
-      if (g.mode === 'crop' || g.mode === 'region') {
+      const tapped = distance(g.origin, stagePoint(e)) <= 3
+      if (g.mode === 'ruler') {
+        if (tapped && !anchor && !g.item) setAnchor(g.start)
+        else if (!tapped || anchor) {
+          update(e)
+          if (draft.current) {
+            commitDraft(g)
+            setAnchor(undefined)
+          }
+        }
+      } else if (g.mode === 'select' || (g.mode === 'drag' && tapped)) {
+        if (g.background && tapped) clearSelection()
+      } else if (g.mode === 'text') {
+        // Wait for release so the opening gesture cannot also dismiss the dialog.
+        if (distance(g.origin, stagePoint(e)) <= 10) addText(g.start)
+      } else if (g.mode === 'crop' || g.mode === 'region') {
         const r = cropBox(g.start, end)
         const selection = g.mode === 'crop' ? crop : region
         selection?.select(r.w > 3 && r.h > 3 ? r : undefined)
@@ -609,7 +703,23 @@ export function Board({
                     ) : (
                       <div className="marquee" style={style(area)} />
                     ))}
-                  {selectedVisible && (
+                  {anchor && !preview && (
+                    <i className="ruler-point" style={{ left: anchor[0] * zoom, top: anchor[1] * zoom }} />
+                  )}
+                  {selectedVisible &&
+                    active.kind === 'ruler' &&
+                    (['start', 'end'] as const).map((key) => {
+                      const [x, y] = measure(active)[key]
+                      return (
+                        <i
+                          key={key}
+                          className="ruler-handle"
+                          data-handle={key}
+                          style={{ left: x * zoom, top: y * zoom }}
+                        />
+                      )
+                    })}
+                  {selectedVisible && active.kind !== 'ruler' && (
                     <div
                       className="selection"
                       style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
@@ -645,10 +755,20 @@ export function Board({
             <Button label="선택 취소" icon={X} onClick={() => region.select()} />
           </div>
         )}
-        {selectedVisible && selected && !preview && !live && (
-          <div className="region-actions" style={actionPosition(selected, selected.angle)}>
-            <Button label="선택 레이어 삭제" icon={Trash2} onClick={removeSelected}>
-              레이어 삭제
+        {anchor && !preview && (
+          <div className="region-actions ruler-prompt">
+            두 번째 점을 누르세요
+            <Button label="측정 취소" icon={X} onClick={() => setAnchor(undefined)} />
+          </div>
+        )}
+        {selectedVisible && !preview && !live && (
+          <div className="region-actions" style={actionPosition(active, active.angle)}>
+            <Button
+              label={active.kind === 'text' ? '선택 텍스트 삭제' : '선택 레이어 삭제'}
+              icon={Trash2}
+              onClick={removeSelected}
+            >
+              {active.kind === 'text' ? '텍스트 삭제' : '레이어 삭제'}
             </Button>
           </div>
         )}
