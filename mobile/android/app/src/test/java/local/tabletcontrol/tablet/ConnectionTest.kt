@@ -136,7 +136,7 @@ class ConnectionTest {
         server.start()
         try {
             val link = requireNotNull(Connection.parse("http://127.0.0.1:" + server.address.port + suffix))
-            val verified = runBlocking { link.verify() }
+            val verified = runBlocking { link.verify() != null }
             val expected = mutableListOf("/api/session none")
             if (sendsKey) expected += "/api/status key"
             assertEquals(expected, requests)
