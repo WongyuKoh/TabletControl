@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var ui: MainBinding
     private lateinit var scanner: QrScanner
     private val files = EditorFiles(this)
+    private val updates = TabletUpdates(this)
     private var savedConnection: Connection? = null
     private var verification: Job? = null
     private var web: WebView? = null
@@ -177,6 +178,8 @@ class MainActivity : ComponentActivity() {
                 clearTimeout()
                 ui.loading.isVisible = false
             }
+        }, onUpdate = {
+            if (web === view) updates.request(connection)
         }, onExit = ::exit).open()
     }
 
@@ -212,6 +215,7 @@ class MainActivity : ComponentActivity() {
         verification = null
         clearTimeout()
         files.clear()
+        updates.clear()
         web?.let {
             web = null
             ui.editor.isVisible = false

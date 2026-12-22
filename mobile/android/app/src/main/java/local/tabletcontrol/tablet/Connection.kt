@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.Strictness
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -108,6 +109,27 @@ internal class Connection private constructor(
 
     fun pairingBytes() = "$origin\n$key\n${checkNotNull(serverId)}".toByteArray()
 
+    suspend fun androidUpdate(packageName: String): ApkUpdate? {
+        val response = read("api/updates", authenticated = true).json ?: throw IOException()
+        val android = response["android"]?.takeUnless { it.isJsonNull } ?: return null
+        if (!android.isJsonObject) throw IOException()
+        return ApkUpdate.parse(android.asJsonObject, packageName) ?: throw IOException()
+    }
+
+    suspend fun download(update: ApkUpdate, output: OutputStream) {
+        // Only these fixed paths on this connection may receive the device key.
+        val request = Request.Builder().url("${root}api/updates/android.apk")
+            .header("Authorization", "Bearer $key")
+            .header("Accept-Encoding", "identity")
+            .build()
+        val call = client.newCall(request)
+        call.timeout().timeout(3, TimeUnit.MINUTES)
+        execute(call) { response ->
+            if (response.code != 200) throw IOException()
+            update.copyVerified(response.body, output)
+        }
+    }
+
     private fun JsonObject.string(name: String): String? =
         get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
 
@@ -121,16 +143,18 @@ internal class Connection private constructor(
         if (authenticated) request.header("Authorization", "Bearer $key")
         if (method == "POST") request.post(ByteArray(0).toRequestBody())
         if (method == "DELETE") request.delete()
+        return execute(client.newCall(request.build()), ::parseReply)
+    }
 
-        // Deliver failures as values too, so cancelling a scan wins over a late I/O failure.
-        return suspendCancellableCoroutine<Reply?> { pending ->
-            val call = client.newCall(request.build())
+    // Deliver failures as values too, so cancellation wins over a late I/O failure.
+    private suspend fun <T : Any> execute(call: Call, decode: (Response) -> T?): T {
+        return suspendCancellableCoroutine<T?> { pending ->
             pending.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) = pending.resume(null)
                 override fun onResponse(call: Call, response: Response) {
                     val reply = try {
-                        response.use { parseReply(it) }
+                        response.use(decode)
                     } catch (_: IOException) {
                         null
                     }
