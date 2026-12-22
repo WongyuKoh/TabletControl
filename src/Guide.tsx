@@ -124,7 +124,7 @@ function ScreenGuide() {
         <li>
           <strong>웹</strong>에서 localhost 또는 HTTPS 주소와 기기 크기를 지정하고{' '}
           <strong>웹 조작 시작</strong>을 누르세요. 별도 Chrome 세션이 열리며 이 주소와 다른 출처의 리소스는
-          차단됩니다. 기존 로그인이 필요하면 해당 브라우저 창을 앱으로 선택하세요.
+          차단됩니다. 개인 Chrome의 로그인을 쓰려면 앱 · 데스크톱에서 해당 창을 고르세요.
         </li>
         <li>
           <strong>앱 · 데스크톱 → 창 목록 불러오기</strong>에서 실행 중인 앱이나 에뮬레이터 창을 고르세요.
@@ -141,6 +141,26 @@ function ScreenGuide() {
         <strong> 화면 기록</strong>과 <strong>손쉬운 사용</strong>을 허용하세요. T3 Code (Beta)에서 서버를
         실행했다면 해당 앱을, 터미널에서 직접 실행했다면 터미널을 확인하세요.
       </p>
+      <details onToggle={revealSteps}>
+        <summary>로컬 웹 로그인 유지와 초기화</summary>
+        <p>
+          <code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>의 HTTP·HTTPS 사이트에서
+          로그인하면 이 Mac의 TabletControl이 로그인 상태를 저장합니다. 프로토콜·호스트·포트가 같으면 경로나
+          기기가 달라도 이어서 쓸 수 있습니다. 로그아웃하거나 만료되면 다시 로그인하세요.
+        </p>
+        <p>
+          개인 Chrome, 다른 출처, 한 장만 찍는 웹 캡처와는 로그인을 공유하지 않습니다. 외부 HTTPS 사이트의
+          로그인은 웹 조작을 끝내면 사라집니다.
+        </p>
+        <p>
+          조작을 종료하고 Mac의 <strong>서비스 연결</strong> 또는 <strong>연결 관리</strong>에서 웹 주소를
+          입력하세요. 바로가기가 있으면 태블릿 연결 창에서도 서비스 연결을 열 수 있습니다.
+        </p>
+        <p>
+          <strong>로그인 초기화</strong>를 누르고 주소를 확인한 뒤 <strong>삭제 확인</strong>을 누르면 해당
+          주소의 로그인 정보와 사이트 데이터가 삭제됩니다.
+        </p>
+      </details>
       <details onToggle={revealSteps}>
         <summary>웹 주소와 앱 파일을 저장해 바로 연결하기</summary>
         <p>
