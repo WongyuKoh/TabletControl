@@ -17,7 +17,8 @@
     <string name="unreachable">Mac에 연결할 수 없습니다. 네트워크와 Mac의 TabletControl 실행 상태를 확인하세요.</string>
     <string name="load_failed">편집기를 열 수 없습니다. Mac의 연결 상태를 확인하고 다시 시도하세요.</string>
     <string name="update_webview">Android 시스템 WebView를 업데이트한 후 다시 연결하세요.</string>
-    <string name="open_failed">이미지 파일을 열 수 없습니다.</string>
+    <string name="open_failed">파일을 열 수 없습니다.</string>
+    <string name="too_many_files">파일은 한 번에 최대 20개까지 선택할 수 있습니다.</string>
     <string name="save_failed">PNG 파일을 저장할 수 없습니다.</string>
     <string name="saved">수정안을 저장했습니다.</string>
     <string name="filename">TabletControl-수정안.png</string>
