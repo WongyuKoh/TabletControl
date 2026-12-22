@@ -37,6 +37,21 @@ internal class TabletUpdates(private val activity: ComponentActivity) {
         else finish()
     }
 
+    fun fromEditor(connection: Connection) {
+        if (dialog != null || download?.isActive == true || pending != null) return
+        // The editor may request a prompt, but only a tap in Android can start a download.
+        dialog = AlertDialog.Builder(activity)
+            .setTitle(R.string.update_confirm)
+            .setMessage(activity.getString(R.string.update_origin, connection.origin))
+            .setNegativeButton(R.string.cancel) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .setPositiveButton(R.string.update_download) { _, _ ->
+                dialog = null
+                request(connection)
+            }
+            .show()
+    }
+
     fun request(connection: Connection) {
         if (download?.isActive == true || pending != null) return
         download = activity.lifecycleScope.launch {

@@ -75,21 +75,26 @@ internal class Editor(
                 files.export(message.arrayBuffer)
             }
         }
+        WebViewCompat.addWebMessageListener(view, "TabletControlUpdate", origins) { _, message, origin, main, _ ->
+            if (message.type == WebMessageCompat.TYPE_STRING) updateMessage(origin, main, message.data)
+        }
         val script = view.resources.openRawResource(R.raw.editor).bufferedReader().use { it.readText() }
         WebViewCompat.addDocumentStartJavaScript(view, script, origins)
         view.loadUrl(connection.editorUrl)
     }
 
+    // The only permitted message asks to show the native confirmation. Never accept an APK URL.
+    internal fun updateMessage(origin: Uri, main: Boolean, data: String?) {
+        if (!loading && main && origin.toString().removeSuffix("/") == connection.origin && data == "check") {
+            onUpdate()
+        }
+    }
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         // App-initiated loadUrl() skips this hook. Only the initial document is allowed.
         if (request.isForMainFrame) {
-            val target = request.url.toString()
-            if (target == "tabletcontrol://update") {
-                if (!loading && !request.isRedirect && request.method == "GET" && request.hasGesture() &&
-                    view.url?.substringBefore('#') == connection.origin + "/"
-                ) onUpdate()
-            } else if (request.isRedirect) exit(R.string.load_failed)
-            else if (target == "tabletcontrol://connect") exit(0)
+            if (request.isRedirect) exit(R.string.load_failed)
+            else if (request.url.toString() == "tabletcontrol://connect") exit(0)
         }
         return true
     }

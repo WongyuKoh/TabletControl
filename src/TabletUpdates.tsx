@@ -4,6 +4,12 @@ import { QRCodeSVG } from 'qrcode.react'
 import { Button, Modal } from './controls'
 import './updates.css'
 
+declare global {
+  interface Window {
+    TabletControlUpdate?: { postMessage(action: 'check'): void }
+  }
+}
+
 type Release = { versionCode: number; versionName: string }
 type Platform = 'android' | 'ipad'
 export type Releases = {
@@ -69,6 +75,7 @@ export function UpdateDialog({
   const { installed: current, available, canInstall } = info
   const android = current.platform === 'android'
   const [flushed, setFlushed] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
   useEffect(() => {
     void Promise.resolve(window.tabletControlFlush?.()).then(() => setFlushed(true))
   }, [])
@@ -99,7 +106,7 @@ export function UpdateDialog({
         </p>
       ) : android ? (
         <p>
-          처음 한 번은 Mac에서 <strong>기기 연결 → 갤럭시 탭 설치 QR</strong>을 여세요. 태블릿의 기본 카메라로
+          처음 한 번은 Mac에서 <strong>연결 관리 → 갤럭시 탭 설치 QR</strong>을 여세요. 태블릿의 기본 카메라로
           스캔한 뒤 받은 APK를 열고 업데이트하세요.
         </p>
       ) : (
@@ -109,6 +116,11 @@ export function UpdateDialog({
         </p>
       )}
       {failed && <p role="alert">작업을 저장하지 못했습니다. 먼저 그림을 PNG로 저장하세요.</p>}
+      {unavailable && (
+        <p role="alert">
+          앱에서 설치를 시작하지 못했습니다. Mac의 갤럭시 탭 설치 QR을 기본 카메라로 스캔하세요.
+        </p>
+      )}
       <div className="update-actions">
         <Button label={canInstall ? '나중에' : '확인'} icon={X} onClick={close}>
           {canInstall ? '나중에' : '확인'}
@@ -120,8 +132,10 @@ export function UpdateDialog({
             className="primary"
             disabled={!flushed || saving || failed}
             onClick={() => {
-              // Only a user tap can hand off to native code. The app rechecks the release and the package.
-              window.location.assign('tabletcontrol://update')
+              if (android) {
+                if (!window.TabletControlUpdate) return setUnavailable(true)
+                window.TabletControlUpdate.postMessage('check')
+              } else window.location.assign('tabletcontrol://update')
               close()
             }}
           >

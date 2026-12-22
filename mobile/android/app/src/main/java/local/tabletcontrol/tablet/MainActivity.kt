@@ -179,7 +179,7 @@ class MainActivity : ComponentActivity() {
                 ui.loading.isVisible = false
             }
         }, onUpdate = {
-            if (web === view) updates.request(connection)
+            if (web === view) updates.fromEditor(connection)
         }, onExit = ::exit).open()
     }
 

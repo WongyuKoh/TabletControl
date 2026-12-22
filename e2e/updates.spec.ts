@@ -86,6 +86,11 @@ test('플랫폼별 빌드 번호를 비교해 업그레이드만 안내하고 �
     userAgent: 'Android TabletControlTablet/1.0 TabletControlAndroid/1/1.0',
     viewport: { width: 390, height: 844 },
   })
+  await tablet.addInitScript(() => {
+    Object.assign(window, {
+      TabletControlUpdate: { postMessage: (value: string) => sessionStorage.setItem('native-call', value) },
+    })
+  })
   await tablet.goto(address)
   await expect(btn(tablet, '업데이트')).toBeEnabled()
   await expect(tablet.locator('.versions')).toContainText('1.1')
@@ -93,6 +98,9 @@ test('플랫폼별 빌드 번호를 비교해 업그레이드만 안내하고 �
   await btn(tablet, '기기 연결').click()
   await btn(tablet, '태블릿 앱 업데이트').click()
   await expect(btn(tablet, '업데이트')).toBeVisible()
+  expect(await tablet.evaluate(() => sessionStorage.getItem('native-call'))).toBeNull()
+  await btn(tablet, '업데이트').tap()
+  expect(await tablet.evaluate(() => sessionStorage.getItem('native-call'))).toBe('check')
   await tablet.close()
   const ipad = await browser.newPage({ userAgent: 'TabletControlTablet/1.0 TabletControlIPad/2/1.1' })
   await ipad.goto(address)

@@ -107,34 +107,37 @@ class TabletUpdatesTest {
         assertTrue(mac.editorAgent.orEmpty().endsWith(" TabletControlTablet/1.0 TabletControlAndroid/19/3.7.1"))
     }
 
-    @Test fun onlyDirectMainFrameTapsInTheLoadedEditorCanRequestUpdates() {
+    @Test fun onlyTrustedMainFrameMessagesInTheLoadedEditorCanShowThePrompt() {
         val connection = requireNotNull(Connection.parse("http://localhost/#key=${"a".repeat(43)}"))
         val view = WebView(activity)
-        var requested = 0
-        val editor = Editor(view, connection, files, {}, { requested++ }, { error("Editor closed") })
-        val target = "tabletcontrol://update"
-        fun navigate(navigation: WebResourceRequest = request(target)) {
-            assertTrue(editor.shouldOverrideUrlLoading(view, navigation))
-        }
-        view.loadUrl(connection.editorUrl)
-        navigate()
+        var prompts = 0
+        val editor = Editor(view, connection, files, {}, { prompts++ }, { error("Editor closed") })
+        val origin = Uri.parse(connection.origin)
+        editor.updateMessage(origin, true, "check")
         editor.onPageFinished(view, connection.editorUrl)
-        navigate(request(target, main = false))
-        navigate(request(target, gesture = false))
-        navigate(request(target, redirect = true))
-        navigate(request(target, method = "POST"))
-        for (suffix in listOf("/", "?url=other", "#key=other", ".example.org", "@localhost")) {
-            navigate(request(target + suffix))
-        }
-        view.loadUrl("http://localhost.example.org/")
-        navigate()
-        assertEquals(0, requested)
-        view.loadUrl("http://localhost/")
-        navigate()
+        editor.updateMessage(origin, false, "check")
+        editor.updateMessage(Uri.parse("http://localhost.example.org"), true, "check")
+        editor.updateMessage(Uri.parse("http://localhost:4175"), true, "check")
+        editor.updateMessage(origin, true, "https://other.example/app.apk")
+        editor.updateMessage(origin, true, null)
+        assertTrue(editor.shouldOverrideUrlLoading(view, request("tabletcontrol://update")))
+        assertEquals(0, prompts)
+        editor.updateMessage(origin, true, "check")
         editor.onPageStarted(view, connection.editorUrl, null)
-        navigate()
+        editor.updateMessage(origin, true, "check")
+        assertEquals(1, prompts)
+    }
+
+    @Test fun editorNeedsExplicitConsentBeforeAnyNetworkRequest() = UpdateMac().use { mac ->
+        manager.getInternalMutablePackageInfo(APP).setBuild(4, "1.3", 1)
+        updates.fromEditor(mac.connection)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(1, requested)
+        assertTrue(mac.requests.isEmpty())
+        updates.fromEditor(mac.connection)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        await { ShadowToast.getTextOfLatestToast() == activity.getString(R.string.update_current) }
+        assertEquals(listOf("GET /api/updates"), mac.requests)
     }
 
     private fun await(condition: () -> Boolean) {

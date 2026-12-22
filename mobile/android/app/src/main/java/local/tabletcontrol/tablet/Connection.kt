@@ -110,7 +110,7 @@ internal class Connection private constructor(
     fun pairingBytes() = "$origin\n$key\n${checkNotNull(serverId)}".toByteArray()
 
     suspend fun androidUpdate(packageName: String): ApkUpdate? {
-        val response = read("api/updates", authenticated = true).json ?: throw IOException()
+        val response = read("api/updates", authenticated = true, http = updateClient).json ?: throw IOException()
         val android = response["android"]?.takeUnless { it.isJsonNull } ?: return null
         if (!android.isJsonObject) throw IOException()
         return ApkUpdate.parse(android.asJsonObject, packageName) ?: throw IOException()
@@ -122,7 +122,7 @@ internal class Connection private constructor(
             .header("Authorization", "Bearer $key")
             .header("Accept-Encoding", "identity")
             .build()
-        val call = client.newCall(request)
+        val call = updateClient.newCall(request)
         call.timeout().timeout(3, TimeUnit.MINUTES)
         execute(call) { response ->
             if (response.code != 200) throw IOException()
@@ -138,12 +138,17 @@ internal class Connection private constructor(
 
     private class Reply(val code: Int, val json: JsonObject?)
 
-    private suspend fun read(path: String, authenticated: Boolean = false, method: String = "GET"): Reply {
+    private suspend fun read(
+        path: String,
+        authenticated: Boolean = false,
+        method: String = "GET",
+        http: OkHttpClient = client,
+    ): Reply {
         val request = Request.Builder().url("$root$path")
         if (authenticated) request.header("Authorization", "Bearer $key")
         if (method == "POST") request.post(ByteArray(0).toRequestBody())
         if (method == "DELETE") request.delete()
-        return execute(client.newCall(request.build()), ::parseReply)
+        return execute(http.newCall(request.build()), ::parseReply)
     }
 
     // Deliver failures as values too, so cancellation wins over a late I/O failure.
@@ -190,6 +195,9 @@ internal class Connection private constructor(
                 .callTimeout(6, TimeUnit.SECONDS)
                 .build()
         }
+        // The Mac can close an idle socket while the download confirmation is open.
+        // Only the two update GETs can retry on a fresh connection. Keep redirects disabled.
+        private val updateClient by lazy { client.newBuilder().retryOnConnectionFailure(true).build() }
         private val json = GsonBuilder().setStrictness(Strictness.STRICT).create()
         private val token = Regex("[A-Za-z0-9_-]{43}")
         private val link = Regex("""(https?)://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+])(?::([1-9][0-9]{0,4}))?/#key=([a-zA-Z0-9_-]{43})""")
