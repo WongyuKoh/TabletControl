@@ -1,6 +1,7 @@
 package local.tabletcontrol.tablet
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.webkit.ConsoleMessage
@@ -25,10 +26,14 @@ internal class Editor(
     private val connection: Connection,
     private val files: EditorFiles,
     private val onReady: () -> Unit,
+    private val onUpdate: () -> Unit,
     private val onExit: (Int) -> Unit,
 ) : WebViewClient() {
     private var loading = true
-    private val userAgent = view.settings.userAgentString + " TabletControlTablet/1.0"
+    private val userAgent = view.context.run {
+        val app = packageManager.getPackageInfo(packageName, 0)
+        view.settings.userAgentString + " TabletControlTablet/1.0 TabletControlAndroid/${app.code}/${app.versionName}"
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun open() {
@@ -78,8 +83,13 @@ internal class Editor(
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         // App-initiated loadUrl() skips this hook. Only the initial document is allowed.
         if (request.isForMainFrame) {
-            if (request.isRedirect) exit(R.string.load_failed)
-            else if (request.url.toString() == "tabletcontrol://connect") exit(0)
+            val target = request.url.toString()
+            if (target == "tabletcontrol://update") {
+                if (!loading && !request.isRedirect && request.method == "GET" && request.hasGesture() &&
+                    view.url?.substringBefore('#') == connection.origin + "/"
+                ) onUpdate()
+            } else if (request.isRedirect) exit(R.string.load_failed)
+            else if (target == "tabletcontrol://connect") exit(0)
         }
         return true
     }
@@ -119,6 +129,10 @@ internal class Editor(
         val path = request.url.path.orEmpty()
         return request.isForMainFrame || (loading && path.startsWith("/assets/") &&
             (path.endsWith(".js") || path.endsWith(".css")))
+    }
+
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        loading = true
     }
 
     override fun onPageFinished(view: WebView, url: String) {

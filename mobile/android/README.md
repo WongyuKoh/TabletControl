@@ -12,6 +12,19 @@ npm run tablet:android
 
 단위 테스트가 통과하면 디버그 APK가 `release/TabletControl.apk`에 생성됩니다. 앱 ID는 `local.tabletcontrol.tablet`입니다. 첫 빌드에는 인터넷 연결이 필요합니다.
 
+기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=2`, `tabletVersionName=1.1`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=3 -PtabletVersionName=1.2`로 일시적으로 덮어쓸 수 있습니다.
+
+## Mac에서 앱 업데이트
+
+기존 1.0 앱은 업데이트 기능이 없어 1.1 이상 APK를 한 번 직접 설치해야 합니다. 그다음부터 Mac이 제공하는 Android APK와 설치된 앱의 버전 코드를 비교합니다. 같은 버전이거나 탭이 더 최신이면 설치하지 않습니다.
+
+1. QR 코드로 연결하거나 저장한 Mac에 자동으로 연결합니다. 편집기에 새 버전이 표시되면 **업데이트**를 누릅니다.
+2. 탭이 연결된 Mac에서 APK를 받아 검증합니다. 출처 허용 안내가 뜨면 **설정 열기**를 누르고 TabletControl의 **이 출처 허용**을 켠 뒤 돌아옵니다.
+3. Android 설치 화면에서 앱 이름을 확인하고 업데이트를 승인합니다. 취소하면 기존 앱과 저장된 연결을 그대로 사용할 수 있습니다.
+4. 설치 후 TabletControl을 다시 엽니다. 필요하면 Android 설정의 **알 수 없는 앱 설치**에서 TabletControl의 허용을 다시 끕니다.
+
+앱은 128 MiB 이하인 파일만 받아 크기, SHA-256, 앱 ID, 버전 코드와 이름, 현재 설치된 앱과의 서명 일치를 확인합니다. 디버그 APK는 빌드한 Mac마다 서명 키가 다를 수 있습니다. 서명 오류가 나면 기존 앱을 설치할 때 쓴 키로 새 APK를 빌드하세요.
+
 ## 연결
 
 1. APK를 갤럭시 탭으로 옮겨 설치한 후 Mac과 같은 신뢰할 수 있는 Wi-Fi에 연결합니다.

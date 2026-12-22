@@ -25,6 +25,15 @@
     <string name="unreachable">Mac에 연결할 수 없습니다. 네트워크와 Mac의 TabletControl 실행 상태를 확인하세요.</string>
     <string name="load_failed">편집기를 열 수 없습니다. Mac의 연결 상태를 확인하고 다시 시도하세요.</string>
     <string name="update_webview">Android 시스템 WebView를 업데이트한 후 다시 연결하세요.</string>
+    <string name="update_unavailable">이 Mac에서 제공하는 Android 업데이트가 없습니다.</string>
+    <string name="update_current">이 기기에 같은 버전이나 더 새 버전이 설치되어 있습니다.</string>
+    <string name="update_downloading">Mac에서 업데이트를 받아 확인하는 중…</string>
+    <string name="update_failed">업데이트를 완료하지 못했습니다. Mac 연결과 업데이트 파일을 확인하고 다시 시도하세요.</string>
+    <string name="update_invalid">앱 정보나 서명이 일치하지 않아 설치를 중단했습니다. Mac에서 같은 서명 키로 만든 TabletControl APK를 사용하세요.</string>
+    <string name="update_source">TabletControl 업데이트 허용</string>
+    <string name="update_permission">업데이트를 설치하려면 설정에서 TabletControl의 ‘이 출처 허용’을 켜고 돌아오세요. Android가 설치 전에 다시 확인합니다. 설치 후에는 허용을 꺼도 됩니다.</string>
+    <string name="update_settings">설정 열기</string>
+    <string name="update_not_allowed">설치를 허용하지 않아 업데이트를 취소했습니다.</string>
     <string name="open_failed">파일을 열 수 없습니다.</string>
     <string name="too_many_files">파일은 한 번에 최대 20개까지 선택할 수 있습니다.</string>
     <string name="save_failed">PNG 파일을 저장할 수 없습니다.</string>

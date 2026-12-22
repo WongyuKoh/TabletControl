@@ -10,8 +10,10 @@ android {
         applicationId = "local.tabletcontrol.tablet"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = providers.gradleProperty("tabletVersionCode").get().toInt().also { require(it > 0) }
+        versionName = providers.gradleProperty("tabletVersionName").get().also {
+            require(it.matches(Regex("[A-Za-z0-9._+-]+")))
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
