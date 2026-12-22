@@ -17,13 +17,14 @@ internal val PackageInfo.code: Long get() = PackageInfoCompat.getLongVersionCode
 internal class ApkUpdate private constructor(
     private val packageName: String,
     val versionCode: Long,
-    private val versionName: String,
+    val versionName: String,
     private val size: Long,
     private val sha256: String,
 ) {
     companion object {
         private const val MAX_SIZE = 128L * 1024 * 1024
         private val digestFormat = Regex("[0-9a-f]{64}")
+        private val versionFormat = Regex("""[0-9]+(?:\.[0-9]+){1,3}""")
 
         fun parse(data: JsonObject, packageName: String): ApkUpdate? {
             fun field(key: String) = data[key]?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive
@@ -32,7 +33,8 @@ internal class ApkUpdate private constructor(
 
             if (text("packageName") != packageName) return null
             val code = number("versionCode")?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
-            val name = text("versionName")?.takeIf { it.isNotBlank() } ?: return null
+            // Only display the same bounded version format the Mac publishes.
+            val name = text("versionName")?.takeIf { it.length <= 32 && versionFormat.matches(it) } ?: return null
             val size = number("size")?.takeIf { it in 1..MAX_SIZE } ?: return null
             val digest = text("sha256")?.takeIf { digestFormat.matches(it) } ?: return null
             return ApkUpdate(packageName, code, name, size, digest)

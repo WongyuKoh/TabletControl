@@ -19,7 +19,7 @@ import org.junit.Test
 internal const val APP = "local.tabletcontrol.tablet"
 internal val apkBytes = ByteArray(70_000) { it.toByte() }
 private val digest = MessageDigest.getInstance("SHA-256").digest(apkBytes).toHexString()
-private val apkJson = """{"packageName":"$APP","versionCode":3,"versionName":"1.2","size":70000,"sha256":"$digest"}"""
+private val apkJson = """{"packageName":"$APP","versionCode":4,"versionName":"1.3","size":70000,"sha256":"$digest"}"""
 
 internal class UpdateMac : AutoCloseable {
     private val device = "d".repeat(43)
@@ -68,8 +68,10 @@ class ApkUpdateTest {
         for ((field, replacements) in listOf(
             APP to listOf("another.app"),
             "70000" to listOf("0", "-1", "134217729", "70000.1", "\"70000\"", "null"),
-            ":3," to listOf(":0,", ":-1,", ":\"3\",", ":2147483648,", ":3.5,", ":true,"),
-            "\"1.2\"" to listOf("1.2", "\"\"", "null"),
+            ":4," to listOf(":0,", ":-1,", ":\"4\",", ":2147483648,", ":4.5,", ":true,"),
+            "\"1.3\"" to listOf(
+                "1.3", "\"\"", "null", "\"1.3\\nFake prompt\"", "\"1.2.3.4.5\"", "\"1.${"3".repeat(31)}\"",
+            ),
             digest to listOf(digest.uppercase(), digest.dropLast(1), "g".repeat(64)),
         )) for (value in replacements) assertNull(value, parse(apkJson.replace(field, value)))
         assertNull(parse("{}"))

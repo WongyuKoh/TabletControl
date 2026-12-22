@@ -28,9 +28,10 @@
     <string name="update_unavailable">이 Mac에서 제공하는 Android 업데이트가 없습니다.</string>
     <string name="update_current">이 기기에 같은 버전이나 더 새 버전이 설치되어 있습니다.</string>
     <string name="update_downloading">Mac에서 업데이트를 받아 확인하는 중…</string>
-    <string name="update_confirm">TabletControl 업데이트를 받을까요?</string>
-    <string name="update_origin">연결한 Mac(%1$s)에서 설치 파일을 내려받습니다. 설치 전에 Android에서 다시 확인합니다.</string>
-    <string name="update_download">다운로드</string>
+    <string name="update_confirm">TabletControl 업데이트</string>
+    <string name="update_details">현재 버전  %1$s (%2$d)\n새 버전  %3$s (%4$d)\n\n연결한 Mac(%5$s)에서 설치 파일을 받아 확인합니다. Android에서 설치를 승인하면 앱이 닫힙니다.</string>
+    <string name="update_later">나중에</string>
+    <string name="update_install">업데이트</string>
     <string name="update_failed">업데이트를 완료하지 못했습니다. Mac 연결과 업데이트 파일을 확인하고 다시 시도하세요.</string>
     <string name="update_invalid">앱 정보나 서명이 일치하지 않아 설치를 중단했습니다. Mac에서 같은 서명 키로 만든 TabletControl APK를 사용하세요.</string>
     <string name="update_source">TabletControl 업데이트 허용</string>
