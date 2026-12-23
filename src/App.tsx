@@ -39,6 +39,8 @@ import {
   loadFile,
   label,
   layer,
+  extract,
+  clamp,
   preparePictures,
   exportPng,
   hasInk,
@@ -248,7 +250,8 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const [switching, setSwitching] = useState(false)
   // Keep one-shot URLs local to this tab, out of saved documents and shared boards.
   const captureUrls = useRef(new WeakMap<Doc['base'], string>())
-  const copiedLayer = useRef<Layer | undefined>(undefined)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [copiedLayer, setCopiedLayer] = useState<Layer>()
   const canWrite =
     link.session.enabled && !link.participant && (!link.session.autoPaste || !link.session.pasteTarget)
   const shortcut = link.host && !link.session.control && !link.sharing && link.shortcuts[0]
@@ -291,6 +294,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     }
     setHistory((prev) => record(prev, current, { merge }))
     setOriginal(false)
+    return true
   }
   function addLayer() {
     const empty = newLayer(doc.layers)
@@ -426,19 +430,56 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     layers.splice(i + n, 0, selected)
     commit({ ...doc, layers }, selected.id)
   }
-  function duplicate(source = selected) {
+  function copySelection(cut = false) {
+    if (region) {
+      if (cut) return notify('영역을 옮기려면 상자 안을 끌어주세요.')
+      if (!canvas.current) return
+      try {
+        // The marquee and handles are DOM overlays, outside the rendered pixels.
+        setCopiedLayer(extract(canvas.current, region, 'copy')[0])
+      } catch (error) {
+        return notify(reason(error))
+      }
+    } else {
+      if (!selected || !selectedObject) return
+      if (cut && selected.locked) return notify('잠긴 레이어는 잘라낼 수 없습니다.')
+      setCopiedLayer(
+        selectedText ? { ...selectedText, opacity: selectedText.opacity * selected.opacity } : selectedObject,
+      )
+      if (cut) removeSelection()
+    }
+    const subject = region ? '영역을' : selectedObject?.kind === 'text' ? '텍스트를' : '레이어를'
+    notify(subject + (cut ? ' 잘라냈습니다.' : ' 복사했습니다.'))
+  }
+  function duplicate(source = selected, point?: Pt) {
     if (!source) return
+    // Keep rotated copies in view. At an edge, offset a button paste back into the image.
+    const cos = Math.abs(Math.cos(source.angle)),
+      sin = Math.abs(Math.sin(source.angle))
+    function place(start: number, size: number, span: number, limit: number, target?: number) {
+      const center = start + size / 2
+      const desired = target ?? center + (center + 24 + span / 2 <= limit ? 24 : -24)
+      const inset = Math.min(span, limit) / 2
+      return clamp(desired, inset, limit - inset) - size / 2
+    }
     const l = transformLayer(source, {
       ...source,
       id: uid(),
-      x: source.x + 24,
-      y: source.y + 24,
+      x: place(source.x, source.w, source.w * cos + source.h * sin, doc.base.width, point?.[0]),
+      y: place(source.y, source.h, source.h * cos + source.w * sin, doc.base.height, point?.[1]),
       locked: false,
       hidden: false,
-      name: source.name + ' 복사',
+      name: source.name.slice(0, 509) + ' 복사',
     })
-    commit({ ...doc, layers: [...doc.layers, l] }, l.id)
+    if (!commit({ ...doc, layers: [...doc.layers, l] }, l.id)) return
     choose('select')
+    return l
+  }
+  function pasteSelection(point?: Pt) {
+    if (!copiedLayer) return
+    const placed = duplicate(copiedLayer, point)
+    // Repeated pastes start from the previous copy without accumulating name suffixes.
+    if (placed) setCopiedLayer({ ...placed, name: copiedLayer.name })
   }
   function remove(item = selected) {
     if (!item || item.locked) return
@@ -636,24 +677,13 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       const key = shortcutKey(e)
       if (e.metaKey || e.ctrlKey) {
         if (e.altKey) return
-        if (region && (key === 'x' || key === 'c')) {
+        if ((key === 'c' || key === 'x') && !e.shiftKey && (region || selectedObject) && !original) {
           e.preventDefault()
-          return notify('선택한 영역은 상자 안을 끌어 옮기거나 복사할 수 있습니다.')
+          return copySelection(key === 'x')
         }
-        if ((key === 'c' || key === 'x') && !e.shiftKey && selected && selectedObject && !original) {
+        if (key === 'v' && !e.shiftKey && copiedLayer && !original) {
           e.preventDefault()
-          if (key === 'x' && selected.locked) return notify('잠긴 레이어는 잘라낼 수 없습니다.')
-          copiedLayer.current = selectedObject
-          if (key === 'x') removeSelection()
-          notify(
-            (selectedText ? '텍스트를 ' : '레이어를 ') + (key === 'c' ? '복사했습니다.' : '잘라냈습니다.'),
-          )
-          return
-        }
-        if (key === 'v' && !e.shiftKey && copiedLayer.current && !original) {
-          e.preventDefault()
-          duplicate(copiedLayer.current)
-          return
+          return pasteSelection()
         }
         if (!['z', 'y', 'd', 's', 'o'].includes(key)) return
         e.preventDefault()
@@ -700,7 +730,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       }
     }
     function clearLayer() {
-      copiedLayer.current = undefined
+      setCopiedLayer(undefined)
     }
     window.addEventListener('copy', clearLayer)
     window.addEventListener('cut', clearLayer)
@@ -957,6 +987,13 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           choose={live ? (next) => void live.freeze(next) : choose}
         />
         <Board
+          canvas={canvas}
+          copySelection={() => copySelection()}
+          pasteSelection={
+            copiedLayer && !switching && !live && !original && !dialog && !guideOpen && !displayOpen
+              ? pasteSelection
+              : undefined
+          }
           live={live}
           eraserMode={eraserMode}
           eraserInk={{ ...defaults, ...palette.eraser }}

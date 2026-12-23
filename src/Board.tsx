@@ -12,6 +12,8 @@ import {
   RotateCw,
   Maximize2,
   SquareStack,
+  Copy,
+  ClipboardPaste,
   Trash2,
   X,
 } from 'lucide-react'
@@ -44,6 +46,9 @@ import {
 
 const frames = { web: Globe, phone: Smartphone, tablet: Tablet, desktop: Monitor, original: Scan }
 type Props = {
+  canvas: React.RefObject<HTMLCanvasElement | null>
+  copySelection: () => void
+  pasteSelection?: (point?: Pt) => void
   live?: Live
   switching?: boolean
   crop?: { area?: Rect; select: (area?: Rect) => void }
@@ -121,6 +126,9 @@ export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: 
   )
 }
 export function Board({
+  canvas,
+  copySelection,
+  pasteSelection,
   live,
   switching,
   crop,
@@ -159,8 +167,7 @@ export function Board({
   panelVisible,
 }: Props) {
   const panelLabel = panelVisible ? '패널 접기' : '패널 펼치기'
-  const canvas = useRef<HTMLCanvasElement>(null),
-    stage = useRef<HTMLDivElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const [view, setView] = useState(reset)
   const [bounds, setBounds] = useState({ width: 1, height: 1 })
   const [anchor, setAnchor] = useState<Pt>()
@@ -622,6 +629,8 @@ export function Board({
   const selectedArea =
     activeTool === 'region' && !original && !live && !marquee && !preview ? region.area : undefined
   const area = marquee ?? crop?.area ?? selectedArea
+  const target = selectedArea ?? (selectedVisible && !preview && !live ? active : undefined)
+  const subject = selectedArea ? '영역' : active?.kind === 'text' ? '텍스트' : '레이어'
   function actionPosition(r: Rect, angle?: number) {
     const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
     const y = bounds.height / 2 + view.y + headerHeight / 2 + (r.y + r.h / 2 - height / 2) * zoom
@@ -631,7 +640,7 @@ export function Board({
     // Float outside the clipped device frame, clear of the zoom controls even when panned.
     const bottomLimit = bounds.height - 122
     return {
-      left: clamp(center, 76, bounds.width - 76),
+      left: bounds.width < 324 ? bounds.width / 2 : clamp(center, 162, bounds.width - 162),
       top: clamp(below <= bottomLimit ? below : above, 8, bottomLimit),
     }
   }
@@ -742,35 +751,41 @@ export function Board({
             </div>
           </div>
         )}
-        {selectedArea && (
+        {target && (
           <div
             className="region-actions"
             role="group"
-            aria-label="선택 영역 작업"
-            style={actionPosition(selectedArea)}
+            aria-label={'선택 ' + subject + ' 작업'}
+            style={actionPosition(target, selectedArea ? undefined : active?.angle)}
           >
-            <Button label="선택 영역 삭제" icon={Trash2} disabled={region.disabled} onClick={region.remove}>
-              삭제
+            <Button label={'선택 ' + subject + ' 복사'} icon={Copy} onClick={copySelection}>
+              복사
+            </Button>
+            <Button
+              label="붙여넣기"
+              icon={ClipboardPaste}
+              disabled={!pasteSelection}
+              onClick={() => pasteSelection?.()}
+            >
+              붙여넣기
             </Button>
             <b />
-            <Button label="선택 취소" icon={X} onClick={() => region.select()} />
+            <Button
+              label={'선택 ' + subject + ' 삭제'}
+              className="delete"
+              icon={Trash2}
+              disabled={!!selectedArea && region.disabled}
+              onClick={selectedArea ? region.remove : removeSelected}
+            >
+              {selectedArea ? '삭제' : subject + ' 삭제'}
+            </Button>
+            {selectedArea && <Button label="선택 취소" icon={X} onClick={() => region.select()} />}
           </div>
         )}
         {anchor && !preview && (
           <div className="region-actions ruler-prompt">
             두 번째 점을 누르세요
             <Button label="측정 취소" icon={X} onClick={() => setAnchor(undefined)} />
-          </div>
-        )}
-        {selectedVisible && !preview && !live && (
-          <div className="region-actions" style={actionPosition(active, active.angle)}>
-            <Button
-              label={active.kind === 'text' ? '선택 텍스트 삭제' : '선택 레이어 삭제'}
-              icon={Trash2}
-              onClick={removeSelected}
-            >
-              {active.kind === 'text' ? '텍스트 삭제' : '레이어 삭제'}
-            </Button>
           </div>
         )}
       </div>

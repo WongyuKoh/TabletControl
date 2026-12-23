@@ -486,9 +486,19 @@ b {
 }
 .region-actions .action {
   gap: 6px;
-  color: #ffaaa5;
+  padding-inline: 9px;
+  font-size: 14px;
+}
+.region-actions b {
+  margin-inline: 2px;
 }
 .region-actions .action:not(:disabled):is(:active, :hover) {
+  background: #41424b;
+}
+.region-actions .action.delete {
+  color: #ffaaa5;
+}
+.region-actions .action.delete:not(:disabled):is(:active, :hover) {
   background: #55383d;
   color: #ffc7c2;
 }
