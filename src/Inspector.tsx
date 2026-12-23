@@ -45,6 +45,7 @@ import {
 import { measure, type Axis } from './ruler'
 import { Button, Slider, Switch } from './controls'
 import { hasOutline, LineOptions, previewBackground } from './LineOptions'
+import './color-picker.css'
 
 const palette = ['#ff535e', '#ff913f', '#ffd249', '#58d68e', '#4ab9ff', '#9874ff', '#ffffff', '#141419']
 const icons: Record<Tool, LucideIcon> = {
@@ -71,12 +72,12 @@ const groups: Tool[][] = [
   ['arrow', 'line', 'rect', 'ellipse', 'text'],
   ['bucket', 'picker', 'mosaic', 'image'],
 ]
+const pasteTip = '‘복사’를 누른 뒤 붙여넣을 곳을 길게 누르세요.'
 const tips: Partial<Record<Tool, string>> = {
-  select: '표시를 끌어 옮기세요. 글자를 누르면 텍스트만 선택되고 빈 곳을 누르면 선택이 풀립니다.',
+  select: '표시를 눌러 선택하거나 끌어 옮기세요. ' + pasteTip,
   text: '글자를 넣을 곳을 한 번 누른 뒤 입력하세요.',
   ruler: '두 점을 차례로 누르거나 드래그하세요. 측정할 때마다 레이어가 추가됩니다.',
-  region:
-    '드래그해 영역을 고르세요. 휴지통을 누르면 선택한 레이어에서 상자 안만 지워집니다. 상자 안을 끌면 옮길 수 있습니다.',
+  region: '드래그해 영역을 고르세요. 상자 안을 끌면 옮길 수 있습니다. ' + pasteTip,
   hand: '화면을 끌어 이동하거나 두 손가락으로 확대하세요.',
   picker: '화면을 눌러 사용할 색상을 가져오세요.',
   mosaic: '가릴 부분을 사각형으로 지정하세요.',
@@ -224,7 +225,12 @@ function LayerPreview({ item }: { item: Layer }) {
   if (item.items?.length === 0) return <span className="mini empty" aria-hidden />
   return <canvas ref={ref} className="mini" width={114} height={90} aria-hidden />
 }
-function PaletteControl({ color, setColor }: { color: string; setColor: (c: string) => void }) {
+function PaletteControl({
+  color,
+  setColor,
+  picking = false,
+  onPickColor,
+}: { color: string; setColor: (c: string) => void } & Pick<Props, 'picking' | 'onPickColor'>) {
   return (
     <div className="colors">
       <div className="row">
@@ -240,7 +246,15 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
             onChange={(e) => setColor(e.target.value)}
           />
         </label>
+        {onPickColor && (
+          <Button label="화면에서 색상 선택" icon={Pipette} active={picking} onClick={onPickColor} />
+        )}
       </div>
+      {onPickColor && picking && (
+        <p className="tip" role="status">
+          원하는 색을 누르세요. 스포이트를 다시 누르면 취소됩니다.
+        </p>
+      )}
       <div className="swatches">
         {palette.map((c) => (
           <button
@@ -290,6 +304,8 @@ type Props = {
   eraserMode: EraserMode
   ink: Ink
   change: (i: Partial<Ink>) => void
+  picking?: boolean
+  onPickColor?: () => void
   doc: Doc
   selected?: Layer
   select: (l: Layer) => void
@@ -312,6 +328,8 @@ export function Inspector({
   eraserMode,
   ink,
   change,
+  picking,
+  onPickColor,
   doc,
   selected: l,
   selectedObject: focus,
@@ -338,6 +356,7 @@ export function Inspector({
   const brush = tool === 'pen' || tool === 'marker',
     shape = tool === 'rect' || tool === 'ellipse'
   const colors = !['hand', 'ruler', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
+  const colorPicker = { picking, onPickColor: tool === 'picker' ? undefined : onPickColor }
   const size = (colors && !['picker', 'bucket'].includes(tool)) || tool === 'eraser'
   const max = tool === 'text' ? 200 : tool === 'eraser' ? 160 : 80
   const line = rulerPreview ?? (focus?.kind === 'ruler' ? focus : undefined)
@@ -407,7 +426,9 @@ export function Inspector({
                   {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
                 </Button>
               ))}
-              {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
+              {color && (
+                <PaletteControl color={color} setColor={(color) => patch({ color })} {...colorPicker} />
+              )}
               {mark && (outline || mark.kind === 'text' || mark.kind === 'pen' || mark.kind === 'marker') && (
                 <Slider
                   key={mark.id}
@@ -430,7 +451,9 @@ export function Inspector({
               />
             </>
           )}
-        {colors && <PaletteControl color={ink.color} setColor={(color) => change({ color })} />}
+        {colors && (
+          <PaletteControl color={ink.color} setColor={(color) => change({ color })} {...colorPicker} />
+        )}
         {size && (
           <Slider
             key={tool}
