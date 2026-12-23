@@ -150,6 +150,13 @@ export function Slider({
     </div>
   )
 }
+
+// A touch can stay captured by its original target even after moving into the dialog.
+function outsideDialog(e: React.PointerEvent<HTMLDialogElement>) {
+  const { left, top, right, bottom } = e.currentTarget.getBoundingClientRect()
+  return e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom
+}
+
 export function Modal({
   title,
   close,
@@ -162,12 +169,20 @@ export function Modal({
   action?: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const press = useRef<'backdrop' | 'inside' | undefined>(undefined)
+  const press = useRef<{ id: number; outside: boolean } | undefined>(undefined)
+  const dismissTimer = useRef<number | undefined>(undefined)
+  function cancelDismiss() {
+    window.clearTimeout(dismissTimer.current)
+    dismissTimer.current = undefined
+  }
   useLayoutEffect(() => {
     const node = ref.current!
     node.showModal()
     node.querySelector<HTMLElement>('[data-initial-focus]')?.focus({ preventScroll: true })
-    return () => node.close()
+    return () => {
+      cancelDismiss()
+      node.close()
+    }
   }, [])
   return (
     <dialog
@@ -175,7 +190,22 @@ export function Modal({
       aria-label={title}
       onCancel={close}
       onPointerDownCapture={(e) => {
-        press.current = e.target === e.currentTarget ? 'backdrop' : 'inside'
+        cancelDismiss()
+        const outside = outsideDialog(e)
+        if (outside) e.preventDefault()
+        press.current = { id: e.pointerId, outside }
+      }}
+      onPointerUpCapture={(e) => {
+        if (!press.current?.outside || press.current.id !== e.pointerId) return
+        press.current = undefined
+        const eraserTip = e.pointerType === 'pen' && e.button === 5
+        if ((e.button !== 0 && !eraserTip) || !outsideDialog(e)) return
+        // Keep the backdrop in place for the compatibility click so it can't hit
+        // the canvas underneath. Some pen inputs end without sending that click.
+        dismissTimer.current = window.setTimeout(() => {
+          dismissTimer.current = undefined
+          close()
+        }, 120)
       }}
       onPointerCancel={() => {
         press.current = undefined
@@ -186,13 +216,15 @@ export function Modal({
         if (!press.current) e.preventDefault()
       }}
       onClickCapture={(e) => {
-        if (!press.current && e.detail) {
-          e.preventDefault()
-          e.stopPropagation()
+        if (dismissTimer.current === undefined && (press.current || !e.detail)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (dismissTimer.current !== undefined) {
+          cancelDismiss()
+          close()
         }
       }}
-      onClick={(e) => {
-        if (press.current === 'backdrop' && e.target === e.currentTarget) close()
+      onClick={() => {
         press.current = undefined
       }}
     >

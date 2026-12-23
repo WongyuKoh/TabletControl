@@ -416,3 +416,69 @@ test('새 창의 닫기 버튼이 나타날 자리를 탭해도 입력창이 유
   await close.tap()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+
+test('클릭 이벤트가 없는 펜 입력으로도 모달 밖을 눌렀다 떼면 닫힌다', async ({ page }) => {
+  const { canvas } = await board(page)
+  await tool(page, '텍스트').tap()
+  await canvas.tap({ position: { x: 40, y: 60 } })
+  const dialog = page.getByRole('dialog', { name: '텍스트 추가' })
+  const text = page.getByLabel('텍스트 내용')
+  await expect(text).toBeFocused()
+  await text.fill('입력 중')
+  const pen = (type: string, pointerId = 77) =>
+    dialog.dispatchEvent(type, {
+      pointerType: 'pen',
+      pointerId,
+      isPrimary: true,
+      button: 0,
+      buttons: type === 'pointerdown' ? 1 : 0,
+      clientX: 12,
+      clientY: 180,
+    })
+  await pen('pointerup')
+  await pen('pointerdown')
+  await pen('pointercancel')
+  await pen('pointerup')
+  await expect(text).toHaveValue('입력 중')
+  await pen('pointerdown')
+  await pen('pointerup', 78)
+  await expect(text).toHaveValue('입력 중')
+  await pen('pointerup')
+  await expect(dialog).toHaveCount(0)
+  await expect(layers(page)).toHaveCount(2)
+})
+
+test('창 안을 누르거나 경계를 넘어 드래그하면 유지되고 바깥 탭은 뒤의 도구를 실행하지 않는다', async ({
+  page,
+}) => {
+  await board(page)
+  const dialog = page.getByRole('dialog', { name: '화면 가져오기' })
+  const arrow = tool(page, '화살표')
+  const point = (await arrow.boundingBox())!
+  const x = point.x + point.width / 2,
+    y = point.y + point.height / 2
+  await button(page, '파일 메뉴').tap()
+  await dialog.locator('h2').tap()
+  const bounds = (await dialog.boundingBox())!
+  await page.mouse.move(bounds.x + 24, bounds.y + 26)
+  await page.mouse.down()
+  await page.mouse.move(x, y, { steps: 5 })
+  await page.mouse.up()
+  await expect(dialog).toBeVisible()
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + 24, bounds.y + 26, { steps: 5 })
+  await page.mouse.up()
+  await expect(dialog).toBeVisible()
+  await page.touchscreen.tap(x, y)
+  await expect(dialog).toHaveCount(0)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, '파일 메뉴').click()
+  await dialog.getByRole('button', { name: '연결 가이드' }).click()
+  await expect(page.getByRole('dialog', { name: '연결 가이드' })).toBeVisible()
+  await page.mouse.click(x, y)
+  await expect(page.getByRole('dialog', { name: '연결 가이드' })).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await page.mouse.click(x, y)
+  await expect(dialog).toHaveCount(0)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+})
