@@ -176,6 +176,8 @@ export function Board({
   const [pendingLayers, setPendingLayers] = useState<Layer[]>()
   const draft = useRef<Layer | undefined>(undefined)
   const gesture = useRef<Gesture | undefined>(undefined)
+  const hold = useRef<number | undefined>(undefined)
+  const [pasteAt, setPasteAt] = useState<Pt>()
   const hovering = useRef<number | undefined>(undefined)
   const touches = useRef(new Map<number, Pt>())
   const pinch = useRef<{ center: Pt; len: number; initial: View } | undefined>(undefined)
@@ -242,7 +244,12 @@ export function Board({
       window.removeEventListener('blur', blur)
     }
   }, [!!live])
+  function stopHold() {
+    window.clearTimeout(hold.current)
+    hold.current = undefined
+  }
   function cancel() {
+    stopHold()
     hovering.current = undefined
     setPenErasing(false)
     gesture.current = undefined
@@ -253,6 +260,7 @@ export function Board({
   }
   function resetPointers() {
     cancel()
+    setPasteAt(undefined)
     touches.current.clear()
     pinch.current = undefined
   }
@@ -266,6 +274,27 @@ export function Board({
     resetPointers()
     setAnchor(undefined)
   }, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
+  useLayoutEffect(() => {
+    setPasteAt(undefined)
+    return stopHold
+  }, [!!pasteSelection, view, bounds])
+  useEffect(() => {
+    if (!pasteAt) return
+    function dismiss(e: PointerEvent) {
+      if (!(e.target as Element).closest('.paste-menu')) setPasteAt(undefined)
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      setPasteAt(undefined)
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    window.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      window.removeEventListener('keydown', escape, true)
+    }
+  }, [pasteAt])
   useEffect(() => {
     function cancelMeasurement(e: KeyboardEvent) {
       if ((!anchor && gesture.current?.mode !== 'ruler') || document.querySelector('dialog[open]')) return
@@ -365,6 +394,25 @@ export function Board({
     let parent: Layer | undefined
     let background = false
     const contact = { id: e.pointerId, origin, points: [], initial: view }
+    if (
+      pasteSelection &&
+      !space &&
+      !erasing &&
+      e.button === 0 &&
+      (mode === 'select' || mode === 'region' || mode === 'hand') &&
+      !(e.target as Element).closest('[data-handle]:not([data-handle="drag"])') &&
+      x >= 0 &&
+      y >= 0 &&
+      x < width &&
+      y < height
+    ) {
+      stopHold()
+      hold.current = window.setTimeout(() => {
+        // Consume the contact so releasing it cannot move or deselect the source.
+        cancel()
+        setPasteAt(start)
+      }, 500)
+    }
     if (mode === 'crop') {
       crop?.select()
     } else if (mode === 'select') {
@@ -460,6 +508,10 @@ export function Board({
     if (!g || g.id !== e.pointerId) return
     const { mode, start, origin, initial } = g
     const screen = stagePoint(e)
+    if (hold.current !== undefined) {
+      if (e.type === 'pointermove' && distance(origin, screen) <= 7 && !eraserHeld(e)) return
+      stopHold()
+    }
     if (mode === 'hand') {
       setView({ ...initial, x: initial.x + screen[0] - origin[0], y: initial.y + screen[1] - origin[1] })
       return
@@ -631,6 +683,14 @@ export function Board({
   const area = marquee ?? crop?.area ?? selectedArea
   const target = selectedArea ?? (selectedVisible && !preview && !live ? active : undefined)
   const subject = selectedArea ? '영역' : active?.kind === 'text' ? '텍스트' : '레이어'
+  function pointPosition([x, y]: Pt) {
+    const cx = bounds.width / 2 + view.x + (x - width / 2) * zoom
+    const cy = bounds.height / 2 + view.y + headerHeight / 2 + (y - height / 2) * zoom
+    return {
+      left: clamp(cx, 78, bounds.width - 78),
+      top: clamp(cy >= 86 ? cy - 78 : cy + 24, 6, bounds.height - 122),
+    }
+  }
   function actionPosition(r: Rect, angle?: number) {
     const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
     const y = bounds.height / 2 + view.y + headerHeight / 2 + (r.y + r.h / 2 - height / 2) * zoom
@@ -751,36 +811,51 @@ export function Board({
             </div>
           </div>
         )}
-        {target && (
-          <div
-            className="region-actions"
-            role="group"
-            aria-label={'선택 ' + subject + ' 작업'}
-            style={actionPosition(target, selectedArea ? undefined : active?.angle)}
-          >
-            <Button label={'선택 ' + subject + ' 복사'} icon={Copy} onClick={copySelection}>
-              복사
-            </Button>
+        {pasteAt && pasteSelection ? (
+          <div className="region-actions paste-menu" style={pointPosition(pasteAt)}>
             <Button
-              label="붙여넣기"
+              label="여기에 붙여넣기"
               icon={ClipboardPaste}
-              disabled={!pasteSelection}
-              onClick={() => pasteSelection?.()}
+              onClick={() => {
+                setPasteAt(undefined)
+                pasteSelection(pasteAt)
+              }}
             >
               붙여넣기
             </Button>
-            <b />
-            <Button
-              label={'선택 ' + subject + ' 삭제'}
-              className="delete"
-              icon={Trash2}
-              disabled={!!selectedArea && region.disabled}
-              onClick={selectedArea ? region.remove : removeSelected}
-            >
-              {selectedArea ? '삭제' : subject + ' 삭제'}
-            </Button>
-            {selectedArea && <Button label="선택 취소" icon={X} onClick={() => region.select()} />}
           </div>
+        ) : (
+          target && (
+            <div
+              className="region-actions"
+              role="group"
+              aria-label={'선택 ' + subject + ' 작업'}
+              style={actionPosition(target, selectedArea ? undefined : active?.angle)}
+            >
+              <Button label={'선택 ' + subject + ' 복사'} icon={Copy} onClick={copySelection}>
+                복사
+              </Button>
+              <Button
+                label="붙여넣기"
+                icon={ClipboardPaste}
+                disabled={!pasteSelection}
+                onClick={() => pasteSelection?.()}
+              >
+                붙여넣기
+              </Button>
+              <b />
+              <Button
+                label={'선택 ' + subject + ' 삭제'}
+                className="delete"
+                icon={Trash2}
+                disabled={!!selectedArea && region.disabled}
+                onClick={selectedArea ? region.remove : removeSelected}
+              >
+                {selectedArea ? '삭제' : subject + ' 삭제'}
+              </Button>
+              {selectedArea && <Button label="선택 취소" icon={X} onClick={() => region.select()} />}
+            </div>
+          )
         )}
         {anchor && !preview && (
           <div className="region-actions ruler-prompt">
@@ -816,6 +891,14 @@ export function Board({
           <Button label="확대" icon={Plus} onClick={() => magnify(1.2)} />
           <b />
           <Button label="화면에 맞추기" icon={ScanLine} onClick={() => setView(reset)} />
+          {pasteSelection && !target && !pasteAt && !preview && !marquee && (
+            <>
+              <b />
+              <Button label="붙여넣기" icon={ClipboardPaste} onClick={() => pasteSelection()}>
+                <span>붙여넣기</span>
+              </Button>
+            </>
+          )}
         </div>
         <Button icon={SquareStack} label={panelLabel} active={!panelVisible} onClick={togglePanel}>
           <span>{panelLabel}</span>
