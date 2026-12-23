@@ -12,7 +12,7 @@ npm run tablet:android
 
 단위 테스트가 통과하면 디버그 APK가 `release/TabletControl.apk`에 생성됩니다. 앱 ID는 `local.tabletcontrol.tablet`입니다. 첫 빌드에는 인터넷 연결이 필요합니다.
 
-기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=3`, `tabletVersionName=1.2`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=4 -PtabletVersionName=1.3`으로 일시적으로 덮어쓸 수 있습니다.
+기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=4`, `tabletVersionName=1.3`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=5 -PtabletVersionName=1.4`로 일시적으로 덮어쓸 수 있습니다.
 
 ## Mac에서 앱 업데이트
 
