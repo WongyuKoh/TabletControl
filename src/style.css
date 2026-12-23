@@ -506,6 +506,38 @@ b {
   width: 18px;
   height: 18px;
 }
+.region-actions .paste:not(:disabled),
+.paste-menu button,
+.zoom .paste {
+  color: #d1c3ff;
+}
+.color-sample {
+  padding: 8px 12px 8px 8px;
+  gap: 9px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  pointer-events: none;
+}
+.color-sample i {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #ffffff65;
+}
+@media (max-width: 540px) {
+  .region-actions .action {
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .zoom .paste span {
+    display: none;
+  }
+  .zoom .paste {
+    padding-inline: 6px;
+  }
+}
 .ruler-prompt {
   left: 50%;
   bottom: 62px;
@@ -564,20 +596,35 @@ b {
   position: absolute;
   display: grid;
   place-items: center;
+}
+.selection i {
+  width: clamp(14px, 60%, 32px);
+  height: clamp(14px, 60%, 32px);
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  cursor: nwse-resize;
+}
+.selection i::after,
+.selection span {
   background: #fff;
-  width: 9px;
-  height: 9px;
   border: 1.5px solid #8964ff;
-  left: -5px;
-  top: -5px;
 }
-.selection i:nth-child(2) {
-  left: auto;
-  right: -5px;
+.selection i::after {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
 }
-.selection i:nth-child(3) {
-  top: auto;
-  bottom: -5px;
+.selection [data-corner$='e'] {
+  left: 100%;
+}
+.selection [data-corner^='s'] {
+  top: 100%;
+}
+.selection [data-corner='ne'],
+.selection [data-corner='sw'] {
+  cursor: nesw-resize;
 }
 .selection span {
   border-radius: 50%;
@@ -591,10 +638,8 @@ b {
   top: -34px;
 }
 .selection .scale {
-  top: auto;
-  bottom: -16px;
-  left: auto;
-  right: -16px;
+  bottom: -15px;
+  right: -48px;
   cursor: nwse-resize;
 }
 .viewbar,

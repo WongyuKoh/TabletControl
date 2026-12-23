@@ -77,10 +77,10 @@ export function drawRuler(ctx: CanvasRenderingContext2D, l: Layer, bounds: Bound
     ctx.lineTo(cx + tx, cy + ty)
   }
   ctx.strokeStyle = '#ffffff'
-  ctx.lineWidth = size * 0.23
+  ctx.lineWidth = size * 0.115
   ctx.stroke()
   ctx.strokeStyle = l.color
-  ctx.lineWidth = size * 0.13
+  ctx.lineWidth = size * 0.065
   ctx.stroke()
   ctx.beginPath()
   ctx.roundRect(x, y, w, h, size * 0.36)

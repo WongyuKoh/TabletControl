@@ -318,3 +318,197 @@ test('Mac에서 선택한 레이어만 되돌리면 태블릿의 다른 레이�
   await btn('기기 연결').click()
   await btn('연결 해제').click()
 })
+
+test('복사 버튼으로 선택 영역을 보관하고 확대한 화면에서 길게 누른 위치에 한 번만 붙인다', async ({
+  page,
+}) => {
+  const { btn, layers, drag, pixels } = await blank(page, guest)
+  await drag(0.3, 0.25, 0.3, 0.75)
+  await btn('영역 선택').tap()
+  await drag(0.2, 0.4, 0.4, 0.6)
+  await expect(btn('붙여넣기')).toBeDisabled()
+  await btn('선택 영역 복사').tap()
+  await expect(layers).toHaveCount(1)
+  await expect(btn('붙여넣기')).toBeEnabled()
+  await btn('확대').tap()
+  const canvas = page.locator('.art canvas')
+  const r = (await canvas.boundingBox())!
+  const menu = btn('여기에 붙여넣기')
+  await page.mouse.move(r.x + 0.7 * r.width, r.y + 0.5 * r.height)
+  await page.mouse.down()
+  await page.mouse.move(r.x + 0.7 * r.width + 4, r.y + 0.5 * r.height)
+  await expect(menu).toBeInViewport({ ratio: 1 })
+  await page.mouse.up()
+  await expect(menu).toBeVisible()
+  await expect(layers).toHaveCount(1)
+  await menu.tap()
+  await expect(layers).toHaveCount(2)
+  await expect(menu).toHaveCount(0)
+  expect(await pixels('vertical', 0.3)).toEqual([red, red, red, red, red])
+  expect(await pixels('vertical', 0.7)).toEqual([white, red, red, red, white])
+  await btn('실행 취소').tap()
+  expect(await pixels('vertical', 0.7)).toEqual([white, white, white, white, white])
+  await btn('다시 실행').tap()
+  expect(await pixels('vertical', 0.7)).toEqual([white, red, red, red, white])
+})
+
+test('레이어 복사 후 선택을 풀어도 버튼과 단축키로 각각 붙여넣고 원본과 따로 편집한다', async ({ page }) => {
+  const { btn, layers, drag, pixels } = await blank(page, url)
+  await drag(0.3, 0.25, 0.3, 0.75)
+  await btn('선택 · 이동').tap()
+  await btn('선택 레이어 복사').tap()
+  await page.keyboard.press('Escape')
+  await expect(btn('선택 레이어 복사')).toHaveCount(0)
+  await btn('붙여넣기').tap()
+  await expect(layers).toHaveCount(2)
+  await btn('#4ab9ff').tap()
+  expect(await pixels('vertical', 0.3)).toEqual([red, red, red, red, red])
+  await page.keyboard.press('Control+v')
+  await expect(layers).toHaveCount(3)
+  await expect(btn('#ff535e')).toHaveAttribute('aria-pressed', 'true')
+  await btn('실행 취소').tap()
+  await expect(layers).toHaveCount(2)
+  await btn('텍스트').tap()
+  await page.locator('.art canvas').tap()
+  await page.getByLabel('텍스트 내용').fill('복사할 글자')
+  await btn('텍스트 적용').tap()
+  await btn('선택 텍스트 복사').tap()
+  await btn('붙여넣기').tap()
+  await btn('텍스트 수정').tap()
+  await expect(page.getByLabel('텍스트 내용')).toHaveValue('복사할 글자')
+  await page.getByLabel('텍스트 내용').fill('새 글자')
+  await btn('텍스트 적용').tap()
+  await expect(layers).toHaveCount(4)
+  await expect(btn('복사할 글자 선택')).toBeVisible()
+  await expect(btn('새 글자 선택')).toBeVisible()
+})
+
+test('길게 누르기는 손가락을 떼도 유지되고 두 손가락 확대와 드래그에서는 사라진다 @cdp', async ({ page }) => {
+  const { btn, drag, layers } = await blank(page, url)
+  await drag(0.4, 0.25, 0.4, 0.75)
+  await btn('영역 선택').tap()
+  await drag(0.25, 0.28, 0.55, 0.72)
+  await page.keyboard.press('Control+c')
+  const cdp = await page.context().newCDPSession(page)
+  const box = (await page.locator('.art canvas').boundingBox())!
+  const point = { x: box.x + box.width * 0.95, y: box.y + box.height * 0.23 }
+  const menu = btn('여기에 붙여넣기')
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+  await expect(menu).toBeInViewport({ ratio: 1 })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect(menu).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(btn('선택 영역 복사')).toBeVisible()
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [point, { ...point, x: point.x - 100 }],
+  })
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchMove',
+    touchPoints: [point, { ...point, x: point.x - 140 }],
+  })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect(page.locator('.number')).not.toHaveText('100%')
+  await page.waitForTimeout(580)
+  await expect(menu).toBeHidden()
+  await expect(layers).toHaveCount(1)
+  await btn('화면에 맞추기').click()
+  await drag(0.73, 0.25, 0.94, 0.7)
+  await expect(btn('선택 영역 복사')).toBeInViewport({ ratio: 1 })
+  await btn('붙여넣기').tap()
+  await expect(layers).toHaveCount(2)
+})
+
+test('스포이트를 누른 채 움직이면 보이는 색을 미리 보고 놓은 곳의 색을 도구와 선택 항목에 적용한다', async ({
+  page,
+}) => {
+  const { btn, layers, drag } = await blank(page, url)
+  await btn('#4ab9ff').tap()
+  await drag(0.25, 0.22, 0.25, 0.75)
+  const canvas = page.locator('.art canvas')
+  const r = (await canvas.boundingBox())!
+  const picker = btn('화면에서 색상 선택')
+  await btn('화살표').tap()
+  await picker.tap()
+  await page.mouse.move(r.x + r.width * 0.6, r.y + r.height * 0.5)
+  await page.mouse.down()
+  await expect(page.locator('.color-sample')).toHaveText('#FFFFFF')
+  await page.mouse.move(r.x + r.width * 0.25, r.y + r.height * 0.5)
+  await expect(page.locator('.color-sample')).toHaveText('#4AB9FF')
+  await page.mouse.up()
+  await expect(btn('화살표')).toHaveAttribute('aria-pressed', 'true')
+  await expect(btn('#4ab9ff')).toHaveAttribute('aria-pressed', 'true')
+  await expect(layers).toHaveCount(1)
+  await drag(0.45, 0.25, 0.75, 0.75)
+  await btn('선택 · 이동').tap()
+  await picker.tap()
+  await page.touchscreen.tap(r.x + r.width * 0.82, r.y + r.height * 0.25)
+  await expect(btn('#ffffff')).toHaveAttribute('aria-pressed', 'true')
+  await expect(layers).toHaveCount(2)
+  await btn('실행 취소').tap()
+  await expect(btn('#4ab9ff')).toHaveAttribute('aria-pressed', 'true')
+  await btn('펜').tap()
+  await btn('스포이트').tap()
+  await page.keyboard.press('Escape')
+  await expect(btn('펜')).toHaveAttribute('aria-pressed', 'true')
+  await expect(btn('#4ab9ff')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('네 모서리에서 반대쪽을 고정해 비율대로 확대하고 회전 후에도 같은 방식으로 줄인다', async ({ page }) => {
+  const { btn, drag, layers } = await blank(page, url)
+  await btn('사각형').tap()
+  await drag(0.36, 0.36, 0.62, 0.6)
+  await btn('선택 · 이동').tap()
+  const selection = page.locator('.selection')
+  async function center(selector: string) {
+    const box = (await selection.locator(selector).boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const corner = (key: string) => center('[data-corner="' + key + '"]')
+  async function resize(key: string, opposite: string, ratio: number) {
+    const from = await corner(key),
+      fixed = await corner(opposite)
+    const x = fixed.x + (from.x - fixed.x) * ratio,
+      y = fixed.y + (from.y - fixed.y) * ratio
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(x, y, { steps: 6 })
+    await page.mouse.up()
+    const after = await corner(opposite),
+      moved = await corner(key)
+    expect(Math.hypot(fixed.x - after.x, fixed.y - after.y)).toBeLessThan(2)
+    expect(Math.hypot(x - moved.x, y - moved.y)).toBeLessThan(3)
+    await expect(layers).toHaveCount(1)
+  }
+  const initial = (await selection.boundingBox())!
+  for (const [key, other] of [
+    ['nw', 'se'],
+    ['ne', 'sw'],
+    ['sw', 'ne'],
+    ['se', 'nw'],
+  ]) {
+    await resize(key, other, 1.25)
+    const box = (await selection.boundingBox())!
+    expect(box.width / box.height).toBeCloseTo(initial.width / initial.height, 1)
+    await btn('실행 취소').tap()
+    expect((await selection.boundingBox())!.width).toBeCloseTo(initial.width, 0)
+  }
+  const turn = await center('.rotate')
+  await page.mouse.move(turn.x, turn.y)
+  await page.mouse.down()
+  await page.mouse.move(turn.x + 60, turn.y + 26, { steps: 5 })
+  await page.mouse.up()
+  await resize('ne', 'sw', 0.72)
+  const handle = await center('.scale')
+  const before = (await selection.boundingBox())!
+  await page.mouse.move(handle.x, handle.y)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + 22, handle.y + 28, { steps: 5 })
+  await page.mouse.up()
+  const after = (await selection.boundingBox())!
+  expect(after.width).toBeGreaterThan(before.width)
+  expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 0)
+  expect(after.y + after.height / 2).toBeCloseTo(before.y + before.height / 2, 0)
+})

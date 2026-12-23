@@ -20,7 +20,7 @@ import {
 import { type Device, devices } from './example'
 import type { Live } from './Live'
 import { Button } from './controls'
-import { activeId, addMark, replaceItem, transformLayer } from './layers'
+import { activeId, addMark, replaceItem, scaleFromCorner, separateLayer, transformLayer } from './layers'
 import { constrain, measure, pixelPoint, type Axis } from './ruler'
 import {
   clamp,
@@ -93,8 +93,8 @@ type Gesture = {
   origin: Pt
   points: Pt[]
   layers?: Layer[]
-  eraserButton?: number
   item?: Layer
+  corner?: string
   parent?: Layer
   background?: boolean
   targetId?: string
@@ -178,6 +178,8 @@ export function Board({
   const gesture = useRef<Gesture | undefined>(undefined)
   const hold = useRef<number | undefined>(undefined)
   const [pasteAt, setPasteAt] = useState<Pt>()
+  const [sample, setSample] = useState<{ point: Pt; color: string }>()
+  const nativeButton = useRef(false)
   const hovering = useRef<number | undefined>(undefined)
   const touches = useRef(new Map<number, Pt>())
   const pinch = useRef<{ center: Pt; len: number; initial: View } | undefined>(undefined)
@@ -250,6 +252,8 @@ export function Board({
   }
   function cancel() {
     stopHold()
+    setSample(undefined)
+    nativeButton.current = false
     hovering.current = undefined
     setPenErasing(false)
     gesture.current = undefined
@@ -274,6 +278,20 @@ export function Board({
     resetPointers()
     setAnchor(undefined)
   }, [tool, penOnly, eraserMode, doc, original, !!live, device, !!crop])
+  useEffect(() => {
+    if (live || crop || original || switching || space || tool === 'ruler') return
+    // Android WebView can omit the barrel button from hover pointer events.
+    function penButton(event: Event) {
+      nativeButton.current = (event as CustomEvent).detail === true
+      if (!gesture.current) setPenErasing(nativeButton.current)
+    }
+    window.addEventListener('tabletcontrol:pen-button', penButton)
+    return () => {
+      window.removeEventListener('tabletcontrol:pen-button', penButton)
+      nativeButton.current = false
+      if (!gesture.current) setPenErasing(false)
+    }
+  }, [!!live, !!crop, original, switching, space, tool])
   useLayoutEffect(() => {
     setPasteAt(undefined)
     return stopHold
@@ -349,7 +367,8 @@ export function Board({
   function begin(e: PE) {
     const pen = !live && !crop && tool !== 'ruler' && e.pointerType === 'pen'
     const fromHover = hovering.current === e.pointerId && e.button !== 2
-    const erasing = pen && (e.button === 2 || e.button === 5 || eraserHeld(e) || fromHover)
+    const erasing =
+      pen && (e.button === 2 || e.button === 5 || eraserHeld(e) || fromHover || nativeButton.current)
     if (e.button !== 0 && e.button !== 1 && !erasing) return
     if (switching || (e.target as Element).closest('button, .region-actions, .viewbar, .waiting, input'))
       return
@@ -385,38 +404,22 @@ export function Board({
     const start = local(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure : 0.5)
     const [x, y] = start
     let mode: Gesture['mode'] =
-      space || original || e.button === 1 || (penOnly && e.pointerType === 'touch')
+      space || original || e.button === 1 || (penOnly && e.pointerType === 'touch' && activeTool !== 'picker')
         ? 'hand'
         : erasing
           ? 'eraser'
           : activeTool
     let item: Layer | undefined
+    let corner: string | undefined
     let parent: Layer | undefined
     let background = false
     const contact = { id: e.pointerId, origin, points: [], initial: view }
-    if (
-      pasteSelection &&
-      !space &&
-      !erasing &&
-      e.button === 0 &&
-      (mode === 'select' || mode === 'region' || mode === 'hand') &&
-      !(e.target as Element).closest('[data-handle]:not([data-handle="drag"])') &&
-      x >= 0 &&
-      y >= 0 &&
-      x < width &&
-      y < height
-    ) {
-      stopHold()
-      hold.current = window.setTimeout(() => {
-        // Consume the contact so releasing it cannot move or deselect the source.
-        cancel()
-        setPasteAt(start)
-      }, 500)
-    }
     if (mode === 'crop') {
       crop?.select()
     } else if (mode === 'select') {
-      const handle = (e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle
+      const grip = (e.target as Element).closest<HTMLElement>('[data-handle]')
+      const handle = grip?.dataset.handle
+      corner = grip?.dataset.corner
       const inside = x >= 0 && y >= 0 && x <= width && y <= height
       const onCanvas = !handle || handle === 'drag'
       const picked = inside && onCanvas ? pickLayer(doc.layers, start, doc.base) : undefined
@@ -447,13 +450,18 @@ export function Board({
       return
     }
     if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) mode = 'moveRegion'
-    if (mode === 'picker') return pick(pixel(canvas.current!, x, y))
+    if (mode === 'picker') {
+      gesture.current = { ...contact, mode, start }
+      setSample({ point: start, color: pixel(canvas.current!, x, y) })
+      return
+    }
     if (
       !item &&
       mode !== 'hand' &&
       mode !== 'crop' &&
       mode !== 'region' &&
       mode !== 'moveRegion' &&
+      !separateLayer(mode) &&
       !(mode === 'eraser' && eraserMode === 'layer') &&
       !canDraw()
     )
@@ -463,11 +471,28 @@ export function Board({
       if (fill) commit({ ...doc, layers: addMark(doc.layers, fill, selected?.id) }, selected?.id ?? fill.id)
       return
     }
-    const targetId = selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined)
-    gesture.current = { ...contact, mode, start, item, parent, background, targetId }
-    // Some pens report the button only on pointerdown, leaving just the tip bit on moves.
-    if (erasing && !eraserHeld(e)) gesture.current.eraserButton = fromHover ? 2 : e.button
+    const targetId = separateLayer(mode)
+      ? undefined
+      : (selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined))
+    gesture.current = { ...contact, mode, start, item, corner, parent, background, targetId }
     if (freehand(mode)) update(e)
+  }
+  function pointerDown(e: PE) {
+    begin(e)
+    const g = gesture.current
+    if (!pasteSelection || !g || g.id !== e.pointerId || space || e.button !== 0) return
+    const navigation = ['select', 'drag', 'region', 'moveRegion', 'hand'].includes(g.mode)
+    const touchDrawing =
+      e.pointerType === 'touch' &&
+      ['pen', 'marker', 'line', 'arrow', 'rect', 'ellipse', 'text', 'mosaic'].includes(g.mode)
+    const [x, y] = g.start
+    if ((!navigation && !touchDrawing) || x < 0 || y < 0 || x >= width || y >= height) return
+    stopHold()
+    hold.current = window.setTimeout(() => {
+      // Consume the contact so releasing it cannot move or deselect the source.
+      cancel()
+      setPasteAt(g.start)
+    }, 500)
   }
   function move(e: PE) {
     if (!live && !crop && tool !== 'ruler' && e.pointerType === 'pen') {
@@ -475,10 +500,10 @@ export function Board({
       // A held barrel can turn tip-down into a move, even without a prior event on the stage.
       if (!g || g.id !== e.pointerId) {
         if (penContact(e)) {
-          if (eraserHeld(e) || hovering.current === e.pointerId) begin(e)
+          if (eraserHeld(e) || hovering.current === e.pointerId || nativeButton.current) begin(e)
         } else if (eraserHeld(e) || hovering.current === e.pointerId) {
           hovering.current = eraserHeld(e) ? e.pointerId : undefined
-          setPenErasing(eraserHeld(e) && !original && !space)
+          setPenErasing((eraserHeld(e) || nativeButton.current) && !original && !space)
         }
         return
       }
@@ -517,6 +542,10 @@ export function Board({
       return
     }
     const end = local(e.clientX, e.clientY, e.pressure || 0.5)
+    if (mode === 'picker') {
+      setSample({ point: end, color: pixel(canvas.current!, end[0], end[1]) })
+      return
+    }
     let next: Layer | undefined
     // Merely drawing a box (or tapping inside it) must not create image layers.
     if (mode === 'moveRegion' && !g.item) {
@@ -544,6 +573,8 @@ export function Board({
       if (mode === 'rotate') {
         const a = (p: Pt) => Math.atan2(p[1] - center[1], p[0] - center[0])
         next = { ...item, angle: item.angle + a(end) - a(start) }
+      } else if (mode === 'scale' && g.corner) {
+        next = scaleFromCorner(item, g.corner, end[0] - start[0], end[1] - start[1])
       } else if (mode === 'scale') {
         const factor = clamp(distance(end, center) / (distance(start, center) || 1), 0.05, 25)
         const w = Math.max(2, item.w * factor),
@@ -576,22 +607,15 @@ export function Board({
       for (const p of samples?.length ? samples : [e.nativeEvent]) {
         if (e.pointerType === 'pen' && e.type === 'pointermove') {
           if (!penContact(p)) continue
-          if (p.button === g.eraserButton || eraserHeld(p)) g.eraserButton = undefined
-          const current = eraserHeld(p) || g.eraserButton !== undefined ? 'eraser' : tool
-          if (!freehand(current)) {
-            // A released barrel button must not trigger a one-shot tool such as text or fill.
-            commitDraft(g)
-            cancel()
-            return
-          }
-          if (current !== brush) {
+          // The first barrel press switches this contact to erasing until the tip lifts.
+          if (brush !== 'eraser' && (eraserHeld(p) || nativeButton.current)) {
             // All additions and deletions in one contact share a single undo step.
-            if (!byLayer() && g.points.length) {
+            if (g.points.length) {
               const mark = segment()
               g.layers = addMark(g.layers ?? doc.layers, mark, g.targetId)
               if (!g.targetId && g.layers.includes(mark)) g.targetId = mark.id
             }
-            brush = current
+            brush = 'eraser'
             g.points = []
           }
         }
@@ -649,8 +673,16 @@ export function Board({
             setAnchor(undefined)
           }
         }
+      } else if (g.mode === 'scale' && g.corner && tapped) {
+        // The touch target extends over the first pixels of text and line endpoints.
+        // A tap there still selects the underlying mark. Only dragging resizes it.
+        const hit = pickLayer(doc.layers, g.start, doc.base)
+        if (hit) select(hit.layer.id, hit.mark?.id)
       } else if (g.mode === 'select' || (g.mode === 'drag' && tapped)) {
         if (g.background && tapped) clearSelection()
+      } else if (g.mode === 'picker') {
+        if (end[0] >= 0 && end[1] >= 0 && end[0] < width && end[1] < height)
+          pick(pixel(canvas.current!, end[0], end[1]))
       } else if (g.mode === 'text') {
         // Wait for release so the opening gesture cannot also dismiss the dialog.
         if (distance(g.origin, stagePoint(e)) <= 10) addText(g.start)
@@ -694,9 +726,12 @@ export function Board({
   function actionPosition(r: Rect, angle?: number) {
     const center = bounds.width / 2 + view.x + (r.x + r.w / 2 - width / 2) * zoom
     const y = bounds.height / 2 + view.y + headerHeight / 2 + (r.y + r.h / 2 - height / 2) * zoom
-    const h = angle ? r.w * Math.abs(Math.sin(angle)) + r.h * Math.abs(Math.cos(angle)) : r.h
-    const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24)
-    const above = y - (h * zoom) / 2 - (angle == null ? 62 : 96)
+    const sin = Math.sin(angle ?? 0),
+      cos = Math.cos(angle ?? 0)
+    const h = r.w * Math.abs(sin) + r.h * Math.abs(cos)
+    // Include the round handles, centred 33px right and 19px above the selection.
+    const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24 + Math.max(0, 33 * sin, -19 * cos))
+    const above = y - (h * zoom) / 2 - (angle == null ? 62 : 76 + Math.max(0, -33 * sin, 19 * cos))
     // Float outside the clipped device frame, clear of the zoom controls even when panned.
     const bottomLimit = bounds.height - 122
     return {
@@ -715,7 +750,7 @@ export function Board({
         className={
           'stage ' + (live || space || activeTool === 'hand' ? 'pan' : activeTool === 'select' ? 'move' : '')
         }
-        onPointerDown={begin}
+        onPointerDown={pointerDown}
         onPointerMove={move}
         onPointerUp={finish}
         onPointerLeave={(e) => {
@@ -795,9 +830,9 @@ export function Board({
                       style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
                       data-handle="drag"
                     >
-                      <i />
-                      <i />
-                      <i />
+                      {['nw', 'ne', 'sw', 'se'].map((corner) => (
+                        <i key={corner} data-handle="scale" data-corner={corner} />
+                      ))}
                       <span className="rotate" data-handle="rotate">
                         <RotateCw size={15} />
                       </span>
@@ -809,6 +844,12 @@ export function Board({
                 </div>
               )}
             </div>
+          </div>
+        )}
+        {sample && (
+          <div className="region-actions color-sample" style={pointPosition(sample.point)}>
+            <i style={{ background: sample.color }} />
+            {sample.color.toUpperCase()}
           </div>
         )}
         {pasteAt && pasteSelection ? (
@@ -837,6 +878,7 @@ export function Board({
               </Button>
               <Button
                 label="붙여넣기"
+                className="paste"
                 icon={ClipboardPaste}
                 disabled={!pasteSelection}
                 onClick={() => pasteSelection?.()}
@@ -894,7 +936,12 @@ export function Board({
           {pasteSelection && !target && !pasteAt && !preview && !marquee && (
             <>
               <b />
-              <Button label="붙여넣기" icon={ClipboardPaste} onClick={() => pasteSelection()}>
+              <Button
+                label="붙여넣기"
+                className="paste"
+                icon={ClipboardPaste}
+                onClick={() => pasteSelection()}
+              >
                 <span>붙여넣기</span>
               </Button>
             </>

@@ -112,10 +112,41 @@ test('옆 버튼을 누른 채 호버해도 펜촉이 닿은 구간만 지운다
   expect(await pixel(0.5)).not.toEqual(marked)
 })
 
-test('한 획 안에서 형광펜과 지우개를 전환하고 한 번에 실행 취소한다', async ({ page }) => {
+test('앱에서 호버 버튼은 도구만 바꾸고 접촉 중 버튼을 놓아도 펜을 뗄 때까지 지운다', async ({ page }) => {
+  const { send, pixel } = await board(page)
+  const press = (detail: boolean) =>
+    page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent('tabletcontrol:pen-button', { detail })),
+      detail,
+    )
+  const eraser = tool(page, '지우개')
+  const base = await pixel(0.39)
+  await send('pointerdown', 0.15, 0, 1, 0.6)
+  await send('pointermove', 0.5, -1, 1, 0.6)
+  await send('pointerup', 0.5, 0, 0)
+  await press(true)
+  await expect(eraser).toHaveAttribute('aria-pressed', 'true')
+  expect(await pixel(0.39)).not.toEqual(base)
+  await press(false)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await press(true)
+  await send('pointerdown', 0.2, 0, 1, 0.5)
+  await press(false)
+  await send('pointermove', 0.45, -1, 1, 0.6)
+  await expect(eraser).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerup', 0.45, 0, 0)
+  expect(await pixel(0.39)).toEqual(base)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerdown', 0.39, 0, 1, 0.6)
+  await send('pointerup', 0.39, 0, 0)
+  expect(await pixel(0.39)).not.toEqual(base)
+})
+
+test('형광펜에서 지우개로 전환하면 버튼을 놓아도 계속 지우고 한 번에 실행 취소한다', async ({ page }) => {
   const { send, pixel } = await board(page)
   await button(page, '형광펜').click()
   const base = await pixel(0.25)
+  const before = await pixel(0.16)
   await send('pointerdown', 0.1, 0, 1, 0.6)
   await send('pointermove', 0.3, -1, 1, 0.6)
   await expect.poll(() => pixel(0.25)).not.toEqual(base)
@@ -124,16 +155,17 @@ test('한 획 안에서 형광펜과 지우개를 전환하고 한 번에 실행
   await expect.poll(() => pixel(0.25)).toEqual(base)
   await send('pointermove', 0.2, 2, 1, 0.6)
   await send('pointermove', 0.15, -1, 1, 0.6)
+  await expect(tool(page, '지우개')).toHaveAttribute('aria-pressed', 'true')
   await send('pointerup', 0.15, 0, 0)
   await expect(layers(page)).toHaveCount(3)
   await expect(layers(page).first()).toHaveText('형광펜')
-  const retained = await pixel(0.16)
+  expect(await pixel(0.16)).toEqual(before)
   expect(await pixel(0.25)).toEqual(base)
   await button(page, '실행 취소').click()
   await expect(layers(page)).toHaveCount(2)
   await button(page, '다시 실행').click()
   await expect(layers(page)).toHaveCount(3)
-  expect(await pixel(0.16)).toEqual(retained)
+  expect(await pixel(0.16)).toEqual(before)
   expect(await pixel(0.25)).toEqual(base)
 })
 
@@ -317,7 +349,7 @@ test('레이어별 삭제는 빈 도형의 안쪽을 건너뛰고 테두리에 �
   await expect(layers(page)).toHaveCount(2)
 })
 
-test('한 획에서 레이어별 삭제로 바꿨다가 펜으로 돌아오면 마지막 펜 구간만 남는다', async ({ page }) => {
+test('한 획에서 레이어별 삭제로 바꾸면 다음 접촉부터 다시 그린다', async ({ page }) => {
   const { send, pixel } = await board(page)
   await tool(page, '지우개').click()
   await button(page, '레이어별 삭제').click()
@@ -329,6 +361,10 @@ test('한 획에서 레이어별 삭제로 바꿨다가 펜으로 돌아오면 �
   await send('pointermove', 0.2, -1, 32, 0.5)
   await expect.poll(() => pixel(0.15)).toEqual(base)
   await send('pointermove', 0.33, -1, 1, 0.5)
+  await send('pointerup', 0.4, 0, 0)
+  await expect(layers(page)).toHaveCount(2)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerdown', 0.4, 0, 1, 0.5)
   await send('pointerup', 0.4, 0, 0)
   await expect(layers(page)).toHaveCount(3)
   await expect(layers(page).first()).toHaveText('펜')

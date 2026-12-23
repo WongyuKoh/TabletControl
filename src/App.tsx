@@ -50,7 +50,16 @@ import {
   picture,
 } from './model'
 import { type Device, example } from './example'
-import { activeId, addMark, newLayer, replaceItem, resizeInk, transformLayer, withItems } from './layers'
+import {
+  activeId,
+  addMark,
+  newLayer,
+  replaceItem,
+  resizeInk,
+  separateLayer,
+  transformLayer,
+  withItems,
+} from './layers'
 import type { Axis } from './ruler'
 import { historyTitle, nextStep, record, selectLayer, travel, type History } from './history'
 import { useAutosave } from './work'
@@ -87,10 +96,10 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const redo = nextStep(history, true)
   const [message, setMessage] = useState(warn || '')
   const toast = useRef(0)
-  function notify(text: string) {
+  function notify(text: string, duration = 5800) {
     setMessage(text)
     clearTimeout(toast.current)
-    toast.current = window.setTimeout(() => setMessage(''), 5800)
+    toast.current = window.setTimeout(() => setMessage(''), duration)
   }
   const link = useLink(notify, tablet)
   const [displayRequested, setDisplayOpen] = useState(
@@ -123,9 +132,12 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const [region, setRegion] = useState<Rect>()
   const cropping = dialog === 'crop'
   const cropLabel = link.copyOnly ? '부분 복사' : '부분 첨부'
-  const [tool, setTool] = useState<Tool>(() =>
-    doc.layers.some((l) => l.id === selection && l.kind === 'ruler') ? 'ruler' : 'pen',
-  )
+  const [tool, setTool] = useState<Tool>(() => {
+    const current = doc.layers.find((l) => l.id === selection)
+    if (current?.kind === 'ruler') return 'ruler'
+    return current && separateLayer(current.kind) ? 'select' : 'pen'
+  })
+  const [picking, setPicking] = useState(false)
   const [axis, setAxis] = useState<Axis>('free')
   const [rulerPreview, setRulerPreview] = useState<Layer>()
   // The current layer remains the pen and undo target when the canvas selection is cleared.
@@ -159,7 +171,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       : selectedObject)
   const drawingLayer = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
-    if (selected?.kind !== 'ruler') drawingLayer.current = selected?.id
+    if (!selected || !separateLayer(selected.kind)) drawingLayer.current = selected?.id
   }, [selected])
   function select(id?: string, markId?: string) {
     setFocus(id && markId ? { layer: id, id: markId } : 'layer')
@@ -174,6 +186,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const [original, setOriginal] = useState(false)
   useLayoutEffect(() => {
     setRegion(undefined)
+    setPicking(false)
   }, [tool, doc, selection, device, cropping, original, link.live])
   const [wide, setWide] = useState(false)
   const [panel, setPanel] = useState(() => innerWidth >= 760)
@@ -394,7 +407,27 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     setDialog(undefined)
   }
   function change(i: Partial<Ink>) {
+    if (i.color) setPicking(false)
     setPalette((prev) => ({ ...prev, [tool]: { ...prev[tool], ...i } }))
+  }
+  function pick(color: string) {
+    setPicking(false)
+    if (
+      tool === 'select' &&
+      selectedObject &&
+      !selectedObject.locked &&
+      !selectedObject.hidden &&
+      (selectedObject.items ?? [selectedObject]).some(
+        (l) => !l.asset && l.kind !== 'eraser' && l.kind !== 'ruler',
+      )
+    ) {
+      patch({ color })
+    } else if (['pen', 'marker', 'text', 'line', 'arrow', 'rect', 'ellipse', 'bucket'].includes(tool)) {
+      change({ color })
+    } else {
+      setPalette((p) => ({ ...p, pen: { ...p.pen, color } }))
+      choose('pen')
+    }
   }
   function patch(change: Partial<Layer>, l = selected) {
     if (!l) return
@@ -449,7 +482,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       if (cut) removeSelection()
     }
     const subject = region ? '영역을' : selectedObject?.kind === 'text' ? '텍스트를' : '레이어를'
-    notify(subject + (cut ? ' 잘라냈습니다.' : ' 복사했습니다.'))
+    notify(subject + (cut ? ' 잘라냈습니다.' : ' 복사했습니다.'), 1400)
   }
   function duplicate(source = selected, point?: Pt) {
     if (!source) return
@@ -503,12 +536,20 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     file.current?.click()
   }
   function choose(t: Tool) {
-    if (t === 'image') return openFile(true)
     setOriginal(false)
+    if (t === 'picker' && tool !== 'picker') return setPicking(!picking)
+    setPicking(false)
+    if (t === 'image') return openFile(true)
     setTool(t)
     setFocus('layer')
-    if (selected?.kind === 'ruler' && !['ruler', 'hand', 'select', 'picker'].includes(t)) {
-      const candidates = doc.layers.filter((l) => l.kind !== 'ruler' && l.kind !== 'eraser')
+    if (
+      selected &&
+      separateLayer(selected.kind) &&
+      !separateLayer(t) &&
+      !['hand', 'select', 'picker'].includes(t) &&
+      (selected.kind === 'ruler' || (t !== 'eraser' && t !== 'region'))
+    ) {
+      const candidates = doc.layers.filter((l) => !separateLayer(l.kind) && l.kind !== 'eraser')
       const last = candidates.find((l) => l.id === drawingLayer.current)
       select(last?.id ?? (doc.sample ? undefined : activeId(candidates)))
     } else if (t === 'region') {
@@ -615,9 +656,9 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       }
       if (selected?.items) patch(replaceItem(selected, replacement))
       else patch(replacement, old)
-    } else commit({ ...doc, layers: addMark(doc.layers, l, selection) }, selection ?? l.id)
+    } else if (!commit({ ...doc, layers: [...doc.layers, l] }, l.id)) return
     choose('select')
-    if (selected && (!old || selected.items)) setFocus({ layer: selected.id, id: old?.id ?? l.id })
+    if (old && selected?.items) setFocus({ layer: selected.id, id: old.id })
     close()
   }
   function ensureAttachmentConnection() {
@@ -692,6 +733,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
         if (key === 's' && !original) void send('download')
         if (key === 'o' && !team.active) openFile(false)
       } else if (key === 'escape') {
+        if (picking) return setPicking(false)
         if (region) return setRegion(undefined)
         if (tool === 'select') setFocus('none')
         setWide(false)
@@ -977,7 +1019,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
         aria-hidden={workspace.loading || undefined}
       >
         <Toolbar
-          tool={live ? undefined : penErasing ? 'eraser' : tool}
+          tool={live ? undefined : penErasing ? 'eraser' : picking ? 'picker' : tool}
           eraserMode={eraserMode}
           setEraserMode={(mode) => {
             setEraserMode(mode)
@@ -990,7 +1032,14 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           canvas={canvas}
           copySelection={() => copySelection()}
           pasteSelection={
-            copiedLayer && !switching && !live && !original && !dialog && !guideOpen && !displayOpen
+            copiedLayer &&
+            !switching &&
+            !live &&
+            !original &&
+            !dialog &&
+            !guideOpen &&
+            !displayOpen &&
+            !picking
               ? pasteSelection
               : undefined
           }
@@ -1059,7 +1108,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           {...{
             doc,
             commit,
-            tool,
+            tool: picking ? 'picker' : tool,
             choose,
             device,
             onDevice,
@@ -1076,17 +1125,15 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
             panelVisible,
             togglePanel,
           }}
-          pick={(color) => {
-            setPalette((p) => ({ ...p, pen: { ...p.pen, color } }))
-            choose('pen')
-            notify(color.toUpperCase() + ' 색상을 펜에 적용했습니다.')
-          }}
+          pick={pick}
         />
         {panelVisible &&
           (live ? (
             live.inspector
           ) : (
             <Inspector
+              picking={picking}
+              onPickColor={() => choose('picker')}
               axis={axis}
               setAxis={setAxis}
               rulerPreview={rulerPreview}
@@ -1112,7 +1159,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
               }}
               select={(l) => {
                 select(l.id)
-                if (l.kind === 'ruler' && tool !== 'ruler') setTool('select')
+                if (separateLayer(l.kind) && tool !== 'ruler') setTool('select')
                 setOriginal(false)
               }}
               add={addLayer}

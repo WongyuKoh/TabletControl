@@ -1,4 +1,4 @@
-import { defaults, label, stroke, uid, type Layer, type Rect } from './model'
+import { clamp, defaults, label, stroke, uid, type Layer, type Rect } from './model'
 
 export function newLayer(layers: Layer[]): Layer {
   const names = new Set(layers.map((l) => l.name))
@@ -104,16 +104,39 @@ export function resizeInk(item: Layer, size: number): Layer {
   return { ...item, size }
 }
 
+export function separateLayer(kind: string) {
+  return kind === 'ruler' || kind === 'line' || kind === 'arrow' || kind === 'text'
+}
+
 // Preserve the id and position of an existing layer. Old single-object documents
 // only need a container when the user first adds a second mark to that object.
 export function addMark(layers: Layer[], mark: Layer, targetId?: string) {
-  if (mark.kind === 'ruler') return [...layers, mark]
+  if (separateLayer(mark.kind)) return [...layers, mark]
   const target = layers.find((l) => l.id === targetId)
   if (target?.locked || target?.hidden || target?.kind === 'eraser' || target?.kind === 'ruler') return layers
   if (mark.kind === 'eraser' && (!target || target.items?.length === 0)) return layers
   if (!target) return [...layers, mark]
   const combined = withItems(target, [...(target.items ?? [target]), mark])
   return layers.map((l) => (l === target ? combined : l))
+}
+
+// Project pointer travel onto the rotated diagonal. The opposite corner stays
+// fixed, even when the initial contact is off-centre in the touch target.
+export function scaleFromCorner(item: Layer, corner: string, dx: number, dy: number): Layer {
+  const { x, y, w, h, angle } = item
+  const u = corner.endsWith('w') ? -w : w
+  const v = corner.startsWith('n') ? -h : h
+  const ax = u * Math.cos(angle) - v * Math.sin(angle)
+  const ay = u * Math.sin(angle) + v * Math.cos(angle)
+  const min = Math.min(1, Math.max(0.05, 2 / Math.min(w, h)))
+  const scale = clamp(1 + (dx * ax + dy * ay) / (w * w + h * h), min, 25)
+  return {
+    ...item,
+    x: x + ((scale - 1) * (ax - w)) / 2,
+    y: y + ((scale - 1) * (ay - h)) / 2,
+    w: w * scale,
+    h: h * scale,
+  }
 }
 
 export function transformLayer(source: Layer, next: Layer): Layer {

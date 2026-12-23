@@ -147,3 +147,22 @@ test('방향 고정과 끝점 조절은 이미지의 픽셀 단위를 유지하�
   await tap(620, 500)
   await expect(handles).toHaveCount(2)
 })
+
+test('자의 가로 측정선과 양 끝선은 글자 크기의 6.5% 굵기로 표시한다', async ({ page }) => {
+  const { btn, drag, measured } = await blank(page)
+  await btn('자').tap()
+  await drag(300)
+  await measured(360)
+  const widths = await page.locator('.art canvas').evaluate((canvas: HTMLCanvasElement) => {
+    const ctx = canvas.getContext('2d')!
+    // Sum purple coverage across a perpendicular slice, including antialiased edges.
+    const weight = (x: number, y: number, w: number, h: number) => {
+      const rgba = ctx.getImageData(x, y, w, h).data
+      let thickness = 0
+      for (let i = 1; i < rgba.length; i += 4) thickness += (255 - rgba[i]) / (255 - 0x44)
+      return thickness
+    }
+    return [weight(585, 294, 1, 12), weight(534, 306, 12, 1), weight(894, 306, 12, 1)]
+  })
+  for (const width of widths) expect(width).toBeCloseTo(27 * 0.065, 0)
+})
