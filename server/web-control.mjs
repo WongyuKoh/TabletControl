@@ -327,7 +327,44 @@ async function shortcut(page, key, clipboard) {
   }
 }
 
-async function dispatch(page, cdp, touch, event) {
+async function releaseSelection(tab) {
+  if (!tab.selection) return
+  clearTimeout(tab.selection.timer)
+  tab.selection = undefined
+  await tab.page.mouse.up()
+}
+
+// Use a real mouse even on touch-emulated pages so the browser and native inputs
+// paint their own selection. A disconnected tablet must not leave the button down.
+async function selectText(tab, client, event, view) {
+  const { phase, gesture, startX, startY, x, y } = event
+  const mouse = tab.page.mouse
+  const move = (x, y) => mouse.move(position(x, view.clientWidth), position(y, view.clientHeight))
+  if (phase === 'start') {
+    await releaseSelection(tab)
+    await move(startX, startY)
+    await mouse.down()
+    tab.selection = { client, gesture }
+  }
+  const selection = tab.selection
+  if (!selection || selection.client !== client || selection.gesture !== gesture) return
+  clearTimeout(selection.timer)
+  try {
+    await move(x, y)
+    if (tab.selection !== selection) return
+    if (phase === 'end') return await releaseSelection(tab)
+    selection.timer = setTimeout(() => {
+      if (tab.selection === selection) void releaseSelection(tab).catch(() => {})
+    }, 8000)
+    selection.timer.unref()
+  } catch (error) {
+    await releaseSelection(tab).catch(() => {})
+    throw error
+  }
+}
+
+async function dispatch(tab, touch, event, client) {
+  const { page, cdp } = tab
   const { type, key, text, dx, dy, duration } = event
   if (type === 'text') return page.keyboard.insertText(text)
   if (type === 'key') return page.keyboard.press(key)
@@ -338,6 +375,7 @@ async function dispatch(page, cdp, touch, event) {
   // 모바일에서 viewport 메타 태그나 확대 배율에 따라 보이는 CSS 영역이 달라진다.
   // Chrome 입력은 이 영역의 좌상단 기준이므로 DPR과 문서 스크롤을 더하지 않는다.
   const { cssVisualViewport: view } = await cdp.send('Page.getLayoutMetrics')
+  if (type === 'selectText') return selectText(tab, client, event, view)
   const x = position(event.x, view.clientWidth)
   const y = position(event.y, view.clientHeight)
   if (type === 'tap') {
@@ -427,7 +465,9 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
             .catch(() => {})
       })
       page.on('framenavigated', (frame) => {
-        if (active() === tab && frame === page.mainFrame()) picker.reset()
+        if (frame !== page.mainFrame()) return
+        void releaseSelection(tab).catch(() => {})
+        if (active() === tab) picker.reset()
       })
       await page.goto(destination, navigation)
       checkPage(tab)
@@ -444,6 +484,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     return true
   }
   function switchTab(action) {
+    void releaseSelection(active()).catch(() => {})
     picker.reset()
     state = { ...state, switching: true }
     switching = action()
@@ -543,6 +584,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         const { page, cdp, frames } = tab
         try {
           const event = parseEvent(raw, 'web')
+          if (event.type !== 'selectText') await releaseSelection(tab)
           if (state.notice) state = { ...state, notice: undefined }
           if (event.type === 'closeTab') {
             if (tab.id !== event.tab) throw new RequestError(409, '조작할 탭이 바뀌었습니다.')
@@ -570,7 +612,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
             tab.until = performance.now() + 1500
             tab.client = client
           }
-          await dispatch(page, cdp, current.hasTouch, event)
+          await dispatch(tab, current.hasTouch, event, client)
           if (switching) await switching
         } catch (error) {
           if (error instanceof RequestError && error.status === 409) throw error

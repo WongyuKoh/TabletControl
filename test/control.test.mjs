@@ -6,6 +6,21 @@ import { createControl, parseEvent } from '../server/control.mjs'
 
 const tap = { type: 'tap', x: 0.12, y: 0.5 }
 const spec = { kind: 'mac', windowId: 13 }
+test('웹 글자 선택은 시작점과 현재 위치를 검증하고 Mac 입력과 구분한다', () => {
+  const start = { type: 'selectText', gesture: 1, phase: 'start', x: 0.7, y: 0.2, startX: 0.1, startY: 0.2 }
+  assert.deepEqual(parseEvent(start, 'web'), start)
+  assert.throws(() => parseEvent(start, 'mac'), { status: 400 })
+  for (const invalid of [
+    { startX: -1 },
+    { startY: undefined },
+    { x: 1.1 },
+    { phase: 'down' },
+    { gesture: 0 },
+  ]) {
+    assert.throws(() => parseEvent({ ...start, ...invalid }, 'web'), { status: 400 })
+  }
+})
+
 function mockDriver(t) {
   return {
     frame: t.mock.fn(async () => Buffer.from('jpeg')),

@@ -16,6 +16,8 @@ import {
   ClipboardPaste,
   Scissors,
   TextSelect,
+  TextCursor,
+  Pointer,
   Undo2,
   Redo2,
   Send,
@@ -48,11 +50,14 @@ type Shot = {
   web?: WebState
 }
 type Point = { x: number; y: number }
-type Action = 'scroll' | 'drag' | 'double' | 'secondary'
+type Action = 'scroll' | 'drag' | 'double' | 'secondary' | 'selectText'
+type Mode = 'auto' | Action
 type Input =
   | ({ type: 'tap' | 'double' | 'secondary' } & Point)
   | ({ type: 'scroll'; dx: number; dy: number } & Point)
   | ({ type: 'drag'; toX: number; toY: number; duration: number } & Point)
+  | ({ type: 'selectText'; gesture: number } & Point &
+      ({ phase: 'start'; startX: number; startY: number } | { phase: 'move' | 'end' }))
   | RemoteKey
   | { type: 'back' | 'forward' | 'reload' }
   | { type: 'closeTab'; tab: number }
@@ -170,6 +175,7 @@ function local(r: ReturnType<typeof bounds>, e: { clientX: number; clientY: numb
 }
 type Gesture = {
   id: number
+  sequence: number
   start: Point
   previous: Point
   bounds: ReturnType<typeof bounds>
@@ -194,7 +200,7 @@ export function useLive(
   const target = frame?.target
   const changed = !!target && !!link.lastControl && link.lastControl !== target.id
   const token = link.session.token
-  const [mode, setMode] = useState<Action>('scroll')
+  const [mode, setMode] = useState<Mode>('auto')
   const [keyboard, setKeyboard] = useState(false)
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
@@ -203,6 +209,7 @@ export function useLive(
   const [resizing, setResizing] = useState<Device>()
   const [bare, setBare] = useState(false)
   const pointer = useRef<Gesture | undefined>(undefined)
+  const sequence = useRef(0)
   const screen = useRef<HTMLImageElement>(null)
   const web = target?.kind === 'web'
   const tab = frame?.web?.tab ?? 0
@@ -220,7 +227,7 @@ export function useLive(
   const chooser = frame?.web?.chooser
   useEffect(() => {
     pointer.current = undefined
-    setMode('scroll')
+    setMode('auto')
     setKeyboard(false)
     setValue('')
     setError('')
@@ -288,6 +295,14 @@ export function useLive(
       last.dx = clamp(last.dx + event.dx, -2400, 2400)
       last.dy = clamp(last.dy + event.dy, -2400, 2400)
     } else if (
+      event.type === 'selectText' &&
+      event.phase !== 'start' &&
+      last?.type === 'selectText' &&
+      last.phase === 'move' &&
+      last.gesture === event.gesture
+    ) {
+      pending[pending.length - 1] = event
+    } else if (
       event.type === 'text' &&
       last?.type === 'text' &&
       event.text.length + last.text.length <= 512
@@ -347,18 +362,20 @@ export function useLive(
     // PenWebView maps the S Pen barrel to the eraser tip, including on a live screen.
     const secondary =
       e.button === 2 || (e.pointerType === 'pen' && (e.button === 5 || !!(e.buttons & (2 | 32))))
-    if (!controls || !e.isPrimary || (e.button !== 0 && !secondary)) return
+    if (!controls || pointer.current || !e.isPrimary || (e.button !== 0 && !secondary)) return
     const r = bounds(e.currentTarget)
     const p = local(r, e)
     if (!p) return
     e.currentTarget.focus({ preventScroll: true })
     e.currentTarget.setPointerCapture(e.pointerId)
+    const automatic = e.pointerType === 'touch' ? 'scroll' : 'selectText'
     pointer.current = {
       id: e.pointerId,
+      sequence: ++sequence.current,
       start: p,
       previous: p,
       bounds: r,
-      action: secondary ? 'secondary' : mode,
+      action: secondary ? 'secondary' : mode === 'auto' ? automatic : mode,
       time: performance.now(),
       moved: false,
     }
@@ -369,7 +386,15 @@ export function useLive(
     const p = local(g.bounds, e, true)
     if (!p) return
     const distance = Math.hypot((g.start.x - p.x) * g.bounds.w, (g.start.y - p.y) * g.bounds.h)
-    if (!g.moved && distance < 6) return
+    const threshold = g.action === 'selectText' && e.pointerType !== 'touch' ? 3 : 6
+    if (!g.moved && distance < threshold) return
+    if (web && g.action === 'selectText') {
+      const point = { type: 'selectText', gesture: g.sequence, ...p } as const
+      if (!g.moved) {
+        void send({ ...point, phase: 'start', startX: g.start.x, startY: g.start.y })
+      } else if (e.type !== 'pointerup') void send({ ...point, phase: 'move' })
+      g.previous = p
+    }
     g.moved = true
     if (g.action === 'scroll' && target) {
       const { width, height } = devices[target.device]
@@ -390,18 +415,29 @@ export function useLive(
     if (!p) return
     if (!g.moved) {
       void send({ type: g.action === 'double' || g.action === 'secondary' ? g.action : 'tap', ...p })
-      if (g.action === 'double' || g.action === 'secondary') setMode('scroll')
-    } else if (g.action === 'drag') {
+      if (mode === 'double' || mode === 'secondary') setMode('auto')
+    } else if (g.action === 'selectText' && web) {
+      void send({ type: 'selectText', gesture: g.sequence, phase: 'end', ...p })
+    } else if (g.action === 'drag' || g.action === 'selectText') {
       void send({
         type: 'drag',
         ...g.start,
         toX: p.x,
         toY: p.y,
-        duration: clamp(Math.round(performance.now() - g.time), 60, 1200),
+        duration: g.action === 'selectText' ? 60 : clamp(Math.round(performance.now() - g.time), 60, 1200),
       })
     }
   }
+  function cancel(e: PE<HTMLImageElement>) {
+    const g = pointer.current
+    if (!g || g.id !== e.pointerId) return
+    pointer.current = undefined
+    if (web && g.action === 'selectText' && g.moved)
+      void send({ type: 'selectText', gesture: g.sequence, phase: 'end', ...g.previous })
+  }
   const tools = [
+    ['auto', '자동', Pointer],
+    ['selectText', '텍스트 선택', TextCursor],
     ['scroll', '스크롤', ArrowUpDown],
     ['drag', '드래그', Move],
     ['double', '더블 클릭', MousePointerClick],
@@ -543,6 +579,7 @@ export function useLive(
       {tools.map(([action, label, Icon]) => (
         <Button
           key={action}
+          className={action === 'selectText' ? 'select-text' : ''}
           icon={Icon}
           label={label}
           active={action === mode}
@@ -554,15 +591,20 @@ export function useLive(
           <span>{label}</span>
         </Button>
       ))}
-      <Button
-        className="dock-paste"
-        label="붙여넣기"
-        icon={ClipboardPaste}
-        disabled={!controls}
-        onClick={() => runShortcut('paste')}
-      >
-        <span>붙여넣기</span>
-      </Button>
+      {shortcuts
+        .filter(([key]) => key === 'copy' || key === 'paste')
+        .map(([key, label, icon]) => (
+          <Button
+            key={key}
+            className="dock-clipboard"
+            label={label}
+            icon={icon}
+            disabled={!controls}
+            onClick={() => runShortcut(key)}
+          >
+            <span>{label}</span>
+          </Button>
+        ))}
       <Button label="키보드" active={keyboard} icon={Keyboard} onClick={() => setKeyboard(!keyboard)}>
         <span>키보드</span>
       </Button>
@@ -612,6 +654,7 @@ export function useLive(
         )}
         <img
           className={target ? 'controllable' : ''}
+          data-mode={mode}
           ref={screen}
           tabIndex={target ? 0 : -1}
           draggable={false}
@@ -620,12 +663,8 @@ export function useLive(
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={up}
-          onPointerCancel={() => {
-            pointer.current = undefined
-          }}
-          onLostPointerCapture={() => {
-            pointer.current = undefined
-          }}
+          onPointerCancel={cancel}
+          onLostPointerCapture={cancel}
           onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => {
             if (e.ctrlKey || e.metaKey) return
@@ -703,7 +742,9 @@ export function useLive(
             {link.participant
               ? '그리기 도구를 누르면 개인 캡처를 편집합니다. 개인 작업이 있으면 공동 편집 열기로 참여하세요.'
               : toolButtons
-                ? '화면을 클릭하면 키보드 입력이 선택한 웹이나 앱으로 전달됩니다.'
+                ? mode === 'selectText'
+                  ? '손가락이나 펜으로 글자를 쓸어 선택한 뒤 복사를 누르세요.'
+                  : '자동 모드에서는 펜이나 마우스로 글자를 선택하고 손가락으로 스크롤합니다.'
                 : '공유된 화면을 고정하면 그 위에 그릴 수 있습니다.'}
           </p>
         </div>

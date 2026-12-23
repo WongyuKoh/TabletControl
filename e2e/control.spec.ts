@@ -98,6 +98,24 @@ test.beforeEach(async ({ page, request }) => {
             text: location.pathname + (performance.getEntriesByType('navigation')[0].type === 'reload' ? ':reload' : '')
           })})
         </script>`)
+    } else if (req.url === '/selection') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          body { margin:0; height:220vh }
+          main { padding-left:10vw; font:8vw/30vh sans-serif; white-space:nowrap }
+          main::selection { background:#f00060 }
+          input { width:100%; height:20vh; box-sizing:border-box; font-size:20px }
+        </style>
+        <main>가나다라마바사아</main><input>
+        <script>
+          function report(text) {
+            fetch('/state', {method:'POST',body:JSON.stringify({text,scroll:scrollY})})
+          }
+          document.onselectionchange = () => { if (getSelection().toString()) report(getSelection().toString()) }
+          oninput = e => report('입력 ' + e.target.value)
+          onscroll = () => report('스크롤')
+        </script>`)
     } else if (req.url === '/motion') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
         <style>
@@ -197,6 +215,87 @@ test('앱 조작 좌표 및 스와이프, 편집 중 입력 격리와 조작 재
   await t.close()
 })
 
+test('휴대폰 웹에서 글자를 쓸어 선택 범위를 확인하고 복사해서 붙여넣는다', async ({ page, context }) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/selection')
+  await page.getByLabel('캡처 기기').selectOption('phone')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const x = (fraction: number) => r.x + r.width * fraction
+  const y = r.y + r.height * 0.15
+  await tablet.mouse.move(x(0.1), y)
+  await tablet.mouse.down()
+  await tablet.mouse.move(x(0.32), y)
+  await expect.poll(() => webState.text).toBe('가나다')
+  await expect
+    .poll(() =>
+      screen.evaluate((img: HTMLImageElement) => {
+        const ctx = document.createElement('canvas').getContext('2d')!
+        ctx.drawImage(img, 0, 0, 100, 100)
+        const pixels = ctx.getImageData(10, 12, 20, 6).data
+        return pixels.some((r, i) => i % 4 === 0 && r > 180 && pixels[i + 1] < 80)
+      }),
+    )
+    .toBe(true)
+  await tablet.mouse.move(x(0.89), y)
+  await tablet.mouse.up()
+  await expect.poll(() => webState.text).toBe('가나다라마바사아')
+  expect(webState.scroll).toBe(0)
+  await button(tablet, '패널 접기').tap()
+  await button(tablet, '복사').tap()
+  await screen.tap({ position: { x: r.width / 2, y: r.height * 0.4 } })
+  await button(tablet, '붙여넣기').tap()
+  await expect.poll(() => webState.text).toBe('입력 가나다라마바사아')
+  await tablet.close()
+})
+
+test('태블릿 웹은 펜으로 역방향 선택하고 손가락은 모드에 따라 선택하거나 스크롤한다 @cdp', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/selection')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const point = (x: number, y = 0.15) => ({ x: r.x + r.width * x, y: r.y + r.height * y })
+  const cd = await context.newCDPSession(tablet)
+  const pen = (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number) =>
+    cd.send('Input.dispatchMouseEvent', {
+      type,
+      ...point(x),
+      pointerType: 'pen',
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: 1,
+    })
+  const touch = async (from: ReturnType<typeof point>, to: ReturnType<typeof point>) => {
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [to] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await pen('mousePressed', 0.9)
+  await pen('mouseMoved', 0.1)
+  await expect.poll(() => webState.text).toBe('가나다라마바사아')
+  await pen('mouseReleased', 0.1)
+  await screen.tap({ position: { x: r.width / 2, y: r.height * 0.65 } })
+  await button(tablet, '텍스트 선택').tap()
+  await touch(point(0.1), point(0.32))
+  await expect.poll(() => webState.text).toBe('가나다')
+  await button(tablet, '자동').tap()
+  await touch(point(0.5, 0.85), point(0.5, 0.55))
+  await expect.poll(() => webState.scroll).toBeGreaterThan(250)
+  await tablet.close()
+})
+
 test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크롤 위치 유지', async ({ page, context }) => {
   test.setTimeout(60000)
   await page.getByLabel('localhost 웹 주소').fill(local)
@@ -216,6 +315,7 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(t, '글자 입력').click()
   await expect.poll(() => webState.text).toBe('여행지')
   await button(t, '키보드').click()
+  await button(t, '스크롤').click()
   await t.mouse.move(r.x + r.width / 2, r.y + r.height * 0.85)
   await t.mouse.down()
   await t.mouse.move(r.x + r.width / 2, r.y + r.height * 0.1, { steps: 6 })
@@ -270,6 +370,17 @@ test('Mac 앱을 조작할 때만 화면 위와 조작 도구에 탐색 버튼�
   await button(tablet, '패널 접기').tap()
   await tablet.locator('.remote-dock').getByRole('button', { name: '앱 뒤로' }).tap()
   await expect.poll(() => events[3]).toEqual({ type: 'back' })
+  const rect = (await tablet.getByAltText('Mac 공유 화면').boundingBox())!
+  await button(tablet, '텍스트 선택').tap()
+  await tablet.mouse.move(rect.x + rect.width * 0.75, rect.y + rect.height * 0.3)
+  await tablet.mouse.down()
+  await tablet.mouse.move(rect.x + rect.width * 0.25, rect.y + rect.height * 0.3)
+  await tablet.mouse.up()
+  await button(tablet, '복사').tap()
+  await expect.poll(() => events[5]).toEqual({ type: 'shortcut', key: 'copy' })
+  expect(events[4]).toMatchObject({ type: 'drag', duration: 60 })
+  expect(events[4].x).toBeCloseTo(0.75, 2)
+  expect(events[4].toX).toBeCloseTo(0.25, 2)
   await button(page, '기기 연결').click()
   await button(page, '조작 종료').click()
   await expect(nav).toHaveCount(0)

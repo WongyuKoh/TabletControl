@@ -223,6 +223,31 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await assert.rejects(web.input({ type: 'tap', ...center }), /종료/)
   })
 
+  test('입력란에서 선택 중 다른 기기의 종료 신호를 무시하고, 종료가 누락돼도 다음 입력 전에 놓는다', async (t) => {
+    const { web, take } = await app(
+      t,
+      'desktop',
+      `<style>input { position:fixed; inset:0; width:100%; height:100%; font:4vw monospace; padding:0; border:0 }</style>
+       <input value="abcdefghij">
+       <script>
+         const field = document.querySelector('input')
+         field.onpointerup = e => report('up', e.clientX, field.selectionStart, field.selectionEnd)
+         field.oninput = () => report('input', field.value)
+       </script>`,
+    )
+    const point = { type: 'selectText', gesture: 1, x: 0.12, y: 0.5 }
+    await web.input({ ...point, phase: 'start', startX: 0, startY: 0.5 }, 10)
+    await web.input({ ...point, phase: 'end' }, 11)
+    await web.input({ ...point, phase: 'end', gesture: 2 }, 10)
+    await web.input({ ...point, phase: 'move', x: 0.5 }, 10)
+    await web.input({ type: 'text', text: '교체' }, 10)
+    assert.deepEqual(await take('up'), [720, 0, 10])
+    assert.deepEqual(await take('input'), ['교체'])
+    await web.input({ ...point, phase: 'end' }, 10)
+    await web.input({ type: 'tap', x: 0.25, y: 0.5 }, 10)
+    assert.deepEqual(await take('up'), [360, 2, 2])
+  })
+
   test('웹 세션 안에서 여러 줄을 복사·잘라내기·붙여넣기하고 실행 취소·다시 실행한다', async (t) => {
     const original = '한글\n두 줄'
     const { web, take } = await app(

@@ -54,6 +54,14 @@ export function parseEvent(event, kind) {
   if (!coordinate(x) || !coordinate(y)) throw badInput()
   if (['tap', 'double', 'secondary'].includes(type)) return { type, x, y }
   if (type === 'scroll' && delta(dx) && delta(dy)) return { type, x, y, dx, dy }
+  if (kind === 'web' && type === 'selectText') {
+    const { phase, gesture, startX, startY } = event
+    if (!Number.isSafeInteger(gesture) || gesture < 1) throw badInput()
+    if (phase === 'start' && coordinate(startX) && coordinate(startY))
+      return { type, phase, gesture, startX, startY, x, y }
+    if (phase === 'move' || phase === 'end') return { type, phase, gesture, x, y }
+    throw badInput()
+  }
   if (
     type === 'drag' &&
     coordinate(toX) &&

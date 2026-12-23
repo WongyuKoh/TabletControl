@@ -60,6 +60,9 @@
 .controllable {
   cursor: pointer;
 }
+.controllable[data-mode='selectText'] {
+  cursor: text;
+}
 .remote-panel .remote-tools,
 .remote-shortcuts {
   display: grid;
@@ -92,7 +95,7 @@
 .remote-panel .remote-tools .action:last-child {
   grid-column: 1/-1;
 }
-.remote-panel .dock-paste {
+.remote-panel .dock-clipboard {
   display: none;
 }
 .remote-dock {
@@ -120,7 +123,8 @@
   touch-action: pan-x;
 }
 .remote-dock .remote-tools .action {
-  padding-inline: 10px;
+  padding-inline: 7px;
+  flex-shrink: 0;
 }
 .waiting {
   cursor: default;
@@ -172,6 +176,11 @@
   background: #40385b;
   color: #e4dbff;
 }
+@media (max-width: 1040px) {
+  .remote-dock .dock-clipboard span {
+    display: none;
+  }
+}
 @media (max-width: 930px) {
   .top .action.resume span {
     display: inline;
@@ -201,6 +210,14 @@
   }
   .remote-keyboard .icon {
     width: 32px;
+  }
+}
+@media (min-width: 640px) and (max-width: 930px) {
+  .remote-dock .remote-tools .select-text {
+    width: auto;
+  }
+  .remote-dock .remote-tools .select-text span {
+    display: inline;
   }
 }
 @media (max-width: 750px) {
