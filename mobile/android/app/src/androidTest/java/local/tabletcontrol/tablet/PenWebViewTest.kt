@@ -35,6 +35,7 @@ class PenWebViewTest {
                     <body style="touch-action: none; height: 100vh">
                     <script>
                     window.events = []
+                    addEventListener('tabletcontrol:pen-button', e => events.push(['hover',e.detail]))
                     for (const name of ['pointerdown','pointermove','pointerup','pointercancel'])
                       addEventListener(name, e => events.push([e.type,e.pointerType,e.button,e.buttons]))
                     </script>
@@ -46,20 +47,23 @@ class PenWebViewTest {
                 id = 0
                 toolType = MotionEvent.TOOL_TYPE_STYLUS
             }
-            fun send(action: Int, button: Int, x: Float) {
+            fun send(action: Int, button: Int, x: Float, time: Long = SystemClock.uptimeMillis()) {
                 instrumentation.runOnMainSync {
+                    val hover = action == MotionEvent.ACTION_HOVER_ENTER ||
+                        action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_HOVER_EXIT
                     val coords = MotionEvent.PointerCoords().apply {
                         this.x = x
                         y = 120f
-                        pressure = if (action == MotionEvent.ACTION_UP) 0f else 0.6f
+                        pressure = if (hover || action == MotionEvent.ACTION_UP) 0f else 0.6f
                     }
-                    if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
+                    if (action == MotionEvent.ACTION_DOWN) down = time
                     val event = MotionEvent.obtain(
-                        down, SystemClock.uptimeMillis(), action, 1, arrayOf(property), arrayOf(coords),
+                        down, time, action, 1, arrayOf(property), arrayOf(coords),
                         0, button, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0,
                     )
                     try {
-                        assertTrue("WebView rejected event", view.dispatchTouchEvent(event))
+                        if (hover) view.dispatchGenericMotionEvent(event)
+                        else assertTrue("WebView rejected event", view.dispatchTouchEvent(event))
                     } finally {
                         event.recycle()
                     }
@@ -82,19 +86,32 @@ class PenWebViewTest {
                 } while (SystemClock.uptimeMillis() < timeout)
                 throw AssertionError("Missing $expected in $result")
             }
-            send(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_STYLUS_PRIMARY, 50f)
+            send(MotionEvent.ACTION_HOVER_ENTER, 0, 50f)
+            send(MotionEvent.ACTION_HOVER_MOVE, MotionEvent.BUTTON_STYLUS_PRIMARY, 50f)
+            awaitEvent("""["hover",true]""")
+            send(MotionEvent.ACTION_HOVER_MOVE, 0, 50f)
+            awaitEvent("""["hover",false]""")
+            send(MotionEvent.ACTION_HOVER_MOVE, MotionEvent.BUTTON_STYLUS_PRIMARY, 50f)
+            awaitEvent("""["hover",true]""")
+            val contactTime = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_HOVER_EXIT, MotionEvent.BUTTON_STYLUS_PRIMARY, 50f, contactTime)
+            send(MotionEvent.ACTION_DOWN, 0, 50f, contactTime)
             awaitEvent("""["pointerdown","pen",5,32]""")
             send(MotionEvent.ACTION_MOVE, MotionEvent.BUTTON_STYLUS_PRIMARY, 155f)
             awaitEvent("""["pointermove","pen",-1,32]""")
             send(MotionEvent.ACTION_MOVE, 0, 245f)
-            awaitEvent("""["pointermove","pen",-1,1]""")
+            awaitEvent("""["pointermove","pen",-1,32]""")
             send(MotionEvent.ACTION_UP, 0, 245f)
-            awaitEvent("""["pointerup","pen",0,0]""")
+            awaitEvent("""["pointerup","pen",5,0]""")
             send(MotionEvent.ACTION_DOWN, 0, 70f)
             awaitEvent("""["pointerdown","pen",0,1]""")
             send(MotionEvent.ACTION_MOVE, MotionEvent.BUTTON_STYLUS_PRIMARY, 165f)
             awaitEvent("""["pointermove","pen",-1,32]""")
-            send(MotionEvent.ACTION_UP, MotionEvent.BUTTON_STYLUS_PRIMARY, 165f)
+            send(MotionEvent.ACTION_UP, 0, 165f)
+            awaitEvent("""["pointerup","pen",5,0]""")
+            send(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_STYLUS_PRIMARY, 70f)
+            awaitEvent("""["pointerdown","pen",5,32]""")
+            send(MotionEvent.ACTION_UP, MotionEvent.BUTTON_STYLUS_PRIMARY, 70f)
             awaitEvent("""["pointerup","pen",5,0]""")
         }
     }
