@@ -74,10 +74,10 @@ const groups: Tool[][] = [
 ]
 const pasteTip = '‘복사’를 누른 뒤 붙여넣을 곳을 길게 누르세요.'
 const tips: Partial<Record<Tool, string>> = {
-  select: '표시를 눌러 선택하거나 끌어 옮기세요. ' + pasteTip,
+  select: '변 가운데를 끌면 가로나 세로만, 모서리를 끌면 비율을 유지하며 크기가 바뀝니다. ' + pasteTip,
   text: '글자를 넣을 곳을 한 번 누른 뒤 입력하세요.',
   ruler: '두 점을 차례로 누르거나 드래그하세요. 측정할 때마다 레이어가 추가됩니다.',
-  region: '드래그해 영역을 고르세요. 상자 안을 끌면 옮길 수 있습니다. ' + pasteTip,
+  region: '영역을 고른 뒤 흰 사각형을 끌어 크기를 바꾸거나 상자 안을 끌어 옮기세요. ' + pasteTip,
   hand: '화면을 끌어 이동하거나 두 손가락으로 확대하세요.',
   picker: '화면을 눌러 사용할 색상을 가져오세요.',
   mosaic: '가릴 부분을 사각형으로 지정하세요.',

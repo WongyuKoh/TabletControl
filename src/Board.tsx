@@ -20,7 +20,7 @@ import {
 import { type Device, devices } from './example'
 import type { Live } from './Live'
 import { Button } from './controls'
-import { activeId, addMark, replaceItem, scaleFromCorner, separateLayer, transformLayer } from './layers'
+import { activeId, addMark, replaceItem, resizeFromHandle, separateLayer, transformLayer } from './layers'
 import { constrain, measure, pixelPoint, type Axis } from './ruler'
 import {
   clamp,
@@ -74,6 +74,7 @@ type Props = {
   tolerance: number
   selected?: Layer
   selectedObject?: Layer
+  showResizeHandles: boolean
   select: (id: string, markId?: string) => void
   clearSelection: () => void
   axis: Axis
@@ -94,7 +95,7 @@ type Gesture = {
   points: Pt[]
   layers?: Layer[]
   item?: Layer
-  corner?: string
+  grip?: string
   parent?: Layer
   background?: boolean
   targetId?: string
@@ -108,6 +109,29 @@ const penContact = (e: PE | PointerEvent) => !!(e.buttons & (1 | 32)) || e.press
 const eraserHeld = (e: PE | PointerEvent) => !!(e.buttons & (2 | 32))
 const distance = (p: Pt, q: Pt) => Math.hypot(p[0] - q[0], p[1] - q[1])
 const midpoint = (p: Pt, q: Pt): Pt => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, 0.5]
+
+function ResizeHandles({ controls = false }: { controls?: boolean }) {
+  return (
+    <div className="resize-handles">
+      {['nw', 'ne', 'sw', 'se'].map((corner) => (
+        <i key={corner} data-handle="scale" data-corner={corner} />
+      ))}
+      {['n', 'e', 's', 'w'].map((edge) => (
+        <i key={edge} data-handle="scale" data-edge={edge} />
+      ))}
+      {controls && (
+        <>
+          <span className="rotate" data-handle="rotate">
+            <RotateCw size={15} />
+          </span>
+          <span className="scale" data-handle="scale">
+            <Maximize2 size={14} />
+          </span>
+        </>
+      )}
+    </div>
+  )
+}
 export function DeviceBar({ device, onDevice }: { device: Device; onDevice: (d: Device) => void }) {
   return (
     <div className="devices" role="group" aria-label="기기 모양">
@@ -154,6 +178,7 @@ export function Board({
   onDevice,
   selected,
   selectedObject,
+  showResizeHandles,
   select,
   clearSelection,
   axis,
@@ -208,12 +233,13 @@ export function Board({
         : preview
       : selectedObject
   const activeTool = crop ? 'crop' : tool
+  const resizeOnly = showResizeHandles && activeTool !== 'select' && !crop && !marquee
   const selectedVisible =
     active &&
     active.items?.length !== 0 &&
     !active.hidden &&
     !active.locked &&
-    activeTool === 'select' &&
+    (activeTool === 'select' || resizeOnly) &&
     !original
   useLayoutEffect(() => {
     // The side panels disappear during a crop. Fit the canvas before the first pointer event.
@@ -403,23 +429,25 @@ export function Board({
     }
     const start = local(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure : 0.5)
     const [x, y] = start
-    let mode: Gesture['mode'] =
+    const pan =
       space || original || e.button === 1 || (penOnly && e.pointerType === 'touch' && activeTool !== 'picker')
-        ? 'hand'
-        : erasing
-          ? 'eraser'
-          : activeTool
+    let mode: Gesture['mode'] = pan ? 'hand' : erasing ? 'eraser' : activeTool
     let item: Layer | undefined
-    let corner: string | undefined
+    const grip = (e.target as Element).closest<HTMLElement>('[data-handle]')
+    const direction = grip?.dataset.corner ?? grip?.dataset.edge
     let parent: Layer | undefined
     let background = false
     const contact = { id: e.pointerId, origin, points: [], initial: view }
     if (mode === 'crop') {
       crop?.select()
+    } else if (resizeOnly && direction && !pan && !erasing) {
+      gesture.current = { ...contact, mode: 'scale', item: selected, start, grip: direction }
+      return
+    } else if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) {
+      gesture.current = { ...contact, mode: 'moveRegion', start, grip: direction }
+      return
     } else if (mode === 'select') {
-      const grip = (e.target as Element).closest<HTMLElement>('[data-handle]')
       const handle = grip?.dataset.handle
-      corner = grip?.dataset.corner
       const inside = x >= 0 && y >= 0 && x <= width && y <= height
       const onCanvas = !handle || handle === 'drag'
       const picked = inside && onCanvas ? pickLayer(doc.layers, start, doc.base) : undefined
@@ -449,7 +477,6 @@ export function Board({
       gesture.current = { ...contact, mode, start: anchor ?? pixelPoint(start, doc.base) }
       return
     }
-    if (mode === 'region' && region.area && (e.target as Element).closest('.marquee')) mode = 'moveRegion'
     if (mode === 'picker') {
       gesture.current = { ...contact, mode, start }
       setSample({ point: start, color: pixel(canvas.current!, x, y) })
@@ -460,7 +487,6 @@ export function Board({
       mode !== 'hand' &&
       mode !== 'crop' &&
       mode !== 'region' &&
-      mode !== 'moveRegion' &&
       !separateLayer(mode) &&
       !(mode === 'eraser' && eraserMode === 'layer') &&
       !canDraw()
@@ -474,13 +500,13 @@ export function Board({
     const targetId = separateLayer(mode)
       ? undefined
       : (selected?.id ?? (mode === 'eraser' ? activeId(doc.layers) : undefined))
-    gesture.current = { ...contact, mode, start, item, corner, parent, background, targetId }
+    gesture.current = { ...contact, mode, start, item, grip: direction, parent, background, targetId }
     if (freehand(mode)) update(e)
   }
   function pointerDown(e: PE) {
     begin(e)
     const g = gesture.current
-    if (!pasteSelection || !g || g.id !== e.pointerId || space || e.button !== 0) return
+    if (!pasteSelection || !g || g.grip || g.id !== e.pointerId || space || e.button !== 0) return
     const navigation = ['select', 'drag', 'region', 'moveRegion', 'hand'].includes(g.mode)
     const touchDrawing =
       e.pointerType === 'touch' &&
@@ -547,14 +573,23 @@ export function Board({
       return
     }
     let next: Layer | undefined
-    // Merely drawing a box (or tapping inside it) must not create image layers.
+    // Only extract the selected pixels once the gesture actually changes the box.
+    const target = g.item ?? (mode === 'moveRegion' ? region.area : undefined)
+    const resized =
+      target && g.grip ? resizeFromHandle(target, g.grip, end[0] - start[0], end[1] - start[1]) : undefined
+    if (target && resized && Math.hypot(resized.w - target.w, resized.h - target.h) * zoom <= 2) {
+      draft.current = undefined
+      setPreview(undefined)
+      setPendingLayers(undefined)
+      return
+    }
     if (mode === 'moveRegion' && !g.item) {
       if (!region.area || distance(start, end) * zoom <= 2) return
       const parts = extract(canvas.current!, region.area, copyMode ? 'copy' : 'move')
       g.layers = [...doc.layers, ...parts]
       g.item = parts.at(-1)
-      setPendingLayers(g.layers)
     }
+    if (mode === 'moveRegion') setPendingLayers(g.layers)
     const { item } = g
     if (mode === 'ruler') {
       const point = constrain(start, pixelPoint(end, doc.base), item ? 'free' : axis, e.shiftKey)
@@ -573,8 +608,8 @@ export function Board({
       if (mode === 'rotate') {
         const a = (p: Pt) => Math.atan2(p[1] - center[1], p[0] - center[0])
         next = { ...item, angle: item.angle + a(end) - a(start) }
-      } else if (mode === 'scale' && g.corner) {
-        next = scaleFromCorner(item, g.corner, end[0] - start[0], end[1] - start[1])
+      } else if (resized) {
+        next = { ...item, ...resized }
       } else if (mode === 'scale') {
         const factor = clamp(distance(end, center) / (distance(start, center) || 1), 0.05, 25)
         const w = Math.max(2, item.w * factor),
@@ -673,11 +708,13 @@ export function Board({
             setAnchor(undefined)
           }
         }
-      } else if (g.mode === 'scale' && g.corner && tapped) {
+      } else if (g.mode === 'scale' && g.grip && tapped) {
         // The touch target extends over the first pixels of text and line endpoints.
         // A tap there still selects the underlying mark. Only dragging resizes it.
-        const hit = pickLayer(doc.layers, g.start, doc.base)
-        if (hit) select(hit.layer.id, hit.mark?.id)
+        if (!resizeOnly) {
+          const hit = pickLayer(doc.layers, g.start, doc.base)
+          if (hit) select(hit.layer.id, hit.mark?.id)
+        }
       } else if (g.mode === 'select' || (g.mode === 'drag' && tapped)) {
         if (g.background && tapped) clearSelection()
       } else if (g.mode === 'picker') {
@@ -699,12 +736,15 @@ export function Board({
       } else if (g.mode === 'moveRegion') {
         if (distance(end, g.start) * zoom > 2) {
           update(e)
-          commitDraft(g)
-          choose('select')
+          if (draft.current) {
+            commitDraft(g)
+            choose('select')
+          }
         }
       } else {
         if (!g.item || distance(end, g.start) > 0.5) update(e)
         commitDraft(g)
+        if (resizeOnly && g.mode === 'scale' && draft.current) choose('select')
       }
     }
     cancel()
@@ -712,8 +752,10 @@ export function Board({
   const style = (r: Rect) => ({ width: r.w * zoom, height: r.h * zoom, left: r.x * zoom, top: r.y * zoom })
   const selectedArea =
     activeTool === 'region' && !original && !live && !marquee && !preview ? region.area : undefined
-  const area = marquee ?? crop?.area ?? selectedArea
-  const target = selectedArea ?? (selectedVisible && !preview && !live ? active : undefined)
+  const movingArea =
+    activeTool === 'region' && pendingLayers && preview?.kind === 'image' ? preview : undefined
+  const area = marquee ?? crop?.area ?? selectedArea ?? movingArea
+  const target = selectedArea ?? (selectedVisible && !resizeOnly && !preview && !live ? active : undefined)
   const subject = selectedArea ? '영역' : active?.kind === 'text' ? '텍스트' : '레이어'
   function pointPosition([x, y]: Pt) {
     const cx = bounds.width / 2 + view.x + (x - width / 2) * zoom
@@ -729,9 +771,10 @@ export function Board({
     const sin = Math.sin(angle ?? 0),
       cos = Math.cos(angle ?? 0)
     const h = r.w * Math.abs(sin) + r.h * Math.abs(cos)
-    // Include the round handles, centred 33px right and 19px above the selection.
-    const below = y + (h * zoom) / 2 + (angle == null ? 10 : 24 + Math.max(0, 33 * sin, -19 * cos))
-    const above = y - (h * zoom) / 2 - (angle == null ? 62 : 76 + Math.max(0, -33 * sin, 19 * cos))
+    // Include the round handles, centred 33px right and 26px above the selection.
+    const halfHeight = Math.max(18, (h * zoom) / 2)
+    const below = y + halfHeight + (angle == null ? 22 : 24 + Math.max(0, 33 * sin, -26 * cos))
+    const above = y - halfHeight - (angle == null ? 74 : 76 + Math.max(0, -33 * sin, 26 * cos))
     // Float outside the clipped device frame, clear of the zoom controls even when panned.
     const bottomLimit = bounds.height - 122
     return {
@@ -806,7 +849,9 @@ export function Board({
                         <div className="crop-area" style={style(area)} />
                       </div>
                     ) : (
-                      <div className="marquee" style={style(area)} />
+                      <div className="marquee" style={style(area)}>
+                        {(selectedArea || movingArea) && <ResizeHandles />}
+                      </div>
                     ))}
                   {anchor && !preview && (
                     <i className="ruler-point" style={{ left: anchor[0] * zoom, top: anchor[1] * zoom }} />
@@ -827,18 +872,13 @@ export function Board({
                   {selectedVisible && active.kind !== 'ruler' && (
                     <div
                       className="selection"
-                      style={{ ...style(active), transform: 'rotate(' + active.angle + 'rad)' }}
-                      data-handle="drag"
+                      style={{
+                        ...style(active),
+                        transform: `rotate(${active.angle}rad) skewX(${Math.atan(active.skewX ?? 0)}rad)`,
+                      }}
+                      data-handle={resizeOnly ? undefined : 'drag'}
                     >
-                      {['nw', 'ne', 'sw', 'se'].map((corner) => (
-                        <i key={corner} data-handle="scale" data-corner={corner} />
-                      ))}
-                      <span className="rotate" data-handle="rotate">
-                        <RotateCw size={15} />
-                      </span>
-                      <span className="scale" data-handle="scale">
-                        <Maximize2 size={14} />
-                      </span>
+                      <ResizeHandles controls={!resizeOnly} />
                     </div>
                   )}
                 </div>

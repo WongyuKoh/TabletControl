@@ -456,6 +456,95 @@ test('스포이트를 누른 채 움직이면 보이는 색을 미리 보고 놓
   await expect(btn('#4ab9ff')).toHaveAttribute('aria-pressed', 'true')
 })
 
+async function pull(page: Page, selector: string, dx: number, dy: number) {
+  const r = (await page.locator(selector).boundingBox())!
+  const x = r.x + r.width / 2,
+    y = r.y + r.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx, y + dy, { steps: 5 })
+  await page.mouse.up()
+}
+
+test('영역을 처음 선택하자마자 가로만 늘리고 한 번에 되돌린다', async ({ page }) => {
+  const { btn, layers, drag } = await blank(page, url)
+  await drag(0.5, 0.24, 0.5, 0.74)
+  await btn('영역 선택').tap()
+  await drag(0.3, 0.3, 0.7, 0.7)
+  const area = page.locator('.marquee')
+  await expect(area.locator('i[data-handle="scale"]')).toHaveCount(8)
+  const before = (await area.boundingBox())!
+  const east = '.marquee [data-edge="e"]'
+  await page.locator(east).tap()
+  await expect(layers).toHaveCount(1)
+  await expect(btn('선택 영역 삭제')).toBeVisible()
+  await pull(page, east, 0, 38)
+  await expect(layers).toHaveCount(1)
+  await pull(page, east, 58, 24)
+  const selection = page.locator('.selection')
+  await expect(selection).toBeVisible()
+  const after = (await selection.boundingBox())!
+  expect(after.x).toBeCloseTo(before.x, 0)
+  expect(after.y).toBeCloseTo(before.y, 0)
+  expect(after.height).toBeCloseTo(before.height, 0)
+  expect(after.width - before.width).toBeCloseTo(58, 0)
+  await expect(layers).toHaveCount(3)
+  await expect(btn('선택한 영역 선택')).toHaveAttribute('aria-pressed', 'true')
+  await btn('실행 취소').tap()
+  await expect(layers).toHaveCount(1)
+  await btn('다시 실행').tap()
+  await expect(layers).toHaveCount(3)
+  expect((await selection.boundingBox())!.width).toBeCloseTo(after.width, 0)
+})
+
+test('변 가운데를 끌면 반대쪽 변을 고정해 한 축만 바꾸고, 여러 획의 위치도 함께 조절한다', async ({
+  page,
+}) => {
+  const { btn, drag, layers } = await blank(page, url)
+  await drag(0.35, 0.3, 0.35, 0.7)
+  await drag(0.65, 0.3, 0.65, 0.7)
+  await btn('선택 · 이동').tap()
+  const selection = page.locator('.selection')
+  await expect(selection.locator('[data-edge]')).toHaveCount(4)
+  const before = (await selection.boundingBox())!
+  const inkBounds = () =>
+    page.locator('.art canvas').evaluate((c: HTMLCanvasElement) => {
+      const ctx = c.getContext('2d')!
+      const pixels = ctx.getImageData(0, 0, c.width, c.height).data
+      let left = c.width,
+        right = 0,
+        top = c.height,
+        bottom = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 1] > 160) continue
+        const x = (i / 4) % c.width,
+          y = Math.floor(i / 4 / c.width)
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+        top = Math.min(top, y)
+        bottom = Math.max(bottom, y)
+      }
+      const zoom = c.getBoundingClientRect().width / c.width
+      return { width: (right - left) * zoom, height: (bottom - top) * zoom }
+    })
+  const ink = await inkBounds()
+  for (const side of ['w', 'e', 'n', 's']) {
+    const horizontal = side === 'w' || side === 'e'
+    const delta = side === 'w' || side === 's' ? 38 : -38
+    await pull(page, '[data-edge="' + side + '"]', horizontal ? delta : 13, horizontal ? 17 : delta)
+    const after = (await selection.boundingBox())!
+    expect(after.x - before.x).toBeCloseTo(side === 'w' ? delta : 0, 0)
+    expect(after.y - before.y).toBeCloseTo(side === 'n' ? delta : 0, 0)
+    expect(after.width - before.width).toBeCloseTo(horizontal ? -38 : 0, 0)
+    expect(after.height - before.height).toBeCloseTo(horizontal ? 0 : 38, 0)
+    const painted = await inkBounds()
+    expect(Math.abs(painted.width - (ink.width * after.width) / before.width)).toBeLessThan(2)
+    expect(Math.abs(painted.height - (ink.height * after.height) / before.height)).toBeLessThan(2)
+    await expect(layers).toHaveCount(1)
+    await btn('실행 취소').tap()
+  }
+})
+
 test('네 모서리에서 반대쪽을 고정해 비율대로 확대하고 회전 후에도 같은 방식으로 줄인다', async ({ page }) => {
   const { btn, drag, layers } = await blank(page, url)
   await btn('사각형').tap()
@@ -501,6 +590,15 @@ test('네 모서리에서 반대쪽을 고정해 비율대로 확대하고 회�
   await page.mouse.move(turn.x + 60, turn.y + 26, { steps: 5 })
   await page.mouse.up()
   await resize('ne', 'sw', 0.72)
+  const left = await center('[data-edge="w"]')
+  const right = await center('[data-edge="e"]')
+  await pull(page, '[data-edge="e"]', (right.x - left.x) * 0.2, (right.y - left.y) * 0.2)
+  const fixed = await center('[data-edge="w"]')
+  expect(Math.hypot(left.x - fixed.x, left.y - fixed.y)).toBeLessThan(2)
+  const moved = await center('[data-edge="e"]')
+  expect(
+    Math.hypot(moved.x - fixed.x, moved.y - fixed.y) / Math.hypot(right.x - left.x, right.y - left.y),
+  ).toBeCloseTo(1.2, 1)
   const handle = await center('.scale')
   const before = (await selection.boundingBox())!
   await page.mouse.move(handle.x, handle.y)
@@ -511,4 +609,99 @@ test('네 모서리에서 반대쪽을 고정해 비율대로 확대하고 회�
   expect(after.width).toBeGreaterThan(before.width)
   expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 0)
   expect(after.y + after.height / 2).toBeCloseTo(before.y + before.height / 2, 0)
+})
+
+test('레이어 이름을 누르면 펜을 유지하면서 곧바로 크기를 바꿀 수 있다', async ({ page }) => {
+  const { btn, drag, layers } = await blank(page, url)
+  await drag(0.3, 0.35, 0.6, 0.65)
+  await btn('레이어 추가').tap()
+  await btn('레이어 1 선택').tap()
+  const selection = page.locator('.selection')
+  await expect(selection.locator('i[data-handle="scale"]')).toHaveCount(8)
+  await expect(btn('펜')).toHaveAttribute('aria-pressed', 'true')
+  const before = (await selection.boundingBox())!
+  await pull(page, '[data-edge="s"]', 20, 40)
+  const after = (await selection.boundingBox())!
+  expect(after.height - before.height).toBeCloseTo(40, 0)
+  expect(after.width).toBeCloseTo(before.width, 0)
+  await expect(btn('레이어 1 선택')).toHaveAttribute('aria-pressed', 'true')
+  await expect(layers).toHaveCount(2)
+  await btn('실행 취소').tap()
+  expect((await selection.boundingBox())!.height).toBeCloseTo(before.height, 0)
+  await btn('펜').tap()
+  await btn('레이어 1 선택').tap()
+  await drag(0.43, 0.41, 0.43, 0.59)
+  await expect(btn('펜')).toHaveAttribute('aria-pressed', 'true')
+  await expect(selection).toHaveCount(0)
+})
+
+test('첫 선택의 모서리를 손가락으로 조절하고 취소하면 레이어가 남지 않는다 @cdp', async ({ page }) => {
+  const { btn, drag, layers } = await blank(page, url)
+  await btn('영역 선택').tap()
+  await page.getByRole('switch', { name: '원래 위치에도 남기기' }).tap()
+  await drag(0.28, 0.27, 0.6, 0.62)
+  const area = page.locator('.marquee')
+  const box = (await area.boundingBox())!
+  const from = { x: box.x + box.width - 1, y: box.y + box.height - 1 }
+  const to = { x: from.x + 44, y: from.y + 34 }
+  const cd = await page.context().newCDPSession(page)
+  for (const type of ['touchCancel', 'touchEnd'] as const) {
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [to] })
+    await expect.poll(async () => (await area.boundingBox())!.width).toBeGreaterThan(box.width + 20)
+    await cd.send('Input.dispatchTouchEvent', { type, touchPoints: [] })
+    if (type === 'touchCancel') {
+      await expect(layers).toHaveCount(1)
+      expect((await area.boundingBox())!.width).toBeCloseTo(box.width, 0)
+    }
+  }
+  await expect(layers).toHaveCount(2)
+  const adjusted = (await page.locator('.selection').boundingBox())!
+  expect(adjusted.width / adjusted.height).toBeCloseTo(box.width / box.height, 1)
+  await btn('실행 취소').tap()
+  await expect(layers).toHaveCount(1)
+})
+
+test('회전한 획 위에 새 획을 더한 뒤 펜으로 너비만 조절해도 세로 위치는 유지된다 @cdp', async ({ page }) => {
+  const { btn, drag } = await blank(page, url)
+  await drag(0.36, 0.33, 0.49, 0.67)
+  await btn('선택 · 이동').tap()
+  await pull(page, '.selection .rotate', 45, 22)
+  await btn('펜').tap()
+  await btn('#4ab9ff').tap()
+  await drag(0.66, 0.43, 0.66, 0.59)
+  await btn('선택 · 이동').tap()
+  const redRows = () =>
+    page.locator('.art canvas').evaluate((c: HTMLCanvasElement) => {
+      const { width, height } = c
+      const pixels = c.getContext('2d')!.getImageData(0, 0, width, height).data
+      let top = height,
+        bottom = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] < 225 || pixels[i + 1] > 135) continue
+        const y = Math.floor(i / 4 / width)
+        top = Math.min(top, y)
+        bottom = Math.max(bottom, y)
+      }
+      return [top, bottom]
+    })
+  const rows = await redRows()
+  expect(rows[1] - rows[0]).toBeGreaterThan(40)
+  const handle = (await page.locator('[data-edge="e"]').boundingBox())!
+  const cd = await page.context().newCDPSession(page)
+  for (const type of ['mousePressed', 'mouseMoved', 'mouseReleased'] as const) {
+    await cd.send('Input.dispatchMouseEvent', {
+      type,
+      pointerType: 'pen',
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      force: type === 'mouseReleased' ? 0 : 0.5,
+      x: handle.x + handle.width / 2 + (type === 'mousePressed' ? 0 : 65),
+      y: handle.y + handle.height / 2,
+    })
+  }
+  const after = (await page.locator('[data-edge="e"]').boundingBox())!
+  expect(after.x - handle.x).toBeCloseTo(65, 0)
+  const stretched = await redRows()
+  for (const i of [0, 1]) expect(Math.abs(stretched[i] - rows[i])).toBeLessThan(2)
 })

@@ -39,6 +39,7 @@ import {
   loadFile,
   label,
   layer,
+  layerSpan,
   extract,
   clamp,
   preparePictures,
@@ -142,6 +143,8 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   const [rulerPreview, setRulerPreview] = useState<Layer>()
   // The current layer remains the pen and undo target when the canvas selection is cleared.
   const [focus, setFocus] = useState<'layer' | 'none' | { layer: string; id: string }>('layer')
+  // Selecting a row can expose resize handles without changing the current brush.
+  const [resizeTarget, setResizeTarget] = useState<Layer>()
   const [eraserMode, setEraserMode] = useState<EraserMode>(() =>
     localStorage.getItem('eraserMode') === 'layer' ? 'layer' : 'area',
   )
@@ -188,6 +191,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     setRegion(undefined)
     setPicking(false)
   }, [tool, doc, selection, device, cropping, original, link.live])
+  useLayoutEffect(() => setResizeTarget(undefined), [doc, device, cropping, link.live])
   const [wide, setWide] = useState(false)
   const [panel, setPanel] = useState(() => innerWidth >= 760)
   const panelVisible = panel && !wide
@@ -487,8 +491,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   function duplicate(source = selected, point?: Pt) {
     if (!source) return
     // Keep rotated copies in view. At an edge, offset a button paste back into the image.
-    const cos = Math.abs(Math.cos(source.angle)),
-      sin = Math.abs(Math.sin(source.angle))
+    const span = layerSpan(source)
     function place(start: number, size: number, span: number, limit: number, target?: number) {
       const center = start + size / 2
       const desired = target ?? center + (center + 24 + span / 2 <= limit ? 24 : -24)
@@ -498,8 +501,8 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     const l = transformLayer(source, {
       ...source,
       id: uid(),
-      x: place(source.x, source.w, source.w * cos + source.h * sin, doc.base.width, point?.[0]),
-      y: place(source.y, source.h, source.h * cos + source.w * sin, doc.base.height, point?.[1]),
+      x: place(source.x, source.w, span.w, doc.base.width, point?.[0]),
+      y: place(source.y, source.h, span.h, doc.base.height, point?.[1]),
       locked: false,
       hidden: false,
       name: source.name.slice(0, 509) + ' 복사',
@@ -536,6 +539,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     file.current?.click()
   }
   function choose(t: Tool) {
+    setResizeTarget(undefined)
     setOriginal(false)
     if (t === 'picker' && tool !== 'picker') return setPicking(!picking)
     setPicking(false)
@@ -735,6 +739,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
       } else if (key === 'escape') {
         if (picking) return setPicking(false)
         if (region) return setRegion(undefined)
+        setResizeTarget(undefined)
         if (tool === 'select') setFocus('none')
         setWide(false)
         setOriginal(false)
@@ -1053,6 +1058,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           axis={axis}
           onMeasure={setRulerPreview}
           selectedObject={selectedObject}
+          showResizeHandles={!!resizeTarget && resizeTarget === selected && !region && !picking}
           clearSelection={() => setFocus('none')}
           switching={switching}
           groups={team.visible}
@@ -1160,6 +1166,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
               select={(l) => {
                 select(l.id)
                 if (separateLayer(l.kind) && tool !== 'ruler') setTool('select')
+                setResizeTarget(tool !== 'ruler' && !l.locked && !l.hidden ? l : undefined)
                 setOriginal(false)
               }}
               add={addLayer}

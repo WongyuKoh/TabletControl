@@ -233,6 +233,13 @@ test('공동 편집에서 메인의 직선과 참여자가 드로잉에 추가�
   assert.deepEqual(loaded.layers[0].items, [arrow])
 })
 
+test('한 축으로 늘린 레이어에서 회전된 획의 기울기를 유지하고 잘못된 값을 거절한다', () => {
+  const [saved] = validateLayers([{ ...drawing, items: [{ ...mark, skewX: -0.25 }] }])
+  assert.equal(saved.items[0].skewX, -0.25)
+  for (const skewX of [NaN, Infinity, '1', 1e7])
+    assert.throws(() => validateLayers([{ ...mark, skewX }]), { status: 400 })
+})
+
 test('선 스타일과 간격은 각각 생략할 수 있고 다른 도구에는 저장하지 않는다', () => {
   const rect = { ...mark, kind: 'rect' }
   const [legacy] = validateLayers([rect])

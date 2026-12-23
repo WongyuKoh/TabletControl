@@ -65,6 +65,10 @@ export function validateLayers(list, validPng) {
     const result = layerFields(item, ids)
     const { kind, points, text, targetLayerId } = item
     if (!primitiveKinds.includes(kind)) throw bad()
+    if (item.skewX !== undefined) {
+      if (!finite(item.skewX) || kind === 'ruler') throw bad()
+      result.skewX = item.skewX
+    }
     if (styledKinds.includes(kind)) {
       const { lineStyle, dashGap } = item
       if (lineStyle !== undefined) {

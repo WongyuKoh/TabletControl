@@ -458,13 +458,19 @@ b {
 .selection,
 .marquee {
   position: absolute;
+  cursor: move;
+}
+.selection .resize-handles,
+.marquee {
   border: 1.5px solid #b8a1ff;
   outline: 1px solid #191a1e66;
-  cursor: move;
 }
 .marquee {
   background: #a98eff35;
   border: 2px dashed #aa93ff;
+}
+.selection:not([data-handle]) {
+  pointer-events: none;
 }
 .region-actions {
   position: absolute;
@@ -591,40 +597,64 @@ b {
     0 0 0 100vmax #080811a8,
     inset 0 0 0 2px var(--violet);
 }
-.selection i,
-.selection span {
+.resize-handles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: max(36px, 100%);
+  height: max(36px, 100%);
+  pointer-events: none;
+}
+.resize-handles i,
+.resize-handles span {
   position: absolute;
   display: grid;
   place-items: center;
+  pointer-events: auto;
 }
-.selection i {
-  width: clamp(14px, 60%, 32px);
-  height: clamp(14px, 60%, 32px);
+.resize-handles i {
+  width: min(46%, 32px);
+  height: min(46%, 32px);
   left: 0;
   top: 0;
   transform: translate(-50%, -50%);
   cursor: nwse-resize;
 }
-.selection i::after,
-.selection span {
+.resize-handles i::after,
+.resize-handles span {
   background: #fff;
   border: 1.5px solid #8964ff;
 }
-.selection i::after {
+.resize-handles i::after {
   content: '';
   width: 11px;
   height: 11px;
   border-radius: 2px;
 }
-.selection [data-corner$='e'] {
+.resize-handles [data-corner$='e'],
+.resize-handles [data-edge='e'] {
   left: 100%;
 }
-.selection [data-corner^='s'] {
+.resize-handles [data-corner^='s'],
+.resize-handles [data-edge='s'] {
   top: 100%;
 }
-.selection [data-corner='ne'],
-.selection [data-corner='sw'] {
+.resize-handles [data-corner='ne'],
+.resize-handles [data-corner='sw'] {
   cursor: nesw-resize;
+}
+.resize-handles [data-edge='e'],
+.resize-handles [data-edge='w'] {
+  width: min(40%, 22px);
+  top: 50%;
+  cursor: ew-resize;
+}
+.resize-handles [data-edge='n'],
+.resize-handles [data-edge='s'] {
+  height: min(40%, 22px);
+  left: 50%;
+  cursor: ns-resize;
 }
 .selection span {
   border-radius: 50%;
@@ -635,7 +665,7 @@ b {
 }
 .selection .rotate {
   left: calc(50% - 15px);
-  top: -34px;
+  top: -41px;
 }
 .selection .scale {
   bottom: -15px;

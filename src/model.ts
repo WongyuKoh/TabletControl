@@ -48,6 +48,7 @@ export type Layer = Rect &
     text?: string
     asset?: Picture
     angle: number
+    skewX?: number
     originalW: number
     originalH: number
   }
@@ -253,6 +254,7 @@ function paint(ctx: Ctx, l: Layer, bounds: Pick<Picture, 'width' | 'height'> = c
   ctx.globalAlpha = l.opacity
   ctx.translate(l.x + l.w / 2, l.y + l.h / 2)
   ctx.rotate(l.angle)
+  if (l.skewX) ctx.transform(1, 0, l.skewX, 1, 0, 0)
   ctx.scale(l.w / l.originalW, l.h / l.originalH)
   const w = l.originalW,
     h = l.originalH
@@ -321,6 +323,18 @@ export function coverBase(base: Picture, area: Rect) {
   return { ...layer('rect', area), fill: true, color: pixel(sample, 0, 0), name: '원본 가리기' }
 }
 
+export function layerSpan(l: Layer, border = 0) {
+  const cos = Math.cos(l.angle),
+    sin = Math.sin(l.angle)
+  const w = l.w + (border * l.w) / l.originalW,
+    h = l.h + (border * l.h) / l.originalH
+  const skew = l.skewX ?? 0
+  return {
+    w: Math.abs(cos) * w + Math.abs(skew * cos - sin) * h,
+    h: Math.abs(sin) * w + Math.abs(skew * sin + cos) * h,
+  }
+}
+
 // Test the painted pixels under the swept brush, including gaps in hollow shapes,
 // transparent images and cuts made by later area erasers. Keep the scratch surface
 // narrow even when two consecutive pen samples are far apart on a diagonal.
@@ -341,15 +355,12 @@ export function eraseLayers(layers: Layer[], from: Pt, to: Pt, size: number, bas
   for (let i = layers.length - 1; i >= 0; i--) {
     const l = layers[i]
     if (l.hidden || (l.locked && l.kind !== 'eraser')) continue
-    const cos = Math.abs(Math.cos(l.angle)),
-      sin = Math.abs(Math.sin(l.angle))
     const border = l.kind === 'ellipse' || l.kind === 'rect' ? l.size : 0
-    const lw = l.w + (border * l.w) / l.originalW,
-      lh = l.h + (border * l.h) / l.originalH
+    const span = layerSpan(l, border)
     if (
       l.kind !== 'ruler' &&
-      (Math.abs(x - l.x - l.w / 2) * 2 > Math.abs(dx) + size + cos * lw + sin * lh ||
-        Math.abs(y - l.y - l.h / 2) * 2 > Math.abs(dy) + size + sin * lw + cos * lh)
+      (Math.abs(x - l.x - l.w / 2) * 2 > Math.abs(dx) + size + span.w ||
+        Math.abs(y - l.y - l.h / 2) * 2 > Math.abs(dy) + size + span.h)
     )
       continue
     if (l.kind === 'eraser') {
@@ -404,6 +415,7 @@ export function thumbnail(c: HTMLCanvasElement, item: Layer) {
   ctx.save()
   ctx.translate(c.width / 2, c.height / 2)
   ctx.scale(scale, scale)
+  if (item.skewX) ctx.transform(1, 0, -item.skewX, 1, 0, 0)
   ctx.rotate(-item.angle)
   ctx.translate(-item.x - item.w / 2, -item.y - item.h / 2)
   paint(ctx, { ...item, hidden: false })
@@ -529,8 +541,8 @@ function hit(l: Layer, point: Pt, base: Picture): boolean {
   const [x, y] = point
   const dx = x - l.x - l.w / 2,
     dy = y - l.y - l.h / 2
-  const u = dx * Math.cos(l.angle) + dy * Math.sin(l.angle)
   const v = dy * Math.cos(l.angle) - dx * Math.sin(l.angle)
+  const u = dx * Math.cos(l.angle) + dy * Math.sin(l.angle) - (l.skewX ?? 0) * v
   if (l.kind === 'text') return Math.abs(u) <= l.w / 2 && Math.abs(v) <= l.h / 2
   const edge = l.kind === 'rect' || l.kind === 'ellipse' ? l.size / 2 : 0
   if (
