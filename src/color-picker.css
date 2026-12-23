@@ -1,0 +1,16 @@
+.colors strong {
+  margin-right: auto;
+  white-space: nowrap;
+}
+.colors .color-value {
+  min-height: 40px;
+  gap: 5px;
+  padding-inline: 6px;
+}
+.colors .icon[aria-pressed='true'] {
+  background: var(--violet);
+  color: white;
+}
+.colors .tip {
+  margin-top: 8px;
+}
