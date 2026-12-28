@@ -123,7 +123,7 @@ test(
 )
 
 const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: !chrome }, () => {
+describe('Mac Chrome에서 localhost 직접 조작', { concurrency: 2, skip: !chrome }, () => {
   test('같은 페이지에서 기기를 전환하면 반응형 CSS와 DPR, 터치 좌표가 함께 바뀐다', async (t) => {
     const { web, take } = await app(
       t,
