@@ -53,7 +53,7 @@ async function pair(page: Page) {
   const { pairKey } = await (await page.request.get(admin + '/api/session')).json()
   const client = await page.context().newPage()
   await client.goto(origin + '/#key=' + pairKey)
-  await expect(connection(client)).toHaveText('Mac 연결됨')
+  await expect(connection(client)).toHaveText('컴퓨터 연결됨')
   await expect(page.locator('.pair')).toHaveCount(0)
   expect(client.url()).toBe(origin + '/')
   const saved = await client.evaluate(() => JSON.parse(localStorage.getItem('paired')!))
@@ -76,7 +76,7 @@ test('Mac과 태블릿을 모두 다시 열고 태블릿을 먼저 켜도 자동
   await page.goto(admin)
   await expect(connection(page)).toHaveText('연결 관리')
   offline = false
-  await expect(connection(reopened)).toHaveText('Mac 연결됨', { timeout: 10000 })
+  await expect(connection(reopened)).toHaveText('컴퓨터 연결됨', { timeout: 10000 })
   expect(await reopened.evaluate(() => JSON.parse(localStorage.getItem('paired')!))).toEqual(saved)
   await connection(reopened).click()
   await button(reopened, '연결 끊기').click()
@@ -134,4 +134,26 @@ test('저장된 주소에 다른 Mac이 응답하면 키를 전송하지 않는�
   await reopened.goto(origin)
   await expect(reopened.getByText(/이 주소의 Mac이 바뀌었습니다/)).toBeVisible()
   expect(authenticated).toBe(0)
+})
+
+test('태블릿 앱에서 컴퓨터 선택으로 돌아가도 기존 등록 키를 다시 쓸 수 있다', async ({ page, browser }) => {
+  const { pairKey } = await (await page.request.get(admin + '/api/session')).json()
+  const issued = await page.request.post(origin + '/api/pairing', {
+    headers: { Authorization: 'Bearer ' + pairKey },
+  })
+  expect(issued.ok()).toBeTruthy()
+  const { key } = await issued.json()
+  const client = await browser.newPage({ userAgent: 'Mozilla/5.0 TabletControlTablet/1.0' })
+  try {
+    await client.goto(origin + '/#key=' + key)
+    await expect(connection(client)).toHaveText('컴퓨터 연결됨')
+    await connection(client).click()
+    await button(client, '컴퓨터 선택').click()
+    await expect.poll(() => client.evaluate(() => sessionStorage.getItem('paired'))).toBeNull()
+    await client.goto('about:blank')
+    await client.goto(origin + '/#key=' + key)
+    await expect(connection(client)).toHaveText('컴퓨터 연결됨')
+  } finally {
+    await client.close()
+  }
 })

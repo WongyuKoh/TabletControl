@@ -71,6 +71,10 @@ form.addEventListener('submit', (event) => {
     return
   }
 
+  if (saveHost.checked) {
+    if (!writeHosts([target.origin, ...savedHosts().filter((item) => item !== target.origin)])) return
+    saveHost.checked = false
+  }
   // 키는 호스트로 이동하는 URL의 프래그먼트로만 전달한다.
   clearAddress()
   window.location.assign(target.href)
@@ -140,3 +144,55 @@ window.addEventListener('pagehide', () => {
 
 connect.disabled = false
 qrOpen.disabled = false
+
+const saveHost = document.querySelector<HTMLInputElement>('#save-host')!
+const hostList = document.querySelector<HTMLElement>('#saved-hosts')!
+const hostKey = 'tabletcontrol.hosts.v1'
+
+function savedHosts(): string[] {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem(hostKey) ?? '[]')
+    if (!Array.isArray(values)) return []
+    return values.filter((value) => {
+      if (typeof value !== 'string') return false
+      const target = normalizeConnectTarget(value)
+      return target.ok && target.origin === value
+    })
+  } catch {
+    return []
+  }
+}
+
+function writeHosts(hosts: string[]) {
+  try {
+    localStorage.setItem(hostKey, JSON.stringify(hosts))
+    renderHosts()
+    return true
+  } catch {
+    addressAlert.textContent =
+      '컴퓨터 목록을 변경할 수 없습니다. 브라우저의 저장 권한을 확인하거나 저장을 해제하고 연결하세요.'
+    return false
+  }
+}
+
+function renderHosts() {
+  hostList.replaceChildren()
+  for (const origin of savedHosts()) {
+    const row = document.createElement('div')
+    const link = document.createElement('a')
+    link.href = origin
+    link.textContent = origin
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '삭제'
+    remove.setAttribute('aria-label', origin + ' 목록에서 삭제')
+    remove.onclick = () => {
+      writeHosts(savedHosts().filter((item) => item !== origin))
+    }
+    row.append(link, remove)
+    hostList.append(row)
+  }
+}
+window.addEventListener('pageshow', renderHosts)
+window.addEventListener('storage', renderHosts)
+renderHosts()

@@ -382,3 +382,29 @@ input[aria-invalid='true'] {
     transition: none;
   }
 }
+
+.remember-host,
+#saved-hosts > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  margin: 10px 0;
+}
+#save-host {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+#saved-hosts a {
+  overflow-wrap: anywhere;
+}
+#saved-hosts button {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}

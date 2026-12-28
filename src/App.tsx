@@ -959,7 +959,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
                   link.host ? (
                     '연결 관리'
                   ) : (
-                    'Mac 연결됨'
+                    '컴퓨터 연결됨'
                   )
                 ) : link.host ? (
                   '태블릿 연결'

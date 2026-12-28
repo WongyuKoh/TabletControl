@@ -46,6 +46,7 @@
             <p id="target-preview" class="form-note" hidden>이동할 호스트: <bdi id="target-origin"></bdi></p>
             <p id="address-alert" class="message error" role="alert"></p>
 
+            <label class="remember-host"><input id="save-host" type="checkbox" /> 이 브라우저에 컴퓨터 주소 저장</label>
             <div class="actions">
               <button class="button primary" id="connect" type="submit" disabled>
                 연결하기
@@ -68,6 +69,7 @@
             <p id="qr-status" class="message" role="status"></p>
             <p id="qr-alert" class="message error" role="alert"></p>
           </form>
+          <nav id="saved-hosts" aria-label="저장한 컴퓨터"></nav>
 
           <section id="scanner" class="scanner" aria-labelledby="scanner-title" hidden>
             <div class="scanner-header">

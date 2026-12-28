@@ -550,7 +550,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     setSession(empty)
     setLastControl('')
     setLive(false)
-    if (session.remembered)
+    if (!nativeTablet && session.remembered)
       await request('pairing', token, 'DELETE', undefined, undefined, AbortSignal.timeout(3000)).catch(() =>
         notify('이 기기에서 연결을 지웠습니다. Mac에서도 모든 등록을 취소하려면 연결 해제를 누르세요.'),
       )
@@ -789,7 +789,7 @@ export function Connection({
   }
   return (
     <Modal
-      title={direct ? '서비스 연결' : host ? '태블릿 연결' : 'Mac 연결'}
+      title={direct ? '서비스 연결' : host ? '태블릿 연결' : nativeTablet ? '컴퓨터 연결' : 'Mac 연결'}
       close={close}
       action={
         <Button icon={BookOpen} label="연결 가이드" className="guide-link" disabled={busy} onClick={guide}>
@@ -1212,7 +1212,7 @@ export function Connection({
               </>
             ) : (
               <>
-                Mac에 연결했습니다.{' '}
+                컴퓨터에 연결했습니다.{' '}
                 {s.autoPaste ? (
                   <>
                     이미지를 받을 앱은 <strong>{target.name}</strong>입니다. Mac에서 입력창을 선택하세요.
@@ -1226,8 +1226,9 @@ export function Connection({
           </p>
           {s.remembered && (
             <p className="small">
-              다음부터 이 Mac에 자동으로 연결됩니다. {nativeTablet ? '‘다른 Mac에 연결’을' : '‘연결 끊기’를'}{' '}
-              누르면 이 기기의 등록이 삭제됩니다.
+              {nativeTablet
+                ? '마지막으로 선택한 컴퓨터에 자동으로 연결됩니다. 컴퓨터 선택에서 다른 컴퓨터를 추가하거나 선택하세요.'
+                : '다음부터 이 주소에서 자동으로 연결됩니다. 연결 끊기를 누르면 이 기기의 등록이 삭제됩니다.'}
             </p>
           )}
           {link.version &&
@@ -1251,7 +1252,7 @@ export function Connection({
               </Button>
             )}
             <Button
-              label={nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+              label={nativeTablet ? '컴퓨터 선택' : '연결 끊기'}
               icon={Unplug}
               disabled={busy}
               onClick={() =>
@@ -1261,7 +1262,7 @@ export function Connection({
                 })
               }
             >
-              {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+              {nativeTablet ? '컴퓨터 선택' : '연결 끊기'}
             </Button>
             <Button
               label="공유 화면 열기"
@@ -1278,7 +1279,7 @@ export function Connection({
         </>
       ) : nativeTablet ? (
         <>
-          <p>Mac에서 새 QR 코드를 열거나 참여자 초대 링크를 준비하세요.</p>
+          <p>저장한 컴퓨터를 선택하거나 새 QR 코드를 스캔하세요.</p>
           <Button label="다시 연결" icon={Camera} className="primary full" onClick={returnToScanner}>
             다시 연결
           </Button>

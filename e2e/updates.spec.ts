@@ -175,7 +175,7 @@ test('기존 1.0 앱은 QR 없이 설치 주소만 복사하고 브라우저는 
   await legacy.close()
   const web = await browser.newPage({ userAgent: 'Mozilla/5.0 (Linux; Android 14)' })
   await web.goto(address)
-  await expect(btn(web, '기기 연결')).toHaveText('Mac 연결됨')
+  await expect(btn(web, '기기 연결')).toHaveText('컴퓨터 연결됨')
   await btn(web, '기기 연결').click()
   await expect(web.getByText(/업데이트/)).toHaveCount(0)
   await web.close()
