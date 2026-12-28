@@ -32,6 +32,26 @@ class PairingStoreTest {
     private val key = generateKey()
     private val store = PairingStore(dir) { key }
 
+    @Test fun legacyRecordSurvivesAdditionSelectionReplacementAndDeletion() = runBlocking {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key)
+        file.writeBytes(cipher.iv + cipher.doFinal(saved.pairingBytes()))
+        val otherOrigin = "http://192.168.1.23:4176"
+        val other = requireNotNull(Connection.restore("$otherOrigin\n$device\n$id".toByteArray()))
+        assertTrue(store.save(other))
+        assertEquals(listOf(otherOrigin, origin), store.all().map { it.origin })
+        assertFalse(file.readBytes().decodeToString().contains(otherOrigin))
+        assertTrue(store.save(saved))
+        assertEquals(origin, PairingStore(dir) { key }.load()?.origin)
+        assertTrue(store.save(next))
+        store.forget(saved)
+        assertEquals(listOf(next.editorUrl, other.editorUrl), store.all().map { it.editorUrl })
+        store.forget(next)
+        assertEquals(other.editorUrl, store.load()?.editorUrl)
+        store.forget(other)
+        assertTrue(store.all().isEmpty())
+    }
+
     @Test fun encryptedFileRestoresAfterRestartAndRejectsTampering() = runBlocking {
         assertNull(store.load())
         assertTrue(store.save(saved))
