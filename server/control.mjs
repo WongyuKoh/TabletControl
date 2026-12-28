@@ -81,14 +81,22 @@ function publicError(e, message, kind) {
   if (
     kind === 'mac' &&
     typeof e?.message === 'string' &&
-    /^(?:[가-힣]|Mac |macOS )/.test(e.message) &&
-    !e.message.includes('\n')
+    /^(?:[가-힣]|Mac |macOS |Windows\b)/.test(e.message) &&
+    !/[\r\n]/.test(e.message)
   )
     message = e.message.slice(0, 200)
   return new RequestError(409, message)
 }
 
-export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs = 180000 }) {
+export function createControl({
+  openMac,
+  openApp,
+  openWeb,
+  listWindows,
+  leaseMs = 180000,
+  platform = process.platform,
+}) {
+  const windowsHost = platform === 'win32'
   let current, pending, timer
   async function dispose(adapter) {
     try {
@@ -102,7 +110,7 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
     current = undefined
     pending = undefined
     clearTimeout(timer)
-    if (old) void dispose(old.adapter)
+    return dispose(old?.adapter)
   }
   function renew(id) {
     if (!current || id !== current.info.id) throw stopped()
@@ -115,7 +123,13 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
     try {
       return await listWindows()
     } catch (e) {
-      throw publicError(e, 'Mac 창을 확인할 수 없습니다. 화면 기록 권한을 확인하세요.', 'mac')
+      throw publicError(
+        e,
+        windowsHost
+          ? 'Windows 창을 확인할 수 없습니다. 데스크톱이 잠금 상태인지 확인하세요.'
+          : 'Mac 창을 확인할 수 없습니다. 화면 기록 권한을 확인하세요.',
+        'mac',
+      )
     }
   }
   async function start(spec, ports, requireConfirmation = false) {
@@ -153,7 +167,9 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
       throw publicError(
         e,
         kind === 'mac'
-          ? '창을 열지 못했습니다. 화면 기록과 손쉬운 사용 권한을 확인하세요.'
+          ? windowsHost
+            ? 'Windows 창을 열지 못했습니다. 선택한 창이 열려 있는지 확인하세요.'
+            : '창을 열지 못했습니다. 화면 기록과 손쉬운 사용 권한을 확인하세요.'
           : '웹을 열지 못했습니다. localhost 또는 HTTPS 주소와 Chrome 설치 여부를 확인하세요.',
         kind,
       )
@@ -208,7 +224,12 @@ export function createControl({ openMac, openApp, openWeb, listWindows, leaseMs 
         stream,
       }
     } catch (e) {
-      throw publicError(e, '화면을 읽지 못했습니다. Mac에서 창이 열려 있는지 확인하세요.', target.info.kind)
+      const host = windowsHost ? 'Windows' : 'Mac'
+      throw publicError(
+        e,
+        `화면을 읽지 못했습니다. ${host}에서 창이 열려 있는지 확인하세요.`,
+        target.info.kind,
+      )
     }
   }
   async function input(data, files) {

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
-import { extname, join, relative, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { createControl, RequestError } from './control.mjs'
 import { createTeam } from './team.mjs'
@@ -47,7 +47,7 @@ function json(res, body, status = 200) {
   res.writeHead(status).end(data)
 }
 
-async function serveStatic(dist, path, res) {
+async function serveStatic(dist, path, res, windows) {
   let name
   try {
     name = path === '/' ? 'index.html' : decodeURIComponent(path)
@@ -56,14 +56,21 @@ async function serveStatic(dist, path, res) {
   }
   const type = staticTypes.get(extname(name).toLowerCase())
   const missing = new RequestError(404, '파일을 찾을 수 없습니다.')
-  if (!type || /[\\\0]/.test(name) || name.split('/').some((part) => part.startsWith('.'))) throw missing
+  if (
+    !type ||
+    /[\\\0]/.test(name) ||
+    (windows && name.includes(':')) ||
+    name.split('/').some((part) => part.startsWith('.'))
+  )
+    throw missing
 
   try {
     const root = await realpath(dist)
     const file = await realpath(join(root, name))
     // 심볼릭 링크를 따라간 실제 파일도 빌드 디렉터리 안에 있어야 한다.
     const local = relative(root, file)
-    if (local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile()) throw missing
+    if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile())
+      throw missing
     const bytes = await readFile(file)
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.length }).end(bytes)
   } catch (error) {
@@ -252,10 +259,13 @@ export function createHandler({
   lan = true,
   controllers = {},
   displays,
+  platform = process.platform,
 }) {
+  const windows = platform === 'win32'
+  const hostName = windows ? 'Windows' : 'Mac'
   const team = createTeam(isPng)
   const workspace = createWorkspace(isPng)
-  const control = createControl(controllers)
+  const control = createControl({ ...controllers, platform })
   const display = createDisplay(displays)
   const output = () =>
     displays?.appWindow
@@ -327,7 +337,7 @@ export function createHandler({
     if (!path.startsWith('/api/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD')
         throw new RequestError(405, '허용되지 않는 요청입니다.')
-      return serveStatic(dist, path, res)
+      return serveStatic(dist, path, res, windows)
     }
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
@@ -377,9 +387,9 @@ export function createHandler({
     }
     async function readWorkspace(limit) {
       const data = await readShared(limit)
-      // A paired tablet can outlive the process. Revision numbers start over on each Mac launch.
+      // 연결을 기억한 태블릿과 달리 작업 버전은 서버를 다시 시작할 때 초기화된다.
       if (deviceKey && data?.workspaceId !== workspaceId)
-        throw new RequestError(409, 'Mac에서 새 작업을 불러오는 중입니다.')
+        throw new RequestError(409, `${hostName}에서 새 작업을 불러오는 중입니다.`)
       return data
     }
     switch (route) {
@@ -401,7 +411,7 @@ export function createHandler({
         return updates.download(req, res)
       case 'POST /api/pairing':
         if (!pairingPort || !isTablet || deviceKey)
-          throw new RequestError(403, 'Mac의 메인 QR 코드로만 등록할 수 있습니다.')
+          throw new RequestError(403, `${hostName}의 메인 QR 코드로만 등록할 수 있습니다.`)
         return json(res, pairings.register())
       case 'DELETE /api/pairing':
         if (!deviceKey) throw new RequestError(403, '등록한 기기에서만 연결을 지울 수 있습니다.')
@@ -414,7 +424,11 @@ export function createHandler({
         } catch (e) {
           throw new RequestError(
             400,
-            /^(?:[가-힣]|Mac |macOS )/.test(e?.message) ? e.message : 'Mac에서 연결할 앱을 선택하세요.',
+            typeof e?.message === 'string' &&
+            /^(?:[가-힣]|Mac |macOS |Windows\b)/.test(e.message) &&
+            !/[\r\n]/.test(e.message)
+              ? e.message.slice(0, 200)
+              : `${hostName}에서 연결할 앱을 선택하세요.`,
           )
         }
       case 'GET /api/team':
@@ -470,7 +484,7 @@ export function createHandler({
           try {
             return json(res, await pasteText(value, { autoPaste }))
           } catch {
-            throw new RequestError(500, '문구를 Mac에 복사하지 못했습니다.')
+            throw new RequestError(500, `문구를 ${hostName}에 복사하지 못했습니다.`)
           }
         } finally {
           attaching = false
@@ -520,7 +534,7 @@ export function createHandler({
         } catch {
           throw new RequestError(
             503,
-            '실행 중인 앱을 확인하지 못했습니다. 자동 붙여넣기를 끄면 Mac에 복사할 수 있습니다.',
+            `실행 중인 앱을 확인하지 못했습니다. 자동 붙여넣기를 끄면 ${hostName}에 복사할 수 있습니다.`,
           )
         }
       }
@@ -573,7 +587,7 @@ export function createHandler({
           if (error instanceof RequestError) throw error
           throw new RequestError(
             400,
-            '웹 화면을 불러오지 못했습니다. Mac의 localhost 주소와 Chrome 설치 여부를 확인해 주세요.',
+            `웹 화면을 불러오지 못했습니다. ${hostName}의 localhost 주소와 Chrome 설치 여부를 확인해 주세요.`,
           )
         } finally {
           rendering = false
@@ -587,7 +601,7 @@ export function createHandler({
             ? undefined
             : (apps.get(wanted) ?? (pasteTarget?.id === wanted ? pasteTarget : undefined))
         if (settings.enabled && wanted !== t3 && !selected)
-          throw new RequestError(400, 'Mac에서 앱 목록을 불러와 받을 앱을 선택하세요.')
+          throw new RequestError(400, `${hostName}에서 앱 목록을 불러와 받을 앱을 선택하세요.`)
         if (!settings.enabled) {
           pairings?.clear()
           updates?.clear()
@@ -673,7 +687,7 @@ export function createHandler({
             ).catch(() => {
               throw new RequestError(
                 500,
-                'Mac 클립보드 복사에 실패했습니다. Mac의 로그인 상태를 확인하거나 PNG로 저장하세요.',
+                `${hostName} 클립보드 복사에 실패했습니다. ${hostName}의 로그인 상태를 확인하거나 PNG로 저장하세요.`,
               )
             }),
           )
@@ -686,7 +700,7 @@ export function createHandler({
     }
   }
 
-  return (req, res) => {
+  function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -699,4 +713,10 @@ export function createHandler({
       json(res, { message: '요청을 처리하지 못했습니다.' }, 500)
     })
   }
+  handler.shutdown = () => {
+    guestKey = undefined
+    workspace.reset()
+    return Promise.all([control.stop(), display.stop()])
+  }
+  return handler
 }

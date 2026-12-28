@@ -1,10 +1,12 @@
-import { hash } from 'node:crypto'
-import { lstat, mkdir, rm } from 'node:fs/promises'
+import { hash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, open as openFile, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { RequestError } from './control.mjs'
 
 const inUse = () => new RequestError(409, '이 주소의 웹 조작을 종료한 뒤 다시 시도하세요.')
+const permissions = () => new RequestError(500, '웹 로그인 저장 폴더 권한을 확인하세요.')
+const sharingViolation = new Set(['EACCES', 'EPERM', 'EBUSY'])
 
 export function localSite(url) {
   const site = typeof url === 'string' && URL.parse(url)
@@ -18,23 +20,52 @@ export function localSite(url) {
     return site.origin
 }
 
-async function privateDirectory(path) {
-  await mkdir(path, { recursive: true, mode: 0o700 })
-  const info = await lstat(path)
-  if (!info.isDirectory() || info.uid !== process.getuid() || info.mode & 0o077)
-    throw new RequestError(500, '웹 로그인 저장 폴더 권한을 확인하세요.')
+async function privateDirectory(path, windows) {
+  try {
+    await mkdir(path, { recursive: true, mode: 0o700 })
+    const info = await lstat(path)
+    if (!info.isDirectory()) throw permissions()
+    if (windows) {
+      // Windows의 mode와 fs.access는 ACL의 파일 생성 권한을 확인하지 못한다.
+      const probe = join(path, '.write-' + randomUUID())
+      const handle = await openFile(probe, 'wx')
+      try {
+        await handle.close()
+      } finally {
+        await unlink(probe)
+      }
+    } else if (info.uid !== process.getuid() || info.mode & 0o077) throw permissions()
+  } catch (error) {
+    if (windows) throw permissions()
+    throw error
+  }
+}
+
+async function checkProfileLock(path, windows) {
+  // lstat는 POSIX의 끊어진 잠금 심볼릭 링크도 찾아낸다. Windows Chrome은 lockfile을 쓴다.
+  for (const name of windows ? ['lockfile', 'SingletonLock'] : ['SingletonLock']) {
+    try {
+      await lstat(join(path, name))
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      if (windows && sharingViolation.has(error.code)) throw inUse()
+      throw error
+    }
+    throw inUse()
+  }
 }
 
 // Chrome 쿠키는 포트를 구분하지 않는다. 개발 서버마다 독립된 전용 프로필을 쓴다.
-export function createWebSessions(root) {
+export function createWebSessions(root, { platform = process.platform } = {}) {
+  const windows = platform === 'win32'
   const active = new Map()
   const temporary = new Map()
   let stopping = false
 
   async function directory(origin) {
-    await privateDirectory(root)
+    await privateDirectory(root, windows)
     const path = join(root, hash('sha256', origin))
-    await privateDirectory(path)
+    await privateDirectory(path, windows)
     return path
   }
 
@@ -91,12 +122,12 @@ export function createWebSessions(root) {
   async function remove(origin) {
     try {
       const path = await directory(origin)
-      // 같은 Mac에서 별도로 실행한 서버의 Chrome 프로필도 보호한다.
-      const lock = await lstat(join(path, 'SingletonLock')).catch((error) => {
-        if (error.code !== 'ENOENT') throw error
+      // 같은 컴퓨터에서 별도로 실행한 서버의 Chrome 프로필도 보호한다.
+      await checkProfileLock(path, windows)
+      await rm(path, { recursive: true, force: true }).catch((error) => {
+        if (windows && sharingViolation.has(error.code)) throw inUse()
+        throw error
       })
-      if (lock) throw inUse()
-      await rm(path, { recursive: true, force: true })
       temporary.delete(origin)
     } finally {
       active.delete(origin)
