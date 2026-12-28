@@ -1,6 +1,7 @@
 package local.tabletcontrol.tablet
 
 import android.Manifest
+import local.tabletcontrol.tablet.databinding.SavedConnectionBinding
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -42,7 +43,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var scanner: QrScanner
     private val files = EditorFiles(this)
     private val updates = TabletUpdates(this)
-    private var savedConnection: Connection? = null
     private var verification: Job? = null
     private var web: WebView? = null
     private val store by lazy { PairingStore(noBackupFilesDir) }
@@ -71,12 +71,6 @@ class MainActivity : ComponentActivity() {
         }
         ui.cancel.setOnClickListener { showStart() }
         ui.cancelConnection.setOnClickListener { showStart() }
-        ui.reconnect.setOnClickListener { savedConnection?.let { reconnect(it) } }
-        ui.forget.setOnClickListener {
-            val saved = savedConnection ?: return@setOnClickListener
-            showStart(forget = saved)
-            lifecycleScope.launch { saved.revoke() }
-        }
         ui.paste.setOnClickListener {
             val clip = getSystemService(ClipboardManager::class.java).primaryClip
             val text = clip?.getItemAt(0)?.text?.toString().orEmpty().trim()
@@ -143,9 +137,12 @@ class MainActivity : ComponentActivity() {
         lifecycle.withStarted { ui.progress.setText(R.string.reconnecting) }
     }
 
-    private fun reconnect(saved: Connection, afterLoadFailure: Boolean = false) {
+    private fun reconnect(saved: Connection, afterLoadFailure: Boolean = false, selected: Boolean = false) {
         showLoading(R.string.reconnecting)
         verification = lifecycleScope.launch {
+            if (selected && !store.save(saved)) {
+                Toast.makeText(this@MainActivity, R.string.selection_failed, Toast.LENGTH_LONG).show()
+            }
             if (afterLoadFailure) waitForRetry(5)
             when (saved.reconnect(::waitForRetry)) {
                 Connection.Reconnect.CONNECTED -> openEditor(saved)
@@ -164,8 +161,6 @@ class MainActivity : ComponentActivity() {
         fun exit(message: Int) {
             if (web !== view) return
             when {
-                // Only tabletcontrol://connect signals an explicit exit from this editor.
-                message == 0 && connection.paired -> showStart(forget = connection)
                 message == R.string.load_failed && connection.paired && ui.loading.isVisible ->
                     reconnect(connection, afterLoadFailure = true)
                 else -> showStart(message)
@@ -189,19 +184,29 @@ class MainActivity : ComponentActivity() {
         ui.scanner.isVisible = false
         ui.start.isVisible = !automatic
         ui.loading.isVisible = automatic
-        savedConnection = null
+        ui.saved.removeAllViews()
         ui.saved.isVisible = false
         ui.error.isVisible = message != 0
         if (message != 0) ui.error.setText(message)
         verification = lifecycleScope.launch {
-            if (forget != null) store.forget(forget)
-            val saved = store.load()
+            if (forget != null && !store.forget(forget)) {
+                Toast.makeText(this@MainActivity, R.string.delete_failed, Toast.LENGTH_LONG).show()
+            }
+            val connections = store.all()
+            val saved = connections.firstOrNull()
             if (automatic && saved != null) return@launch reconnect(saved)
             ui.loading.isVisible = false
             ui.start.isVisible = true
-            savedConnection = saved
             ui.saved.isVisible = saved != null
-            ui.origin.text = saved?.origin
+            for (connection in connections) {
+                val row = SavedConnectionBinding.inflate(layoutInflater, ui.saved, true)
+                row.origin.text = connection.origin
+                row.reconnect.setOnClickListener { reconnect(connection, selected = true) }
+                row.forget.setOnClickListener {
+                    showStart(forget = connection)
+                    lifecycleScope.launch { connection.revoke() }
+                }
+            }
         }
     }
 
