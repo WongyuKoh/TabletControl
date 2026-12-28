@@ -17,7 +17,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'tablet-apk-sign-'))
 const apk = join(scratch, 'TabletControl.apk')
 try {
   const gradle = resolve('mobile/android')
-  execFileSync('./gradlew', [':app:testReleaseUnitTest', ':app:assembleRelease'], {
+  execFileSync('./gradlew', [':app:testDebugUnitTest', ':app:assembleRelease'], {
     cwd: gradle,
     stdio: 'inherit',
   })

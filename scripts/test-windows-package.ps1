@@ -26,6 +26,12 @@ try {
         }
     }
     if (-not $ready) { throw 'The bundled host and tablet endpoints did not start.' }
+    foreach ($port in $ports) {
+        $listener = Get-NetTCPConnection -State Listen -LocalPort $port
+        if (@($listener).Count -ne 1 -or $listener.LocalAddress -ne '127.0.0.1') {
+            throw "Smoke-test port $port was not restricted to loopback."
+        }
+    }
     $editor = Invoke-WebRequest -Uri 'http://127.0.0.1:4175/' -UseBasicParsing -TimeoutSec 5
     if ($editor.StatusCode -ne 200 -or $editor.Content -notmatch '/assets/index-[^" ]+\.js') {
         throw 'The editor assets were not served.'

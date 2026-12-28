@@ -14,6 +14,8 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.available }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,6 +32,7 @@ jobs:
       - name: Build Android test package
         run: npm run tablet:android
       - name: Sign APK for release if a fixed signing key is configured
+        id: sign
         if: github.ref_type == 'tag'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -48,6 +51,7 @@ jobs:
           TABLET_ANDROID_KEYSTORE="$keyfile" npm run tablet:android:release
           mkdir -p release/signed
           cp release/TabletControl.apk release/TabletControl.android.json release/signed/
+          echo 'available=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: android-test
@@ -56,7 +60,7 @@ jobs:
             release/TabletControl.android.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag' && hashFiles('release/signed/TabletControl.apk') != ''
+        if: steps.sign.outputs.available == 'true'
         with:
           name: android-signed
           path: release/signed/
@@ -120,10 +124,10 @@ jobs:
           path: artifacts
           merge-multiple: true
       - uses: actions/download-artifact@v4
+        if: needs.android.outputs.signed == 'true'
         with:
-          pattern: android-signed
+          name: android-signed
           path: artifacts
-          merge-multiple: true
       - name: Check the tag and prepare a draft (do not publish)
         env:
           GH_TOKEN: ${{ github.token }}
