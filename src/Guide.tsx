@@ -11,7 +11,7 @@ function TabletGuide({ port }: { port: number }) {
   return (
     <>
       <h3>같은 Wi-Fi에서 연결하기</h3>
-      <p>Mac과 태블릿에서 TabletControl을 여세요. 태블릿에 앱이 없으면 브라우저로도 연결할 수 있습니다.</p>
+      <p>Mac 또는 Windows PC에서 TabletControl을 실행하세요. iPad는 설치 없이 Safari로, 갤럭시 탭은 Chrome 또는 설치한 앱으로 연결할 수 있습니다.</p>
       <ol>
         <li>
           두 기기를 같은 개인 Wi-Fi에 연결하세요. Mac에서 <strong>태블릿 연결 → 연결 시작</strong>을 누르고 QR
@@ -41,19 +41,17 @@ function TabletGuide({ port }: { port: number }) {
         마세요.
       </p>
       <details onToggle={revealSteps}>
-        <summary>갤럭시 탭과 iPad에 앱 설치하기</summary>
+        <summary>갤럭시 탭 앱 설치와 iPad 웹 사용</summary>
         <ul>
           <li>
-            갤럭시 탭에서는 Mac에서 받은 <code>TabletControl.apk</code>를 내 파일에서 열어 설치하세요.
+            갤럭시 탭에서는 GitHub Releases에서 받은 <code>TabletControl.apk</code> 또는 호스트 앱의 설치 QR로 받은 파일을 열어 설치하세요.
           </li>
           <li>
-            iPad에서는 Mac의 Xcode에서 iPad용 프로젝트를 여세요. 서명 팀과 연결한 iPad를 선택하고
-            <strong> Run</strong>을 누르세요. 로컬 네트워크 접근을 허용하세요.
+            iPad는 별도 앱을 설치하지 않습니다. Safari에서 GitHub Pages 연결 화면을 열고 호스트의 QR 코드를 스캔하거나 연결 주소를 붙여넣으세요.
           </li>
         </ul>
         <p>
-          앱을 열고 메인 QR 코드나 본인에게 온 참여자 초대 링크로 연결하세요. 다른 기기로 전환하려면
-          편집기에서 <strong>Mac 연결됨 → 다른 Mac에 연결</strong>을 누르세요. 참여자에게는 이름이 표시됩니다.
+          갤럭시 탭 앱이나 iPad 브라우저에서 메인 QR 코드 또는 본인에게 온 참여자 초대 링크로 연결하세요. 참여자에게는 이름이 표시됩니다.
         </p>
       </details>
       <details onToggle={revealSteps}>
@@ -75,10 +73,6 @@ function TabletGuide({ port }: { port: number }) {
           <li>
             앱을 처음 설치할 때는 Mac의 <strong>태블릿 연결 → 갤럭시 탭 설치 QR</strong>을 기본 카메라로
             스캔하세요. 연결 중에는 <strong>연결 관리</strong>에서 열 수 있습니다.
-          </li>
-          <li>
-            iPad는 Xcode에서 같은 서명 팀과 번들 ID로 다시 실행하세요. Apple 배포 링크가 설정되어 있으면{' '}
-            <strong>Apple에서 열기</strong>를 선택할 수 있습니다.
           </li>
         </ol>
         <p>
@@ -135,7 +129,7 @@ function TabletGuide({ port }: { port: number }) {
       </details>
       <details onToggle={revealSteps}>
         <summary>iPad와 Android 홈 화면에 설치하기</summary>
-        <p>태블릿에서 HTTPS 주소나 Android USB의 localhost 주소로 여세요.</p>
+        <p>연결된 편집기의 HTTPS 주소나 Android USB의 localhost 주소를 브라우저에서 연 뒤 설치하세요. GitHub Pages의 연결 전 화면은 편집기 자체가 아니므로 홈 화면 앱으로 설치하지 않습니다.</p>
         <ul>
           <li>
             <strong>iPad</strong>는 Safari의 공유 메뉴에서 <strong>홈 화면에 추가</strong>를 누르고 웹 앱으로
@@ -221,9 +215,8 @@ function ScreenGuide() {
             기기에만 사용하세요.
           </li>
           <li>
-            갤럭시 탭과 iPad 앱에서는 첫 화면에서 참여자 QR 코드를 스캔하거나 초대 링크를 붙여넣으세요.
-            브라우저에서는 링크를 열고, Mac 앱에서는 <strong>화면 공유 → 초대 링크로 참여</strong>를
-            선택하세요.
+            갤럭시 탭 앱과 iPad 브라우저에서는 참여자 QR 코드를 스캔하거나 받은 초대 링크를 여세요.
+            호스트 앱에서는 <strong>화면 공유 → 초대 링크로 참여</strong>를 선택할 수 있습니다.
           </li>
           <li>
             메인이 <strong>현재 화면으로 공동 편집 시작</strong>을 누르면 초대 링크를 연 참여자의 편집기에
