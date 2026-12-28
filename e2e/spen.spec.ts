@@ -112,10 +112,41 @@ test('옆 버튼을 누른 채 호버해도 펜촉이 닿은 구간만 지운다
   expect(await pixel(0.5)).not.toEqual(marked)
 })
 
-test('한 획 안에서 형광펜과 지우개를 전환하고 한 번에 실행 취소한다', async ({ page }) => {
+test('앱에서 호버 버튼은 도구만 바꾸고 접촉 중 버튼을 놓아도 펜을 뗄 때까지 지운다', async ({ page }) => {
+  const { send, pixel } = await board(page)
+  const press = (detail: boolean) =>
+    page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent('tabletcontrol:pen-button', { detail })),
+      detail,
+    )
+  const eraser = tool(page, '지우개')
+  const base = await pixel(0.39)
+  await send('pointerdown', 0.15, 0, 1, 0.6)
+  await send('pointermove', 0.5, -1, 1, 0.6)
+  await send('pointerup', 0.5, 0, 0)
+  await press(true)
+  await expect(eraser).toHaveAttribute('aria-pressed', 'true')
+  expect(await pixel(0.39)).not.toEqual(base)
+  await press(false)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await press(true)
+  await send('pointerdown', 0.2, 0, 1, 0.5)
+  await press(false)
+  await send('pointermove', 0.45, -1, 1, 0.6)
+  await expect(eraser).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerup', 0.45, 0, 0)
+  expect(await pixel(0.39)).toEqual(base)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerdown', 0.39, 0, 1, 0.6)
+  await send('pointerup', 0.39, 0, 0)
+  expect(await pixel(0.39)).not.toEqual(base)
+})
+
+test('형광펜에서 지우개로 전환하면 버튼을 놓아도 계속 지우고 한 번에 실행 취소한다', async ({ page }) => {
   const { send, pixel } = await board(page)
   await button(page, '형광펜').click()
   const base = await pixel(0.25)
+  const before = await pixel(0.16)
   await send('pointerdown', 0.1, 0, 1, 0.6)
   await send('pointermove', 0.3, -1, 1, 0.6)
   await expect.poll(() => pixel(0.25)).not.toEqual(base)
@@ -124,16 +155,17 @@ test('한 획 안에서 형광펜과 지우개를 전환하고 한 번에 실행
   await expect.poll(() => pixel(0.25)).toEqual(base)
   await send('pointermove', 0.2, 2, 1, 0.6)
   await send('pointermove', 0.15, -1, 1, 0.6)
+  await expect(tool(page, '지우개')).toHaveAttribute('aria-pressed', 'true')
   await send('pointerup', 0.15, 0, 0)
   await expect(layers(page)).toHaveCount(3)
   await expect(layers(page).first()).toHaveText('형광펜')
-  const retained = await pixel(0.16)
+  expect(await pixel(0.16)).toEqual(before)
   expect(await pixel(0.25)).toEqual(base)
   await button(page, '실행 취소').click()
   await expect(layers(page)).toHaveCount(2)
   await button(page, '다시 실행').click()
   await expect(layers(page)).toHaveCount(3)
-  expect(await pixel(0.16)).toEqual(retained)
+  expect(await pixel(0.16)).toEqual(before)
   expect(await pixel(0.25)).toEqual(base)
 })
 
@@ -317,7 +349,7 @@ test('레이어별 삭제는 빈 도형의 안쪽을 건너뛰고 테두리에 �
   await expect(layers(page)).toHaveCount(2)
 })
 
-test('한 획에서 레이어별 삭제로 바꿨다가 펜으로 돌아오면 마지막 펜 구간만 남는다', async ({ page }) => {
+test('한 획에서 레이어별 삭제로 바꾸면 다음 접촉부터 다시 그린다', async ({ page }) => {
   const { send, pixel } = await board(page)
   await tool(page, '지우개').click()
   await button(page, '레이어별 삭제').click()
@@ -330,8 +362,123 @@ test('한 획에서 레이어별 삭제로 바꿨다가 펜으로 돌아오면 �
   await expect.poll(() => pixel(0.15)).toEqual(base)
   await send('pointermove', 0.33, -1, 1, 0.5)
   await send('pointerup', 0.4, 0, 0)
+  await expect(layers(page)).toHaveCount(2)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerdown', 0.4, 0, 1, 0.5)
+  await send('pointerup', 0.4, 0, 0)
   await expect(layers(page)).toHaveCount(3)
   await expect(layers(page).first()).toHaveText('펜')
   await button(page, '실행 취소').click()
   await expect(layers(page)).toHaveCount(2)
+})
+
+test('펜을 뗀 뒤 텍스트 추가가 유지되고 손가락으로 한 번 눌러서도 바로 입력한다', async ({ page }) => {
+  const { send, canvas } = await board(page)
+  await tool(page, '텍스트').tap()
+  const dialog = page.getByRole('dialog', { name: '텍스트 추가' })
+  const field = page.getByLabel('텍스트 내용')
+  await send('pointerdown', 0.1, 0, 1, 0.5)
+  await expect(dialog).toHaveCount(0)
+  await send('pointercancel', 0.1, 0, 0)
+  await expect(dialog).toHaveCount(0)
+  await send('pointerdown', 0.1, 0, 1, 0.5)
+  await send('pointerup', 0.1, 0, 0)
+  await expect(field).toBeFocused()
+  // Some tablet WebViews retarget the original compatibility click to the new backdrop.
+  await dialog.dispatchEvent('click')
+  await expect(field).toBeFocused()
+  await page.keyboard.insertText('버튼 위치')
+  await button(page, '텍스트 적용').tap()
+  await expect(layers(page).first()).toHaveText('버튼 위치')
+  await tool(page, '텍스트').tap()
+  await canvas.tap({ position: { x: 12, y: 24 } })
+  await expect(field).toBeFocused()
+  await page.keyboard.insertText('간격 수정')
+  await button(page, '텍스트 적용').tap()
+  await expect(dialog).toHaveCount(0)
+  await button(page, '텍스트 수정').tap()
+  await expect(field).toHaveValue('간격 수정')
+})
+
+test('새 창의 닫기 버튼이 나타날 자리를 탭해도 입력창이 유지된다', async ({ page }) => {
+  await page.setViewportSize({ width: 1320, height: 860 })
+  const { canvas } = await board(page)
+  await tool(page, '텍스트').tap()
+  await canvas.tap({ position: { x: 40, y: 50 } })
+  const close = button(page, '닫기')
+  const r = (await close.boundingBox())!
+  await close.tap()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const point = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+  expect(await canvas.evaluate((c, p) => document.elementFromPoint(p.x, p.y) === c, point)).toBe(true)
+  await page.touchscreen.tap(point.x, point.y)
+  await expect(page.getByLabel('텍스트 내용')).toBeFocused()
+  await close.tap()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('클릭 이벤트가 없는 펜 입력으로도 모달 밖을 눌렀다 떼면 닫힌다', async ({ page }) => {
+  const { canvas } = await board(page)
+  await tool(page, '텍스트').tap()
+  await canvas.tap({ position: { x: 40, y: 60 } })
+  const dialog = page.getByRole('dialog', { name: '텍스트 추가' })
+  const text = page.getByLabel('텍스트 내용')
+  await expect(text).toBeFocused()
+  await text.fill('입력 중')
+  const pen = (type: string, pointerId = 77) =>
+    dialog.dispatchEvent(type, {
+      pointerType: 'pen',
+      pointerId,
+      isPrimary: true,
+      button: 0,
+      buttons: type === 'pointerdown' ? 1 : 0,
+      clientX: 12,
+      clientY: 180,
+    })
+  await pen('pointerup')
+  await pen('pointerdown')
+  await pen('pointercancel')
+  await pen('pointerup')
+  await expect(text).toHaveValue('입력 중')
+  await pen('pointerdown')
+  await pen('pointerup', 78)
+  await expect(text).toHaveValue('입력 중')
+  await pen('pointerup')
+  await expect(dialog).toHaveCount(0)
+  await expect(layers(page)).toHaveCount(2)
+})
+
+test('창 안을 누르거나 경계를 넘어 드래그하면 유지되고 바깥 탭은 뒤의 도구를 실행하지 않는다', async ({
+  page,
+}) => {
+  await board(page)
+  const dialog = page.getByRole('dialog', { name: '화면 가져오기' })
+  const arrow = tool(page, '화살표')
+  const point = (await arrow.boundingBox())!
+  const x = point.x + point.width / 2,
+    y = point.y + point.height / 2
+  await button(page, '파일 메뉴').tap()
+  await dialog.locator('h2').tap()
+  const bounds = (await dialog.boundingBox())!
+  await page.mouse.move(bounds.x + 24, bounds.y + 26)
+  await page.mouse.down()
+  await page.mouse.move(x, y, { steps: 5 })
+  await page.mouse.up()
+  await expect(dialog).toBeVisible()
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + 24, bounds.y + 26, { steps: 5 })
+  await page.mouse.up()
+  await expect(dialog).toBeVisible()
+  await page.touchscreen.tap(x, y)
+  await expect(dialog).toHaveCount(0)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, '파일 메뉴').click()
+  await dialog.getByRole('button', { name: '연결 가이드' }).click()
+  await expect(page.getByRole('dialog', { name: '연결 가이드' })).toBeVisible()
+  await page.mouse.click(x, y)
+  await expect(page.getByRole('dialog', { name: '연결 가이드' })).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await page.mouse.click(x, y)
+  await expect(dialog).toHaveCount(0)
+  await expect(tool(page, '펜')).toHaveAttribute('aria-pressed', 'true')
 })

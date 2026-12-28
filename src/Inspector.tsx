@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import {
   MousePointer2,
+  Ruler,
   SquareDashedMousePointer,
   Hand,
   PenTool,
@@ -20,6 +21,7 @@ import {
   LockKeyhole,
   LockKeyholeOpen,
   Layers,
+  GripVertical,
   ChevronUp,
   ChevronDown,
   Copy,
@@ -31,6 +33,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
+  clamp,
   inkPath,
   thumbnail,
   titles,
@@ -41,12 +44,16 @@ import {
   type Pt,
   type EraserMode,
 } from './model'
+import { measure, type Axis } from './ruler'
 import { Button, Slider, Switch } from './controls'
+import { hasOutline, LineOptions, previewBackground } from './LineOptions'
+import './color-picker.css'
 
 const palette = ['#ff535e', '#ff913f', '#ffd249', '#58d68e', '#4ab9ff', '#9874ff', '#ffffff', '#141419']
 const icons: Record<Tool, LucideIcon> = {
   select: MousePointer2,
   region: SquareDashedMousePointer,
+  ruler: Ruler,
   hand: Hand,
   pen: PenTool,
   marker: Highlighter,
@@ -62,15 +69,17 @@ const icons: Record<Tool, LucideIcon> = {
   image: ImagePlus,
 }
 const groups: Tool[][] = [
-  ['select', 'region', 'hand'],
+  ['select', 'region', 'ruler', 'hand'],
   ['pen', 'marker', 'eraser'],
   ['arrow', 'line', 'rect', 'ellipse', 'text'],
   ['bucket', 'picker', 'mosaic', 'image'],
 ]
+const pasteTip = '‘복사’를 누른 뒤 붙여넣을 곳을 길게 누르세요.'
 const tips: Partial<Record<Tool, string>> = {
-  select: '표시를 드래그해 이동하고 모서리에서 크기와 각도를 조절하세요.',
-  region:
-    '드래그해 영역을 고르세요. 휴지통을 누르면 선택한 레이어에서 상자 안만 지워집니다. 상자 안을 끌면 옮길 수 있습니다.',
+  select: '변 가운데를 끌면 가로나 세로만, 모서리를 끌면 비율을 유지하며 크기가 바뀝니다. ' + pasteTip,
+  text: '글자를 넣을 곳을 한 번 누른 뒤 입력하세요.',
+  ruler: '두 점을 차례로 누르거나 드래그하세요. 측정할 때마다 레이어가 추가됩니다.',
+  region: '영역을 고른 뒤 흰 사각형을 끌어 크기를 바꾸거나 상자 안을 끌어 옮기세요. ' + pasteTip,
   hand: '화면을 끌어 이동하거나 두 손가락으로 확대하세요.',
   picker: '화면을 눌러 사용할 색상을 가져오세요.',
   mosaic: '가릴 부분을 사각형으로 지정하세요.',
@@ -184,15 +193,7 @@ function Preview({ ink, tool }: { ink: Ink; tool: Tool }) {
       height={112}
       ref={ref}
       className="brush-preview"
-      style={{
-        background:
-          parseInt(ink.color.slice(1, 3), 16) +
-            parseInt(ink.color.slice(3, 5), 16) +
-            parseInt(ink.color.slice(5, 7), 16) <
-          180
-            ? '#abaebe'
-            : undefined,
-      }}
+      style={previewBackground(ink.color)}
       aria-label="획 미리보기"
     />
   )
@@ -226,7 +227,12 @@ function LayerPreview({ item }: { item: Layer }) {
   if (item.items?.length === 0) return <span className="mini empty" aria-hidden />
   return <canvas ref={ref} className="mini" width={114} height={90} aria-hidden />
 }
-function PaletteControl({ color, setColor }: { color: string; setColor: (c: string) => void }) {
+function PaletteControl({
+  color,
+  setColor,
+  picking = false,
+  onPickColor,
+}: { color: string; setColor: (c: string) => void } & Pick<Props, 'picking' | 'onPickColor'>) {
   return (
     <div className="colors">
       <div className="row">
@@ -242,7 +248,15 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
             onChange={(e) => setColor(e.target.value)}
           />
         </label>
+        {onPickColor && (
+          <Button label="화면에서 색상 선택" icon={Pipette} active={picking} onClick={onPickColor} />
+        )}
       </div>
+      {onPickColor && picking && (
+        <p className="tip" role="status">
+          원하는 색을 누르세요. 스포이트를 다시 누르면 취소됩니다.
+        </p>
+      )}
       <div className="swatches">
         {palette.map((c) => (
           <button
@@ -267,17 +281,38 @@ function PaletteControl({ color, setColor }: { color: string; setColor: (c: stri
     </div>
   )
 }
+function Measurement({ line }: { line?: Layer }) {
+  const value = line && measure(line)
+  return (
+    <div className="measurement" aria-label="측정값">
+      <div className="row">
+        거리 <strong>{value ? value.length + ' px' : '—'}</strong>
+      </div>
+      <div className="row">
+        <span>가로 {value ? Math.abs(value.dx) + ' px' : '—'}</span>
+        <span>세로 {value ? Math.abs(value.dy) + ' px' : '—'}</span>
+      </div>
+    </div>
+  )
+}
 type Props = {
+  selectedObject?: Layer
+  selectedMark?: Layer
+  axis: Axis
+  setAxis: (value: Axis) => void
+  rulerPreview?: Layer
   people: React.ReactNode
   tool: Tool
   eraserMode: EraserMode
   ink: Ink
   change: (i: Partial<Ink>) => void
+  picking?: boolean
+  onPickColor?: () => void
   doc: Doc
   selected?: Layer
   select: (l: Layer) => void
   patch: (i: Partial<Layer>, l?: Layer) => void
-  move: (n: number) => void
+  move: (offset: number, item?: Layer) => void
   duplicate: () => void
   remove: (layer: Layer) => void
   clear: () => void
@@ -289,14 +324,144 @@ type Props = {
   tolerance: number
   setTolerance: (v: number) => void
 }
+
+type LayerDrag = {
+  handle: HTMLButtonElement
+  pointerId: number
+  item: Layer
+  from: number
+  startY: number
+  x: number
+  y: number
+  active: boolean
+  frame: number
+}
+
+function useLayerReorder(layers: Layer[], move: Props['move']) {
+  const list = useRef<HTMLDivElement>(null)
+  const drag = useRef<LayerDrag | null>(null)
+  const [preview, setPreview] = useState<{ from: number; to?: number }>()
+
+  function cancel() {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    cancelAnimationFrame(d.frame)
+    if (d.handle.hasPointerCapture(d.pointerId)) d.handle.releasePointerCapture(d.pointerId)
+    setPreview(undefined)
+  }
+  useLayoutEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || !drag.current) return
+      e.preventDefault()
+      cancel()
+    }
+    window.addEventListener('keydown', escape, true)
+    window.addEventListener('blur', cancel)
+    return () => {
+      window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('blur', cancel)
+      cancel()
+    }
+  }, [layers])
+
+  function start(e: PointerEvent<HTMLButtonElement>, item: Layer, from: number) {
+    if (drag.current || !e.isPrimary || e.button !== 0 || e.currentTarget.disabled) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    drag.current = {
+      handle: e.currentTarget,
+      pointerId: e.pointerId,
+      item,
+      from,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      active: false,
+      frame: 0,
+    }
+  }
+
+  // The rows stay in place until release. Crossing a neighbour's midpoint
+  // moves the insertion line past it, including when the list scrolls.
+  function target(d: LayerDrag) {
+    const bounds = list.current!.getBoundingClientRect()
+    const { top, height } = d.handle.getBoundingClientRect()
+    // Other participants' rows may precede our own in the same scroll area.
+    const first = top - d.from * height
+    if (
+      !height ||
+      d.x < bounds.left ||
+      d.x > bounds.right ||
+      d.y < Math.max(first, bounds.top) ||
+      d.y > bounds.bottom
+    )
+      return
+    const distance = d.y - (top + height / 2)
+    // Allow one pixel for rounding when dropping on the exact centre.
+    const steps = Math.trunc((distance + Math.sign(distance)) / height)
+    const to = clamp(d.from + steps, 0, layers.length - 1)
+    const edge = 32
+    const speed = Math.min(0, d.y - bounds.top - edge) + Math.max(0, d.y - bounds.bottom + edge)
+    const scroll = Math.sign(speed) * Math.ceil(Math.abs(speed) / 4)
+    return { to, scroll: Math.max(scroll, Math.min(0, first - bounds.top)) }
+  }
+
+  function update() {
+    const d = drag.current
+    if (!d?.active) return
+    const { to, scroll } = target(d) ?? {}
+    setPreview((prev) => (prev?.from === d.from && prev.to === to ? prev : { from: d.from, to }))
+    cancelAnimationFrame(d.frame)
+    if (scroll) {
+      d.frame = requestAnimationFrame(() => {
+        list.current!.scrollTop += scroll
+      })
+    }
+  }
+
+  function track(e: PointerEvent) {
+    const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
+    d.x = e.clientX
+    d.y = e.clientY
+    if (Math.abs(d.y - d.startY) >= 4) d.active = true
+    if (e.type === 'pointermove') return update()
+    const to = e.type === 'pointerup' && d.active ? target(d)?.to : undefined
+    cancel()
+    // The first row is the last layer in the document.
+    if (to !== undefined && to !== d.from) move(d.from - to, d.item)
+  }
+
+  return {
+    list,
+    start,
+    preview,
+    events: {
+      onPointerMove: track,
+      onPointerUp: track,
+      onPointerCancel: track,
+      onLostPointerCapture: track,
+      onScroll: update,
+    },
+  }
+}
+
 export function Inspector({
   people,
   tool,
   eraserMode,
   ink,
   change,
+  picking,
+  onPickColor,
   doc,
   selected: l,
+  selectedObject: focus,
+  selectedMark: mark,
+  axis,
+  setAxis,
+  rulerPreview,
   select,
   patch,
   move,
@@ -315,14 +480,17 @@ export function Inspector({
     index = l ? doc.layers.indexOf(l) : -1
   const brush = tool === 'pen' || tool === 'marker',
     shape = tool === 'rect' || tool === 'ellipse'
-  const colors = !['hand', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
+  const colors = !['hand', 'ruler', 'region', 'eraser', 'mosaic', 'select'].includes(tool)
+  const colorPicker = { picking, onPickColor: tool === 'picker' ? undefined : onPickColor }
   const size = (colors && !['picker', 'bucket'].includes(tool)) || tool === 'eraser'
   const max = tool === 'text' ? 200 : tool === 'eraser' ? 160 : 80
-  const items = tool === 'select' && l ? (l.items ?? [l]) : []
+  const line = rulerPreview ?? (focus?.kind === 'ruler' ? focus : undefined)
+  const items = tool === 'select' && focus ? (focus.items ?? [focus]) : []
+  const outline = mark && hasOutline(mark.kind, mark.fill)
   const texts = items.filter((item) => item.kind === 'text')
   const inks = items.filter((item) => !item.asset && item.kind !== 'eraser')
   const color = inks.every((item) => item.color === inks[0].color) ? inks[0]?.color : undefined
-  const list = useRef<HTMLDivElement>(null)
+  const { list, start, preview, events } = useLayerReorder(doc.layers, move)
   useLayoutEffect(() => {
     list.current?.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' })
   }, [l?.id, index])
@@ -337,7 +505,21 @@ export function Inspector({
           </h2>
         </div>
         {brush && <Preview ink={ink} tool={tool} />}
-        {tips[tool] && <p className="tip">{tips[tool]}</p>}
+        {tool === 'ruler' && (
+          <div className="ruler-axis" role="group" aria-label="측정 방향">
+            {(['free', 'horizontal', 'vertical'] as const).map((mode, i) => (
+              <button key={mode} type="button" aria-pressed={mode === axis} onClick={() => setAxis(mode)}>
+                {['자유', '가로', '세로'][i]}
+              </button>
+            ))}
+          </div>
+        )}
+        {(tool === 'ruler' || (tool === 'select' && line)) && <Measurement line={line} />}
+        {tool === 'select' && line ? (
+          <p className="tip">양 끝점을 끌어 길이를 바꾸거나 측정선을 끌어 옮기세요.</p>
+        ) : (
+          tips[tool] && <p className="tip">{tips[tool]}</p>
+        )}
         {tool === 'eraser' && <p className="tip">{erasers[eraserMode].tip}</p>}
         {tool === 'region' && (
           <>
@@ -348,35 +530,58 @@ export function Inspector({
             <Switch label="원래 위치에도 남기기" value={copyMode} onChange={setCopyMode} />
           </>
         )}
-        {tool === 'select' && l && !l.locked && l.items?.length !== 0 && (
-          <>
-            <div className="dimensions">
-              {Math.round(l.w)} × {Math.round(l.h)} px<span>{Math.round((l.angle * 180) / Math.PI)}°</span>
-            </div>
-            {texts.map((item) => (
-              <Button
-                key={item.id}
-                label={texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
-                icon={PenLine}
-                onClick={() => edit(item)}
-              >
-                {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
-              </Button>
-            ))}
-            {color && <PaletteControl color={color} setColor={(color) => patch({ color })} />}
-            <Slider
-              label="불투명도"
-              value={Math.round(l.opacity * 100)}
-              unit="%"
-              min={1}
-              max={100}
-              onChange={(v) => patch({ opacity: v / 100 })}
-            />
-          </>
+        {tool === 'select' &&
+          focus &&
+          !line &&
+          !focus.locked &&
+          !focus.hidden &&
+          focus.items?.length !== 0 && (
+            <>
+              <div className="dimensions">
+                {Math.round(focus.w)} × {Math.round(focus.h)} px
+                <span>{Math.round((focus.angle * 180) / Math.PI)}°</span>
+              </div>
+              {texts.map((item) => (
+                <Button
+                  key={item.id}
+                  label={texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
+                  icon={PenLine}
+                  onClick={() => edit(item)}
+                >
+                  {texts.length > 1 ? '텍스트 수정 · ' + item.name : '텍스트 수정'}
+                </Button>
+              ))}
+              {color && (
+                <PaletteControl color={color} setColor={(color) => patch({ color })} {...colorPicker} />
+              )}
+              {mark && (outline || mark.kind === 'text' || mark.kind === 'pen' || mark.kind === 'marker') && (
+                <Slider
+                  key={mark.id}
+                  label={mark.kind === 'text' ? '글자 크기' : '굵기'}
+                  value={mark.size}
+                  unit=" px"
+                  min={mark.kind === 'text' ? 8 : 1}
+                  max={mark.kind === 'text' ? 200 : 80}
+                  onChange={(size) => patch({ size })}
+                />
+              )}
+              {mark && outline && <LineOptions ink={mark} change={patch} />}
+              <Slider
+                label="불투명도"
+                value={Math.round(focus.opacity * 100)}
+                unit="%"
+                min={1}
+                max={100}
+                onChange={(v) => patch({ opacity: v / 100 })}
+              />
+            </>
+          )}
+        {colors && (
+          <PaletteControl color={ink.color} setColor={(color) => change({ color })} {...colorPicker} />
         )}
-        {colors && <PaletteControl color={ink.color} setColor={(color) => change({ color })} />}
         {size && (
           <Slider
+            key={tool}
             label={tool === 'text' ? '글자 크기' : '굵기'}
             value={ink.size}
             unit=" px"
@@ -385,6 +590,7 @@ export function Inspector({
             onChange={(size) => change({ size })}
           />
         )}
+        {hasOutline(tool, ink.fill) && <LineOptions ink={ink} change={change} />}
         {colors && tool !== 'picker' && (
           <Slider
             label="불투명도"
@@ -411,15 +617,33 @@ export function Inspector({
           <Button label="이미지 레이어 추가" icon={ImagePlus} onClick={addImage} />
           <Button label="레이어 추가" icon={Plus} onClick={add} />
         </div>
-        <div className="layer-list" ref={list}>
+        <div className="layer-list" ref={list} {...events}>
           {people}
-          {[...doc.layers].reverse().map((item) => {
+          {[...doc.layers].reverse().map((item, row) => {
             const Mini = item.kind === 'drawing' ? Layers : icons[item.kind]
+            const drop = preview?.to === row && row !== preview.from
             return (
               <div
                 key={item.id}
                 className={'layer ' + (l === item ? 'chosen' : '') + (item.hidden ? ' hidden' : '')}
+                data-dragging={preview?.from === row || undefined}
+                data-drop={drop ? (row < preview.from ? 'before' : 'after') : undefined}
               >
+                <Button
+                  className="layer-grip"
+                  label={'순서 변경 · ' + item.name}
+                  title="위아래로 끌거나 방향키로 순서 변경"
+                  icon={GripVertical}
+                  disabled={item.locked || doc.layers.length < 2}
+                  onPointerDown={(e) => start(e, item, row)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-keyshortcuts="ArrowUp ArrowDown"
+                  onKeyDown={(e) => {
+                    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+                    e.preventDefault()
+                    move(e.key === 'ArrowUp' ? 1 : -1, item)
+                  }}
+                />
                 <button
                   className="layer-name"
                   title={item.name}

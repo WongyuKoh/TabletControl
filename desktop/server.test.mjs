@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { hash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -19,7 +20,75 @@ test('내장 Node가 앱 밖에서 패키지 설정을 찾지 않도록 번들�
   assert.equal(manifest.type, 'module')
 })
 
-// 실제 앱과 서버를 시작하지 않고 숨긴 웹뷰로 초대 처리만 실행한다.
+// 실제 앱과 서버를 시작하지 않고 숨긴 웹뷰로 검사한다.
+async function compileOffline(t, source) {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-desktop-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const harness = resolve(dir, 'Offline.swift')
+  const binary = resolve(dir, 'offline')
+  const exec = promisify(execFile)
+  await writeFile(harness, source)
+  await exec('/usr/bin/swiftc', [
+    '-parse-as-library',
+    '-D',
+    'OFFLINE_TEST',
+    'desktop/main.swift',
+    harness,
+    '-o',
+    binary,
+  ])
+  return async (...args) => (await exec(binary, args, { timeout: 15000 })).stdout.trim()
+}
+
+const pickerTest = String.raw`
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+@main
+@MainActor
+final class Picker: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(EditorFilePicker.captureAccept)
+        let web = WKWebView(frame: .zero, configuration: config)
+        let delegate = Picker()
+        web.navigationDelegate = delegate
+        web.uiDelegate = delegate
+        web.loadHTMLString("<input type=file hidden \(CommandLine.arguments[1])>", baseURL: nil)
+        withExtendedLifetime((web, delegate)) { NSApp.run() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("document.querySelector('input').click()")
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        let panel = await EditorFilePicker.panel(for: webView, parameters: parameters, frame: frame)
+        print(panel.allowsMultipleSelection, panel.allowedContentTypes.map(\.identifier).joined(separator: ","))
+        exit(0)
+    }
+}
+`
+
+test('Mac 편집기에서 이미지 가져오기와 웹 첨부 각각의 파일 형식과 다중 선택 설정을 따른다', async (t) => {
+  const picker = await compileOffline(t, pickerTest)
+  assert.equal(
+    await picker('accept="image/png,image/jpeg,image/webp,image/avif"'),
+    'false public.png,public.jpeg,org.webmproject.webp,public.avif',
+  )
+  assert.equal(
+    await picker('multiple accept="application/pdf, .TXT"'),
+    'true com.adobe.pdf,public.plain-text',
+  )
+  assert.equal(await picker('multiple'), 'true')
+  assert.equal(await picker('accept="application/x-tabletcontrol-unknown"'), 'false')
+  assert.equal(await picker('accept="image/*"'), 'false public.image')
+})
+
 const invitationTest = String.raw`
 import AppKit
 import WebKit
@@ -61,21 +130,7 @@ struct Offline {
 `
 
 test('Mac 참여 창이 키와 리디렉션을 검증하고 관리자 기능과 외부 요청을 차단한다', async (t) => {
-  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-invite-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const harness = resolve(dir, 'Offline.swift')
-  const binary = resolve(dir, 'offline')
-  const exec = promisify(execFile)
-  await writeFile(harness, invitationTest)
-  await exec('/usr/bin/swiftc', [
-    '-parse-as-library',
-    '-D',
-    'OFFLINE_TEST',
-    'desktop/main.swift',
-    harness,
-    '-o',
-    binary,
-  ])
+  const run = await compileOffline(t, invitationTest)
   const key = 'a'.repeat(43)
   let mode
   const requests = []
@@ -112,8 +167,7 @@ test('Mac 참여 창이 키와 리디렉션을 검증하고 관리자 기능과 
   async function check(scenario, result, ...expected) {
     mode = scenario
     requests.length = 0
-    const { stdout } = await exec(binary, [base], { timeout: 15000 })
-    assert.equal(stdout.trim(), result, scenario)
+    assert.equal(await run(base), result, scenario)
     assert.deepEqual(requests, expected, scenario)
   }
   for (const scenario of ['host', '/api/session']) await check(scenario, 'rejected', session)
@@ -133,14 +187,28 @@ async function availablePorts() {
   }
 }
 
-async function startBundle(t) {
+async function temporaryWebSession(t) {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tablet-web-session-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function startBundle(t, sessionDir) {
+  sessionDir ??= await temporaryWebSession(t)
   const [host, guest] = await availablePorts()
   const child = spawn(
     resolve(contents, 'Helpers/node'),
     ['--import', './watch-parent.mjs', 'server/start.mjs'],
     {
       cwd: resolve(contents, 'Resources'),
-      env: { PORT: String(host), TABLET_PORT: String(guest), TABLET_BIND: local, TABLET_DESKTOP: '1' },
+      env: {
+        PORT: String(host),
+        TABLET_PORT: String(guest),
+        TABLET_BIND: local,
+        TABLET_DESKTOP: '1',
+        TABLET_WEB_SESSION_DIR: sessionDir,
+        TABLET_PAIRING_DIR: resolve(sessionDir, 'Pairings'),
+      },
       stdio: ['pipe', 'pipe', 'inherit'],
     },
   )
@@ -155,6 +223,49 @@ async function startBundle(t) {
   assert.equal(first.value, 'TabletControl Mac  http://localhost:' + host)
   return { child, exited, messages, host, guest }
 }
+
+test('Mac 번들의 버전과 설치 QR, 태블릿 업데이트, 브라우저 설치 주소의 APK가 빌드 결과와 일치한다', async (t) => {
+  const { child, exited, host, guest } = await startBundle(t)
+  const admin = 'http://' + local + ':' + host + '/api/'
+  const { token, enabled, updates } = await (await fetch(admin + 'session')).json()
+  assert.equal(enabled, false)
+  const folder = resolve(contents, 'Resources/release')
+  assert.deepEqual(updates.ipad, JSON.parse(readFileSync(resolve(folder, 'TabletControl.ipad.json'), 'utf8')))
+  const issued = await fetch(admin + 'updates/link', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token },
+  })
+  if (existsSync('release/TabletControl.android.json')) {
+    const manifest = JSON.parse(readFileSync('release/TabletControl.android.json', 'utf8'))
+    assert.deepEqual(updates.android, manifest)
+    const { path } = await issued.json()
+    const result = await fetch('http://' + local + ':' + guest + path)
+    assert.equal(result.status, 200)
+    const received = Buffer.from(await result.arrayBuffer())
+    assert.equal(hash('sha256', received), manifest.sha256)
+    assert.ok(received.equals(readFileSync('release/TabletControl.apk')))
+
+    const connect = await fetch(admin + 'session', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, autoPaste: false }),
+    })
+    const { pairKey } = await connect.json()
+    const origin = 'http://' + local + ':' + guest
+    const headers = { Authorization: 'Bearer ' + pairKey }
+    const direct = await fetch(origin + '/api/updates/android.apk', { headers })
+    assert.ok(received.equals(Buffer.from(await direct.arrayBuffer())))
+    const link = await fetch(origin + '/api/updates/tablet-link', { method: 'POST', headers })
+    assert.equal(link.status, 200)
+    const browser = await fetch(origin + (await link.json()).path)
+    assert.ok(received.equals(Buffer.from(await browser.arrayBuffer())))
+  } else {
+    assert.equal(updates.android, undefined)
+    assert.equal(issued.status, 404)
+  }
+  child.stdin.end()
+  await exited
+})
 
 test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가 닫히면 종료한다', { timeout: 15000 }, async (t) => {
   const { child, exited, messages, host, guest } = await startBundle(t)
@@ -203,6 +314,46 @@ test('번들 서버가 관리·태블릿 포트를 분리하고 앱 파이프가
   await verifyReleased(host, guest)
 })
 
+test('Mac 앱을 완전히 종료해도 등록한 태블릿만 자동으로 다시 연결된다', { timeout: 15000 }, async (t) => {
+  const folder = await temporaryWebSession(t)
+  const api = (port, path, key, method = 'GET', data) =>
+    fetch('http://' + local + ':' + port + '/api/' + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + (key ?? ''), 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+  async function close(bundle) {
+    bundle.child.stdin.end()
+    await bundle.exited
+  }
+  const first = await startBundle(t, folder)
+  const { token } = await (await api(first.host, 'session')).json()
+  const { pairKey } = await (
+    await api(first.host, 'session', token, 'POST', { enabled: true, autoPaste: true })
+  ).json()
+  const { key, serverId } = await (await api(first.guest, 'pairing', pairKey, 'POST')).json()
+  await close(first)
+
+  const second = await startBundle(t, folder)
+  const admin = await (await api(second.host, 'session')).json()
+  assert.equal(admin.enabled, true)
+  assert.equal(admin.autoPaste, false)
+  assert.equal((await api(second.guest, 'status', pairKey)).status, 401)
+  assert.deepEqual(await (await api(second.guest, 'pairing')).json(), { serverId })
+  assert.equal((await (await api(second.guest, 'status', key)).json()).remembered, true)
+  const disabled = await api(second.host, 'session', admin.token, 'POST', {
+    enabled: false,
+    autoPaste: false,
+  })
+  assert.equal(disabled.status, 200)
+  await close(second)
+
+  const third = await startBundle(t, folder)
+  assert.equal((await (await api(third.host, 'session')).json()).enabled, false)
+  assert.equal((await api(third.guest, 'status', key)).status, 401)
+  await close(third)
+})
+
 async function verifyReleased(...ports) {
   for (const port of ports) {
     const probe = createServer().listen(port, local)
@@ -211,36 +362,71 @@ async function verifyReleased(...ports) {
   }
 }
 
+async function openWebBundle(t, sessionDir, url, device) {
+  const bundle = await startBundle(t, sessionDir)
+  const api = 'http://' + local + ':' + bundle.host + '/api/'
+  const { token } = await (await fetch(api + 'session')).json()
+  async function send(path, data, method = 'POST') {
+    const res = await fetch(api + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+    assert.ok(res.ok, path + ' ' + res.status)
+    return res
+  }
+  await send('session', { enabled: true, autoPaste: false })
+  const { id } = await (await send('control', { kind: 'web', url, device })).json()
+  await send('control', { id }, 'PUT')
+  return bundle
+}
+
 const chrome = existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 for (const stop of ['SIGTERM', 'EOF']) {
   test(
-    '웹 조작 중에도 Mac 앱 종료 시 두 포트를 해제한다 · ' + stop,
-    { skip: !chrome, timeout: 20000 },
+    '웹 조작 중에도 Mac 앱 종료 시 두 포트를 해제하고 재시작 후 다른 기기에서도 로그인을 유지한다 · ' + stop,
+    { skip: !chrome, timeout: 40000 },
     async (t) => {
-      const page = httpServer((_, res) => res.end('ok')).listen(0, local)
+      const sessionDir = await temporaryWebSession(t)
+      const cookies = []
+      let report
+      const page = httpServer((req, res) => {
+        if (req.url === '/login') {
+          res.setHeader('Set-Cookie', [
+            'session=test; HttpOnly; Max-Age=3600; Path=/',
+            'temporary=test; HttpOnly; Path=/',
+          ])
+          return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
+            localStorage.setItem('user', 'test-user')
+          </script>`)
+        }
+        if (req.url === '/account') {
+          cookies.push(req.headers.cookie)
+          return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<script>
+            fetch('/state?user=' + localStorage.getItem('user') + '&cookie=' + document.cookie)
+          </script>`)
+        }
+        if (req.url.startsWith('/state?')) report ??= req.url
+        res.writeHead(204).end()
+      }).listen(0, local)
       await once(page, 'listening')
       t.after(() => page.close())
-      const { child, exited, host, guest } = await startBundle(t)
-      const api = 'http://' + local + ':' + host + '/api/'
-      const { token } = await (await fetch(api + 'session')).json()
-      async function send(path, data, method = 'POST') {
-        const res = await fetch(api + path, {
-          method,
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-        })
-        assert.ok(res.ok, path + ' ' + res.status)
-        return res
-      }
-      await send('session', { enabled: true, autoPaste: false })
       const url = 'http://' + local + ':' + page.address().port
-      const { id } = await (await send('control', { kind: 'web', url, device: 'web' })).json()
-      await send('control', { id }, 'PUT')
-      if (stop === 'EOF') child.stdin.end()
-      else child.kill('SIGTERM')
-      const [code] = await exited
-      assert.equal(code, 0)
-      await verifyReleased(host, guest)
+      async function shutdown({ child, exited, host, guest }) {
+        if (stop === 'EOF') child.stdin.end()
+        else child.kill('SIGTERM')
+        const [code] = await exited
+        assert.equal(code, 0)
+        await verifyReleased(host, guest)
+      }
+
+      const first = await openWebBundle(t, sessionDir, url + '/login', 'web')
+      await shutdown(first)
+      const second = await openWebBundle(t, sessionDir, url + '/account', 'phone')
+      await t.waitFor(() => assert.ok(report, '페이지의 로그인 상태 보고가 없습니다.'), { timeout: 3500 })
+      await shutdown(second)
+      assert.equal(cookies[0], 'session=test')
+      assert.equal(report, '/state?user=test-user&cookie=')
     },
   )
 }

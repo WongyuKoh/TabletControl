@@ -1,3 +1,4 @@
+import { tinyJpeg } from './tiny-jpeg.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -74,8 +75,10 @@ test('Mac과 연결한 메인 태블릿에서 모니터를 설정하고 태블�
   const win = displays.opened[0]
   assert.deepEqual((await (await call('session')).json()).output, output)
   assert.deepEqual((await (await call('status', key)).json()).output, output)
-  assert.equal((await call('display-frame', token, 'PUT', jpg, headers(output, 1))).status, 403)
-  assert.equal((await call('display-frame', key, 'PUT', jpg)).status, 409)
+  // 권한과 세션 오류는 본문을 읽기 전에 응답한다. 큰 업로드 도중 연결이 닫히면
+  // Windows fetch가 HTTP 상태 대신 연결 오류를 반환할 수 있다.
+  assert.equal((await call('display-frame', token, 'PUT', tinyJpeg, headers(output, 1))).status, 403)
+  assert.equal((await call('display-frame', key, 'PUT', tinyJpeg)).status, 409)
   assert.equal((await call('display-frame', key, 'PUT', Buffer.from('bad'), headers(output, 1))).status, 400)
   assert.equal((await call('display-frame', key, 'PUT', jpg, headers(output, 2))).status, 204)
   assert.deepEqual(win.show.mock.calls[0].arguments[0], jpg)
@@ -97,7 +100,7 @@ test('Mac과 연결한 메인 태블릿에서 모니터를 설정하고 태블�
   const next = await (await call('display', token, 'POST', { id: 1 })).json()
   assert.equal(win.close.mock.callCount(), 1)
   assert.notEqual(output.session, next.session)
-  assert.equal((await call('display-frame', key, 'PUT', jpg, headers(output, 8))).status, 409)
+  assert.equal((await call('display-frame', key, 'PUT', tinyJpeg, headers(output, 8))).status, 409)
   assert.equal((await call('display', token, 'DELETE', { session: output.session })).status, 409)
   assert.equal((await call('display', key, 'DELETE', { session: next.session })).status, 204)
   assert.equal(displays.opened[1].close.mock.callCount(), 1)
@@ -106,7 +109,7 @@ test('Mac과 연결한 메인 태블릿에서 모니터를 설정하고 태블�
   await config(false)
   assert.equal((await call('displays', key)).status, 401)
   assert.equal(displays.opened[2].close.mock.callCount(), 1)
-  assert.equal((await call('display-frame', key, 'PUT', jpg, headers(output, 10))).status, 401)
+  assert.equal((await call('display-frame', key, 'PUT', tinyJpeg, headers(output, 10))).status, 401)
 })
 
 test('일시 정지 뒤 늦게 온 펜 입력과 다른 탭에서 보낸 이미지는 폐기하고 연결이 끊기면 비운다', async (t) => {

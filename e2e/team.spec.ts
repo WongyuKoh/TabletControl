@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { resolve } from 'node:path'
-import jsQR from 'jsqr'
+import { readCode } from './qr'
 import { createHandler } from '../server/relay.mjs'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -76,22 +76,7 @@ async function invite(p: Page, name = '소라') {
   await button(p, '초대 링크 만들기').click()
   return p.getByLabel('참여자 초대 주소').inputValue()
 }
-async function readCode(page: Page, selector: string) {
-  const pixels = await page.locator(selector).evaluate(async (svg) => {
-    const image = new Image()
-    image.src =
-      'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 240
-    const ctx = canvas.getContext('2d')!
-    ctx.drawImage(image, 0, 0, 240, 240)
-    return Array.from(ctx.getImageData(0, 0, 240, 240).data)
-  })
-  const code = jsQR(Uint8ClampedArray.from(pixels), 240, 240)
-  if (!code) throw Error('Mac 화면의 QR 코드를 읽을 수 없습니다.')
-  return code.data
-}
+
 test('설치한 태블릿 앱에서는 참여자 링크로만 참여하고 브라우저와 같은 레이어를 연다', async ({
   page,
   browser,
@@ -153,14 +138,14 @@ test('네이티브 태블릿에서 메인 작업을 동기화하고 연결 키�
   let tablet = await context.newPage()
   await tablet.goto(address)
   await expect(page.locator('.pair')).toHaveCount(0)
-  await expect(button(tablet, '기기 연결')).toHaveText('Mac 연결됨')
+  await expect(button(tablet, '기기 연결')).toHaveText('컴퓨터 연결됨')
   expect(tablet.url()).toBe(origin + '/')
   expect(await tablet.evaluate(() => localStorage.getItem('paired'))).toBeNull()
   const before = await pixel(page)
   await canvas(tablet).tap()
   await expect.poll(() => pixel(page)).not.toEqual(before)
   await tablet.reload()
-  await expect(button(tablet, '기기 연결')).toHaveText('Mac 연결됨')
+  await expect(button(tablet, '기기 연결')).toHaveText('컴퓨터 연결됨')
   await button(tablet, '실행 취소').tap()
   await expect.poll(() => pixel(page)).toEqual(before)
   await tablet.close()
@@ -169,8 +154,8 @@ test('네이티브 태블릿에서 메인 작업을 동기화하고 연결 키�
   await button(tablet, '다시 실행').tap()
   await expect.poll(() => pixel(page)).not.toEqual(before)
   await button(tablet, '기기 연결').click()
-  await expect(button(tablet, '다른 Mac에 연결')).toBeVisible()
-  await button(tablet, '다른 Mac에 연결').click()
+  await expect(button(tablet, '컴퓨터 선택')).toBeVisible()
+  await button(tablet, '컴퓨터 선택').click()
   await expect.poll(() => tablet.evaluate(() => sessionStorage.getItem('paired'))).toBeNull()
   const clean = await context.newPage()
   await clean.goto(origin)
@@ -332,14 +317,14 @@ test('초대 후 공동 편집을 시작하면 대기 중인 참여자가 곧바
     const { layers } = await (
       await page.request.get(admin + '/api/layers?board=' + board.id + '&owner=' + owner, { headers })
     ).json()
-    return layers[0]?.items?.at(-1)?.text
+    return layers.find((layer: { kind: string }) => layer.kind === 'text')?.text
   }
   await expect.poll(sharedText).toBe('첫 문구')
   await button(t, '텍스트 수정').tap()
   await t.getByLabel('텍스트 내용').fill('위로 이동')
   await button(t, '텍스트 적용').tap()
   await expect.poll(sharedText).toBe('위로 이동')
-  await expect(button(page, '소라 레이어')).toContainText('1')
+  await expect(button(page, '소라 레이어')).toContainText('2')
   await expect(button(t, 'T3 Code 문구 작성')).toHaveCount(0)
   await t.setViewportSize({ width: 390, height: 844 })
   await expect(button(t, '화면 공유').getByText('공동 편집')).toBeInViewport({ ratio: 1 })
@@ -522,10 +507,10 @@ test('참여자별 지우개, 겹치는 레이어 순서, 선택한 항목만 �
   await canvas(t).click()
   await t.getByLabel('텍스트 내용').fill('가져올 항목')
   await button(t, '텍스트 적용').click()
-  await expect(button(page, '소라 레이어')).toContainText('2')
+  await expect(button(page, '소라 레이어')).toContainText('3')
   await button(page, '소라 레이어').click()
   await page.getByLabel('선택 · 소라 · 펜').check()
-  await page.getByLabel('선택 · 소라 · 레이어 1').check()
+  await page.getByLabel('선택 · 소라 · 가져올 항목').check()
   await button(page, '소라 선택 레이어 가져오기').click()
   await expect(page.locator('.layer')).toHaveCount(6)
   await expect(button(t, '메인 레이어')).toContainText('5')
@@ -533,9 +518,11 @@ test('참여자별 지우개, 겹치는 레이어 순서, 선택한 항목만 �
   await expect(button(t, '메인 레이어')).toContainText('3')
   await t.reload()
   await expect(button(t, '메인 레이어')).toContainText('3')
-  await expect(t.locator('.layer')).toHaveCount(3)
+  await expect(t.locator('.layer')).toHaveCount(4)
   await expect(t.locator('.layer-name').getByText('레이어 1')).toBeVisible()
+  await expect(t.locator('.layer-name').getByText('가져올 항목')).toBeVisible()
   await button(t, '실행 취소').click()
+  await expect(button(page, '소라 레이어')).toContainText('2')
   await button(t, '실행 취소').click()
   await expect(button(page, '소라 레이어')).toContainText('1')
   await expect(button(t, '메인 레이어')).toContainText('3')

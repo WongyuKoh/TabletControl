@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   MonitorUp,
@@ -18,6 +18,9 @@ import {
   Save,
   FolderOpen,
   Trash2,
+  Download,
+  QrCode,
+  X,
 } from 'lucide-react'
 import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
@@ -26,6 +29,25 @@ import { InvitationTabs, invitationUrl } from './Invitation'
 import { surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
+import {
+  comparison,
+  installed,
+  Installer,
+  type Comparison,
+  type InstallLink,
+  type Releases,
+} from './TabletUpdates'
+import {
+  nativeTablet,
+  returnToScanner,
+  initialKey,
+  restoring,
+  savedServerId,
+  remember,
+  isPairing,
+  forgetKey,
+} from './pairing'
+export { nativeTablet, returnToScanner } from './pairing'
 
 export type Target = { kind: 'web' | 'mac'; id: string; device: Device; viewOnly?: boolean }
 type WindowOption = { id: number; title: string; app: string }
@@ -35,6 +57,7 @@ type Choice = Shortcut | { kind: 'mac'; windowId: number; viewOnly?: boolean }
 type PasteTarget = { id: string; name: string }
 const t3: PasteTarget = { id: 'com.t3tools.t3code', name: 'T3 Code' }
 interface Session {
+  updates?: Releases
   participant?: { id: string; name: string }
   desktop?: boolean
   screenId?: number
@@ -46,6 +69,8 @@ interface Session {
   urls: string[]
   guestPort: number
   pairKey?: string
+  remembered?: boolean
+  workspaceId?: string
   origin: string
   enabled: boolean
   autoPaste: boolean
@@ -60,17 +85,6 @@ const empty: Session = {
   autoPaste: false,
 }
 export const reason = (e: unknown) => (e instanceof Error ? e.message : '작업을 완료하지 못했습니다.')
-// The tablet apps own the scanner. A reload may reuse this window's key, a new window may not.
-export const nativeTablet = /\bTabletControlTablet\/1\.0\b/.test(navigator.userAgent)
-const pairing = nativeTablet ? sessionStorage : localStorage
-const fragment = new URLSearchParams(location.hash.slice(1)).get('key')
-if (fragment) history.replaceState(null, '', location.pathname)
-const initialKey = fragment || pairing.getItem('paired') || ''
-export function returnToScanner() {
-  if (!nativeTablet) return
-  pairing.removeItem('paired')
-  window.location.assign('tabletcontrol://connect')
-}
 class ExpiredSession extends Error {}
 export async function request(
   path: string,
@@ -85,22 +99,24 @@ export async function request(
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (destination) headers.set('X-Attachment-Target', destination)
   if (etag) headers.set('If-None-Match', etag)
-  if (body && !(body instanceof Blob)) headers.set('Content-Type', 'application/json')
+  const binary = body instanceof Blob || body instanceof FormData
+  if (body && !binary) headers.set('Content-Type', 'application/json')
   let res: Response
   try {
     res = await fetch('/api/' + path, {
       method,
       headers,
       signal,
-      body: body instanceof Blob ? body : JSON.stringify(body),
+      body: binary ? body : JSON.stringify(body),
       cache: 'no-store',
+      redirect: 'error',
     })
   } catch {
     throw Error('Mac에 연결할 수 없습니다. 네트워크와 실행 상태를 확인하세요.')
   }
   if (!res.ok && res.status !== 304) {
     const data = await res.json().catch(() => ({}))
-    if (res.status === 401 && pairing.getItem('paired') === token) pairing.removeItem('paired')
+    if (res.status === 401 && token) forgetKey(token)
     if (res.status === 401)
       throw new ExpiredSession('연결이 만료되었습니다. 태블릿으로 Mac의 새 QR 코드를 스캔하세요.')
     throw Object.assign(Error(data.message || 'Mac에서 TabletControl을 실행하고 연결해 주세요.'), {
@@ -109,17 +125,53 @@ export async function request(
   }
   return res
 }
+
+async function installerLink(
+  token: string,
+  kind: 'link' | 'tablet-link',
+  signal?: AbortSignal,
+): Promise<InstallLink> {
+  const issued = await request('updates/' + kind, token, 'POST', undefined, undefined, signal)
+  const { path, lifetime } = await issued.json()
+  if (
+    typeof path !== 'string' ||
+    !/^\/api\/updates\/install\/[\w-]{43}\/TabletControl\.apk$/.test(path) ||
+    !Number.isSafeInteger(lifetime) ||
+    lifetime <= 0
+  )
+    throw Error('설치 주소를 확인하지 못했습니다.')
+  return { path, expires: Date.now() + lifetime }
+}
+
 async function getSession(key: string, inviteOnly = false, signal?: AbortSignal) {
   const s: Session = await (await request('session', '', 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && s.role === 'host') throw Error('참여자용 주소에서 초대 링크를 여세요.')
   if (s.role === 'host') return s
   if (!key) return empty
+  const serverId = savedServerId(key)
+  if (serverId) {
+    const remote = await (await request('pairing', '', 'GET', undefined, undefined, signal)).json()
+    if (remote.serverId !== serverId)
+      throw Error('이 주소의 Mac이 바뀌었습니다. 연결할 Mac의 QR 코드를 확인하세요.')
+  }
   const status = await (await request('status', key, 'GET', undefined, undefined, signal)).json()
   if (inviteOnly && !status.participant) throw Error('메인 전용 주소입니다. 참여자 초대 링크를 사용하세요.')
-  pairing.setItem('paired', key)
+  let device
+  if (!nativeTablet && status.sharing && status.pairable && !status.participant) {
+    // A read-only disk or a full device list must not prevent one-time QR access.
+    const issued = await request('pairing', key, 'POST', undefined, undefined, signal)
+      .then((res) => res.json())
+      .catch((error) => {
+        if (error instanceof ExpiredSession) throw error
+      })
+    if (isPairing(issued)) device = issued
+  }
+  signal?.throwIfAborted()
   return {
     ...empty,
-    token: key,
+    token: remember(key, device),
+    remembered: !!device || status.remembered === true,
+    workspaceId: status.workspaceId,
     participant: status.participant,
     desktop: status.desktop,
     screenId: status.screenId,
@@ -171,7 +223,25 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
   const stream = useRef<MediaStream | null>(null)
   const uploads = useRef<AbortController | null>(null)
   const { token, role } = session
+  const tabletInstaller = useCallback(
+    (signal: AbortSignal) => installerLink(token, 'tablet-link', signal),
+    [token],
+  )
+  const [version, setVersion] = useState<Comparison>()
+  useEffect(() => {
+    setVersion(undefined)
+    if (!installed || !token || role !== 'guest' || session.participant) return
+    const controller = new AbortController()
+    void request('updates', token, 'GET', undefined, undefined, controller.signal)
+      .then((res) => res.json())
+      .then((manifest) => {
+        if (!controller.signal.aborted) setVersion(comparison(manifest))
+      })
+      .catch(() => {}) // An older Mac can still serve the editor.
+    return () => controller.abort()
+  }, [token, role, session.participant?.id, session.workspaceId])
   const activeToken = useRef(initialKey)
+  const startup = useRef<AbortController | null>(null)
   if (token) activeToken.current = token
   const projection = useProjection(token, live, role === 'guest' ? session.output : undefined)
   const displayVersion = useRef(0)
@@ -180,30 +250,60 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     setSession((prev) => ({ ...prev, output }))
   }
   async function connect(key: string, inviteOnly = false) {
+    startup.current?.abort()
+    startup.current = null
     const s = await getSession(key, inviteOnly)
+    activeToken.current = s.token
     setSession(s)
     setOnline(true)
     setLastControl('')
     if (s.role === 'guest' && s.enabled) setLive(!!s.participant)
   }
   useEffect(() => {
-    if (!tablet)
-      connect(initialKey)
-        .catch((e) => {
-          if (initialKey) notify(reason(e))
-        })
-        .finally(() => setInitializing(false))
-    const reconnect = () => {
-      // A different tab can join with a different role. Never adopt its credential.
-      getSession(activeToken.current)
-        .then((s) => {
-          setSession(s)
-          setOnline(true)
-        })
-        .catch(() => setOnline(false))
+    let timer = 0
+    let delay = 1500
+    async function reconnect() {
+      clearTimeout(timer)
+      startup.current?.abort()
+      const controller = new AbortController()
+      startup.current = controller
+      const timeout = window.setTimeout(() => controller.abort(), 10000)
+      const key = activeToken.current
+      try {
+        // A different tab can join with a different role. Never adopt its credential.
+        const s = await getSession(key, false, controller.signal)
+        if (controller.signal.aborted) return
+        activeToken.current = s.token
+        setSession(s)
+        setOnline(true)
+        if (s.participant) setLive(true)
+      } catch (e) {
+        if (controller !== startup.current) return
+        setOnline(false)
+        if (key && delay === 1500) notify(reason(e))
+        if (e instanceof ExpiredSession) {
+          activeToken.current = ''
+          setSession(empty)
+          setLive(false)
+        } else if (restoring && key === initialKey && savedServerId(key)) {
+          timer = window.setTimeout(() => {
+            if (controller === startup.current) void reconnect()
+          }, delay)
+          delay = Math.min(delay * 2, 10000)
+        }
+      } finally {
+        clearTimeout(timeout)
+        if (controller === startup.current) setInitializing(false)
+      }
     }
+    if (!tablet) void reconnect()
     window.addEventListener('online', reconnect)
-    return () => window.removeEventListener('online', reconnect)
+    return () => {
+      startup.current?.abort()
+      startup.current = null
+      clearTimeout(timer)
+      window.removeEventListener('online', reconnect)
+    }
   }, [])
   useEffect(() => {
     function close() {
@@ -253,7 +353,8 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
             prev.pasteTarget?.id === status.pasteTarget?.id &&
             prev.pasteTarget?.name === status.pasteTarget?.name &&
             prev.screenId === status.screenId &&
-            prev.output?.session === status.output?.session)
+            prev.output?.session === status.output?.session &&
+            prev.workspaceId === status.workspaceId)
             ? prev
             : {
                 ...prev,
@@ -261,6 +362,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
                 pasteTarget: status.pasteTarget,
                 output: status.output,
                 screenId: status.screenId,
+                workspaceId: status.workspaceId,
               },
         )
         setOnline(true)
@@ -440,16 +542,24 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
       message: string
     }>
   }
-  function forget() {
+  async function forget() {
+    startup.current?.abort()
+    startup.current = null
     activeToken.current = ''
-    if (pairing.getItem('paired') === token) pairing.removeItem('paired')
+    forgetKey(token)
     setSession(empty)
     setLastControl('')
     setLive(false)
+    if (!nativeTablet && session.remembered)
+      await request('pairing', token, 'DELETE', undefined, undefined, AbortSignal.timeout(3000)).catch(() =>
+        notify('이 기기에서 연결을 지웠습니다. Mac에서도 모든 등록을 취소하려면 연결 해제를 누르세요.'),
+      )
     if (nativeTablet) returnToScanner()
   }
   return {
     session,
+    version,
+    tabletInstaller,
     initializing,
     participant: session.participant,
     shortcuts,
@@ -486,8 +596,77 @@ export type Capture = (
   source?: WebSource,
   tool?: Tool,
 ) => Promise<void>
+
+function parseWebAddress(url: string) {
+  let site: URL
+  try {
+    site = new URL(url)
+  } catch {
+    return
+  }
+  if (site.username || site.password) return
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname)
+  if (site.protocol === 'https:' || (local && site.protocol === 'http:'))
+    return { local, origin: site.origin }
+}
+
+function WebSession({
+  origin,
+  token,
+  run,
+}: {
+  origin: string
+  token: string
+  run: (fn: () => Promise<void>) => Promise<void>
+}) {
+  const [state, setState] = useState<'idle' | 'confirm' | 'cleared' | 'conflict' | 'failed'>('idle')
+  async function clear() {
+    try {
+      const response = await request('web-session', token, 'DELETE', { url: origin })
+      setState(response.status === 204 ? 'cleared' : 'failed')
+    } catch (error) {
+      setState(error instanceof Error && 'status' in error && error.status === 409 ? 'conflict' : 'failed')
+    }
+  }
+  if (state === 'confirm')
+    return (
+      <div className="web-session" role="group" aria-labelledby="reset-question">
+        <p id="reset-question">
+          이 Mac의 TabletControl에서 <strong>{origin}</strong>의 로그인 정보와 사이트 데이터를 삭제할까요?
+          모든 경로와 기기에 적용되며 되돌릴 수 없습니다.
+        </p>
+        <div className="row">
+          <Button label="취소" icon={X} autoFocus onClick={() => setState('idle')}>
+            취소
+          </Button>
+          <Button label="삭제 확인" icon={Trash2} className="stop" onClick={() => run(clear)}>
+            삭제 확인
+          </Button>
+        </div>
+      </div>
+    )
+  return (
+    <div className="web-session">
+      <div className="row">
+        <strong>TabletControl 전용 로그인 유지</strong>
+        <Button label="로그인 초기화" icon={Trash2} onClick={() => setState('confirm')}>
+          로그인 초기화
+        </Button>
+      </div>
+      {state === 'cleared' && <p role="status">{origin}의 로그인 정보와 사이트 데이터를 삭제했습니다.</p>}
+      {state === 'conflict' && <p role="alert">웹 조작을 종료한 뒤 다시 시도하세요.</p>}
+      {state === 'failed' && <p role="alert">초기화하지 못했습니다. Mac 연결과 웹 주소를 확인하세요.</p>}
+      <p className="small">
+        같은 웹 주소와 포트에 다시 연결하면 이 Mac에 저장된 로그인을 이어 씁니다. 사이트에 따라 앱을 종료하면
+        다시 로그인해야 합니다. 개인 Chrome과 웹 캡처에는 적용되지 않습니다.
+      </p>
+    </div>
+  )
+}
+
 export function Connection({
-  direct,
+  showUpdate,
+  direct: initialDirect,
   guide,
   displaySettings,
   link,
@@ -495,6 +674,7 @@ export function Connection({
   capture,
   device,
 }: {
+  showUpdate: () => void
   direct: boolean
   link: Link
   guide: () => void
@@ -504,12 +684,14 @@ export function Connection({
   device: Device
 }) {
   const { session: s, host, sharing } = link
+  const [direct, setDirect] = useState(initialDirect)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [key, setKey] = useState('')
   const [scan, setScan] = useState(false)
   const [joining, setJoining] = useState(false)
   const [method, setMethod] = useState('0')
+  const [installer, setInstaller] = useState<InstallLink>()
   const [tab, setTab] = useState<'web' | 'mac'>('web')
   const [windows, setWindows] = useState<WindowOption[]>([])
   const [windowId, setWindowId] = useState(0)
@@ -524,16 +706,9 @@ export function Connection({
   const [mode, setMode] = useState<Device>(device === 'original' ? 'web' : device)
   const web = { kind: 'web' as const, url: url.trim(), device: mode }
   const saved = link.shortcuts.some((v) => v.kind === 'web' && v.url === web.url && v.device === mode)
+  const site = parseWebAddress(web.url)
   function saveWeb() {
-    if (!URL.canParse(web.url)) throw Error('http:// 또는 https://로 시작하는 웹 주소를 입력하세요.')
-    const target = new URL(web.url)
-    if (
-      target.username ||
-      target.password ||
-      !['https:', 'http:'].includes(target.protocol) ||
-      (target.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
-    )
-      throw Error('localhost 또는 HTTPS 주소를 입력하세요.')
+    if (!site) throw Error('localhost 또는 HTTPS 주소를 입력하세요.')
     link.saveShortcut(web)
   }
   const [auto, setAuto] = useState(s.autoPaste || !s.enabled)
@@ -553,7 +728,12 @@ export function Connection({
     ...s.urls,
     'http://localhost:' + s.guestPort + '/#key=' + s.pairKey,
   ]
-  const address = urls[Number(method)]
+  const address = urls[Number(method)] ?? urls[0]
+  function createLink() {
+    void run(async () => {
+      setInstaller(await installerLink(s.token, 'link'))
+    })
+  }
   async function run(fn: () => Promise<void>) {
     setError('')
     setBusy(true)
@@ -594,9 +774,22 @@ export function Connection({
       close()
     })
   }
+  if (installer && host && s.updates?.android) {
+    const origins = [...new Set([...(s.enabled ? [address] : []), ...urls].map((url) => new URL(url).origin))]
+    return (
+      <Installer
+        release={s.updates.android}
+        link={installer}
+        origins={origins}
+        renew={createLink}
+        back={() => setInstaller(undefined)}
+        {...{ close, busy, error }}
+      />
+    )
+  }
   return (
     <Modal
-      title={direct ? '서비스 연결' : host ? '태블릿 연결' : 'Mac 연결'}
+      title={direct ? '서비스 연결' : host ? '태블릿 연결' : nativeTablet ? '컴퓨터 연결' : 'Mac 연결'}
       close={close}
       action={
         <Button icon={BookOpen} label="연결 가이드" className="guide-link" disabled={busy} onClick={guide}>
@@ -612,7 +805,14 @@ export function Connection({
           {!direct && (
             <div className="pairing-settings">
               {!s.control && !sharing && link.shortcuts.length > 0 && (
-                <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+                <>
+                  <Shortcuts link={link} start={(v) => run(() => quick(v))} />
+                  {!s.enabled && (
+                    <Button label="서비스 연결" icon={Link2} onClick={() => setDirect(true)}>
+                      서비스 연결
+                    </Button>
+                  )}
+                </>
               )}
               {!s.enabled ? (
                 <p>
@@ -623,8 +823,8 @@ export function Connection({
                 <>
                   <strong>메인 전용 · 조작 및 붙여넣기 허용</strong>
                   <p className="small">
-                    태블릿에서 이 작업을 함께 편집합니다. 다른 사람은 ‘화면 공유’에서 초대하세요. QR 코드는
-                    공유하지 마세요.
+                    등록한 태블릿은 앱을 다시 열면 자동으로 연결됩니다. 연결 해제 시 모든 등록이 삭제됩니다.
+                    다른 사람은 ‘화면 공유’에서 초대하세요.
                   </p>
                   <div className="pair">
                     <QRCodeSVG value={address} size={148} marginSize={2} />
@@ -671,6 +871,11 @@ export function Connection({
                     </div>
                   </div>
                 </>
+              )}
+              {s.updates?.android && (
+                <Button label="갤럭시 탭 설치 QR" icon={QrCode} onClick={createLink}>
+                  갤럭시 탭 설치 QR · {s.updates.android.versionName}
+                </Button>
               )}
               <div className="paste-options">
                 <Switch
@@ -835,18 +1040,22 @@ export function Connection({
                         >
                           {saved ? '바로 연결에 저장됨' : '웹 주소 저장'}
                         </Button>
-                        <p className="small">
-                          localhost 또는 HTTPS 주소를 사용하세요. 저장한 주소는 이 Mac 화면에서 바로 열 수
-                          있습니다.
-                        </p>
-                        <p className="small">
-                          별도 Chrome 창에서 이 주소만 엽니다. 기존 로그인이나 외부 서비스가 필요하면 앱 창을
-                          선택하세요.
-                        </p>
+                        {site?.local ? (
+                          <WebSession key={url} origin={site.origin} token={s.token} run={run} />
+                        ) : site ? (
+                          <p className="small">
+                            외부 HTTPS 사이트는 웹 조작을 끝내면 로그인 상태가 사라집니다. 개인 Chrome의
+                            로그인을 쓰려면 앱 · 데스크톱에서 해당 창을 선택하세요.
+                          </p>
+                        ) : (
+                          <p className="small">localhost 또는 HTTPS 주소를 입력하세요.</p>
+                        )}
                         {!direct && (
                           <details>
                             <summary>localhost 웹을 기기 크기로 캡처</summary>
-                            <p className="small">위 주소의 화면 한 장만 가져옵니다.</p>
+                            <p className="small">
+                              웹 조작의 로그인 정보를 쓰지 않고 화면 한 장만 가져옵니다.
+                            </p>
                             <Button
                               label="웹 캡처"
                               icon={Camera}
@@ -1003,7 +1212,7 @@ export function Connection({
               </>
             ) : (
               <>
-                Mac에 연결했습니다.{' '}
+                컴퓨터에 연결했습니다.{' '}
                 {s.autoPaste ? (
                   <>
                     이미지를 받을 앱은 <strong>{target.name}</strong>입니다. Mac에서 입력창을 선택하세요.
@@ -1015,6 +1224,27 @@ export function Connection({
               </>
             )}
           </p>
+          {s.remembered && (
+            <p className="small">
+              {nativeTablet
+                ? '마지막으로 선택한 컴퓨터에 자동으로 연결됩니다. 컴퓨터 선택에서 다른 컴퓨터를 추가하거나 선택하세요.'
+                : '다음부터 이 주소에서 자동으로 연결됩니다. 연결 끊기를 누르면 이 기기의 등록이 삭제됩니다.'}
+            </p>
+          )}
+          {link.version &&
+            !link.participant &&
+            (link.version.newer ? (
+              <Button label="태블릿 앱 업데이트" icon={Download} onClick={showUpdate}>
+                앱 업데이트 · {link.version.installed.versionName} → {link.version.available.versionName}
+              </Button>
+            ) : (
+              <p className="small">
+                태블릿 앱 {link.version.installed.versionName} ·{' '}
+                {link.version.installed.versionCode === link.version.available.versionCode
+                  ? '최신 버전입니다.'
+                  : 'Mac에서 제공하는 버전보다 최신입니다.'}
+              </p>
+            ))}
           <div className="row connection-actions">
             {!link.participant && (
               <Button label="화면 설정" icon={Monitor} onClick={displaySettings}>
@@ -1022,14 +1252,17 @@ export function Connection({
               </Button>
             )}
             <Button
-              label={nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+              label={nativeTablet ? '컴퓨터 선택' : '연결 끊기'}
               icon={Unplug}
-              onClick={() => {
-                link.forget()
-                close()
-              }}
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await link.forget()
+                  close()
+                })
+              }
             >
-              {nativeTablet ? '다른 Mac에 연결' : '연결 끊기'}
+              {nativeTablet ? '컴퓨터 선택' : '연결 끊기'}
             </Button>
             <Button
               label="공유 화면 열기"
@@ -1046,7 +1279,7 @@ export function Connection({
         </>
       ) : nativeTablet ? (
         <>
-          <p>Mac에서 새 QR 코드를 열거나 참여자 초대 링크를 준비하세요.</p>
+          <p>저장한 컴퓨터를 선택하거나 새 QR 코드를 스캔하세요.</p>
           <Button label="다시 연결" icon={Camera} className="primary full" onClick={returnToScanner}>
             다시 연결
           </Button>

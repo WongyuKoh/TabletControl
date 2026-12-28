@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
-import { extname, join, relative, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { createControl, RequestError } from './control.mjs'
 import { createTeam } from './team.mjs'
@@ -47,7 +47,7 @@ function json(res, body, status = 200) {
   res.writeHead(status).end(data)
 }
 
-async function serveStatic(dist, path, res) {
+async function serveStatic(dist, path, res, windows) {
   let name
   try {
     name = path === '/' ? 'index.html' : decodeURIComponent(path)
@@ -56,14 +56,21 @@ async function serveStatic(dist, path, res) {
   }
   const type = staticTypes.get(extname(name).toLowerCase())
   const missing = new RequestError(404, '파일을 찾을 수 없습니다.')
-  if (!type || /[\\\0]/.test(name) || name.split('/').some((part) => part.startsWith('.'))) throw missing
+  if (
+    !type ||
+    /[\\\0]/.test(name) ||
+    (windows && name.includes(':')) ||
+    name.split('/').some((part) => part.startsWith('.'))
+  )
+    throw missing
 
   try {
     const root = await realpath(dist)
     const file = await realpath(join(root, name))
     // 심볼릭 링크를 따라간 실제 파일도 빌드 디렉터리 안에 있어야 한다.
     const local = relative(root, file)
-    if (local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile()) throw missing
+    if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile())
+      throw missing
     const bytes = await readFile(file)
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.length }).end(bytes)
   } catch (error) {
@@ -188,6 +195,31 @@ async function readJSON(req, limit = 8192) {
   }
 }
 
+async function readWebFiles(req) {
+  // multipart 헤더 여유분은 별도로 제한한다. 파일 경로나 서버에 있는 파일은 받지 않는다.
+  const { bytes } = await readBody(req, 21 * MiB, 'multipart/form-data')
+  const form = await new Response(bytes, {
+    headers: { 'Content-Type': req.headers['content-type'] },
+  })
+    .formData()
+    .catch(() => {
+      throw new RequestError(400, '파일 선택 내용을 확인해 주세요.')
+    })
+  const selected = form.getAll('file')
+  if (selected.some((file) => !(file instanceof File) || !file.name || /[\\/\x00-\x1f\x7f]/.test(file.name)))
+    throw new RequestError(400, '파일 이름을 확인해 주세요.')
+  if (selected.length > 20 || selected.reduce((total, file) => total + file.size, 0) > 20 * MiB)
+    throw new RequestError(413, '한 번에 파일 20개, 합계 20MB까지 첨부할 수 있습니다.')
+  const files = await Promise.all(
+    selected.map(async (file) => ({
+      name: file.name,
+      mimeType: file.type,
+      buffer: Buffer.from(await file.arrayBuffer()),
+    })),
+  )
+  return { id: form.get('id'), chooser: form.get('chooser'), files }
+}
+
 async function readSettings(req) {
   const { bytes } = await readBody(req, 1024, 'application/json')
   const invalid = new RequestError(400, '공유 및 자동 붙여넣기 설정을 확인해 주세요.')
@@ -221,14 +253,19 @@ export function createHandler({
   listPasteTargets,
   preview,
   guestPort,
+  pairings,
+  updates,
   origin,
   lan = true,
   controllers = {},
   displays,
+  platform = process.platform,
 }) {
+  const windows = platform === 'win32'
+  const hostName = windows ? 'Windows' : 'Mac'
   const team = createTeam(isPng)
   const workspace = createWorkspace(isPng)
-  const control = createControl(controllers)
+  const control = createControl({ ...controllers, platform })
   const display = createDisplay(displays)
   const output = () =>
     displays?.appWindow
@@ -237,7 +274,9 @@ export function createHandler({
   let rendering = false
   const local = (req) => req.socket.localPort !== guestPort && isLocalHost(req)
   const hostKey = newKey()
-  let guestKey
+  // Never restore the QR secret, invites, control sessions or automatic paste.
+  let guestKey = pairings?.size ? newKey() : undefined
+  const workspaceId = newKey()
   let autoPaste = false
   let pasteTarget
   let apps = new Map()
@@ -254,6 +293,7 @@ export function createHandler({
     return {
       role: 'host',
       token: hostKey,
+      ...(updates && { updates: updates.manifest }),
       urls: lan ? lanUrls(guestPort || req.socket.localPort, guestKey) : [],
       ...(guestPort ? { guestPort, origin: origin || '', pairKey: guestKey } : {}),
       ...(control.info ? { control: control.info } : {}),
@@ -267,7 +307,8 @@ export function createHandler({
     const token = /^Bearer +([\w-]+)$/i.exec(req.headers.authorization)?.[1]
     if (token === hostKey && local(req)) return { host: true }
     const participant = team.member(token)
-    if (!guestKey || (token !== guestKey && !participant))
+    const remembered = req.socket.localPort === guestPort && pairings?.has(token)
+    if (!guestKey || (token !== guestKey && !participant && !remembered))
       throw new RequestError(401, '인증 키가 없거나 만료되었습니다.')
     if (hostOnly) throw new RequestError(403, '호스트만 사용할 수 있습니다.')
     // Participants have an explicit allowlist, including when new routes are added.
@@ -283,7 +324,7 @@ export function createHandler({
       ].includes(req.method + ' ' + req.url.split('?', 1)[0])
     )
       throw new RequestError(403, '참여자는 화면 보기, 캡처와 내 레이어 편집만 가능합니다.')
-    return { host: false, participant }
+    return { host: false, participant, deviceKey: remembered ? token : undefined }
   }
 
   function clearFrame() {
@@ -296,12 +337,22 @@ export function createHandler({
     if (!path.startsWith('/api/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD')
         throw new RequestError(405, '허용되지 않는 요청입니다.')
-      return serveStatic(dist, path, res)
+      return serveStatic(dist, path, res, windows)
     }
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`
+    const tabletPort = req.socket.localPort === guestPort
+    if (
+      updates &&
+      tabletPort &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      path.startsWith('/api/updates/install/')
+    )
+      return updates.download(req, res, path)
     if (route === 'GET /api/session') return json(res, session(req))
-    const { host, participant } = authorize(
+    const pairingPort = pairings && req.socket.localPort === guestPort
+    if (route === 'GET /api/pairing' && pairingPort) return json(res, { serverId: pairings.serverId })
+    const { host, participant, deviceKey } = authorize(
       req,
       [
         'GET /api/invitations',
@@ -313,14 +364,16 @@ export function createHandler({
         'POST /api/control',
         'PUT /api/control',
         'DELETE /api/control',
+        'DELETE /api/web-session',
         'POST /api/preview',
         'POST /api/session',
+        'POST /api/updates/link',
         'PUT /api/frame',
         'DELETE /api/frame',
       ].includes(route),
     )
 
-    const isTablet = guestKey && req.headers.authorization === 'Bearer ' + guestKey
+    const isTablet = !host && !participant
     const query = new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1))
     const connection = guestKey
     function checkConnection() {
@@ -332,14 +385,50 @@ export function createHandler({
       checkConnection()
       return data
     }
+    async function readWorkspace(limit) {
+      const data = await readShared(limit)
+      // 연결을 기억한 태블릿과 달리 작업 버전은 서버를 다시 시작할 때 초기화된다.
+      if (deviceKey && data?.workspaceId !== workspaceId)
+        throw new RequestError(409, `${hostName}에서 새 작업을 불러오는 중입니다.`)
+      return data
+    }
     switch (route) {
+      case 'POST /api/updates/link':
+        if (!updates || !guestPort) throw new RequestError(404, '설치 파일이 없습니다.')
+        return json(res, updates.issue())
+      case 'GET /api/updates':
+        if (!updates || (!host && !tabletPort)) throw new RequestError(404, '업데이트 정보가 없습니다.')
+        return json(res, updates.manifest)
+      case 'POST /api/updates/tablet-link':
+      case 'GET /api/updates/android.apk':
+        if (!updates || !tabletPort || !isTablet)
+          throw new RequestError(403, '메인 태블릿에서만 업데이트할 수 있습니다.')
+        if (req.method === 'POST') {
+          if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0)
+            throw new RequestError(400, '설치 주소는 요청 본문 없이 발급하세요.')
+          return json(res, updates.issueTablet(deviceKey))
+        }
+        return updates.download(req, res)
+      case 'POST /api/pairing':
+        if (!pairingPort || !isTablet || deviceKey)
+          throw new RequestError(403, `${hostName}의 메인 QR 코드로만 등록할 수 있습니다.`)
+        return json(res, pairings.register())
+      case 'DELETE /api/pairing':
+        if (!deviceKey) throw new RequestError(403, '등록한 기기에서만 연결을 지울 수 있습니다.')
+        pairings.remove(deviceKey)
+        updates?.revokeTablet(deviceKey)
+        return json(res, { ok: true })
       case 'POST /api/choose-app':
         try {
           return json(res, await controllers.chooseApp())
         } catch (e) {
           throw new RequestError(
             400,
-            /^(?:[가-힣]|Mac |macOS )/.test(e?.message) ? e.message : 'Mac에서 연결할 앱을 선택하세요.',
+            typeof e?.message === 'string' &&
+            /^(?:[가-힣]|Mac |macOS |Windows\b)/.test(e.message) &&
+            !/[\r\n]/.test(e.message)
+              ? e.message.slice(0, 200)
+              : `${hostName}에서 연결할 앱을 선택하세요.`,
           )
         }
       case 'GET /api/team':
@@ -372,9 +461,9 @@ export function createHandler({
         return json(res, state)
       }
       case 'PUT /api/workspace':
-        return json(res, workspace.update(await readShared(64 * MiB), host))
+        return json(res, workspace.update(await readWorkspace(64 * MiB), host))
       case 'PUT /api/workspace-preview':
-        workspace.updatePreview(await readShared(8 * MiB))
+        workspace.updatePreview(await readWorkspace(8 * MiB))
         return res.writeHead(204).end()
       case 'POST /api/text': {
         if (attaching) throw new RequestError(429, '이전 붙여넣기가 끝나면 다시 시도하세요.')
@@ -395,7 +484,7 @@ export function createHandler({
           try {
             return json(res, await pasteText(value, { autoPaste }))
           } catch {
-            throw new RequestError(500, '문구를 Mac에 복사하지 못했습니다.')
+            throw new RequestError(500, `문구를 ${hostName}에 복사하지 못했습니다.`)
           }
         } finally {
           attaching = false
@@ -445,12 +534,20 @@ export function createHandler({
         } catch {
           throw new RequestError(
             503,
-            '실행 중인 앱을 확인하지 못했습니다. 자동 붙여넣기를 끄면 Mac에 복사할 수 있습니다.',
+            `실행 중인 앱을 확인하지 못했습니다. 자동 붙여넣기를 끄면 ${hostName}에 복사할 수 있습니다.`,
           )
         }
       }
       case 'GET /api/windows':
         return json(res, await control.windows())
+      case 'DELETE /api/web-session': {
+        const data = await readJSON(req)
+        if (control.pending || control.info?.kind === 'web')
+          throw new RequestError(409, '웹 조작을 종료한 뒤 다시 시도하세요.')
+        if (!controllers.clearWebSession) throw new RequestError(404, '웹 로그인 저장소가 없습니다.')
+        await controllers.clearWebSession(data?.url)
+        return res.writeHead(204).end()
+      }
       case 'POST /api/control': {
         const key = guestKey
         const spec = await readJSON(req)
@@ -472,6 +569,12 @@ export function createHandler({
         await control.input(data)
         return res.writeHead(204).end()
       }
+      case 'POST /api/web-files': {
+        const { id, chooser, files } = await readWebFiles(req)
+        authorize(req)
+        await control.input({ id, chooser }, files)
+        return res.writeHead(204).end()
+      }
       case 'POST /api/preview': {
         if (rendering) throw new RequestError(429, '이미 화면을 불러오고 있습니다.')
         rendering = true
@@ -484,7 +587,7 @@ export function createHandler({
           if (error instanceof RequestError) throw error
           throw new RequestError(
             400,
-            '웹 화면을 불러오지 못했습니다. Mac의 localhost 주소와 Chrome 설치 여부를 확인해 주세요.',
+            `웹 화면을 불러오지 못했습니다. ${hostName}의 localhost 주소와 Chrome 설치 여부를 확인해 주세요.`,
           )
         } finally {
           rendering = false
@@ -498,7 +601,11 @@ export function createHandler({
             ? undefined
             : (apps.get(wanted) ?? (pasteTarget?.id === wanted ? pasteTarget : undefined))
         if (settings.enabled && wanted !== t3 && !selected)
-          throw new RequestError(400, 'Mac에서 앱 목록을 불러와 받을 앱을 선택하세요.')
+          throw new RequestError(400, `${hostName}에서 앱 목록을 불러와 받을 앱을 선택하세요.`)
+        if (!settings.enabled) {
+          pairings?.clear()
+          updates?.clear()
+        }
         pasteTarget = settings.enabled ? selected : undefined
         autoPaste = settings.autoPaste
         if (!settings.enabled || !guestKey) {
@@ -513,7 +620,16 @@ export function createHandler({
       }
       case 'GET /api/status':
         if (participant) return json(res, { sharing: true, participant })
-        return json(res, { sharing: Boolean(guestKey), ...pasteSettings(), ...output() })
+        return json(res, {
+          sharing: Boolean(guestKey),
+          ...pasteSettings(),
+          ...output(),
+          ...(deviceKey
+            ? { remembered: true, workspaceId }
+            : pairingPort && isTablet
+              ? { pairable: true, workspaceId }
+              : {}),
+        })
       case 'PUT /api/frame': {
         if (control.info || control.pending) throw new RequestError(409, '먼저 직접 조작을 종료하세요.')
         const revision = ++nextRevision
@@ -539,6 +655,7 @@ export function createHandler({
           res.setHeader('X-Control-Id', source.info.id)
           res.setHeader('X-Control-Kind', source.info.kind)
           res.setHeader('X-Control-Device', source.info.device)
+          if (source.web) res.setHeader('X-Web-State', encodeURIComponent(JSON.stringify(source.web)))
         }
         res.setHeader('ETag', source.etag)
         const tags = req.headers['if-none-match']?.split(',').map((tag) => tag.trim().replace(/^W\//, ''))
@@ -570,7 +687,7 @@ export function createHandler({
             ).catch(() => {
               throw new RequestError(
                 500,
-                'Mac 클립보드 복사에 실패했습니다. Mac의 로그인 상태를 확인하거나 PNG로 저장하세요.',
+                `${hostName} 클립보드 복사에 실패했습니다. ${hostName}의 로그인 상태를 확인하거나 PNG로 저장하세요.`,
               )
             }),
           )
@@ -583,7 +700,7 @@ export function createHandler({
     }
   }
 
-  return (req, res) => {
+  function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -596,4 +713,10 @@ export function createHandler({
       json(res, { message: '요청을 처리하지 못했습니다.' }, 500)
     })
   }
+  handler.shutdown = () => {
+    guestKey = undefined
+    workspace.reset()
+    return Promise.all([control.stop(), display.stop()])
+  }
+  return handler
 }

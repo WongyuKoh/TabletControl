@@ -29,20 +29,16 @@ private extension Color {
 
 private struct ConnectionView: View {
     @State private var address = ""
-    @State private var connection: Connection?
-    @State private var verifying: Task<Void, Never>?
+    @State private var model = ConnectionModel()
     @State private var scanning = false
-    @State private var message: String?
-    @State private var offerSettings = false
+    @State private var pendingDeletion: Connection.Pairing?
     @FocusState private var editing: Bool
 
     var body: some View {
-        if let connection {
-            Editor(connection: connection) { error in
-                self.connection = nil
-                message = error
-            }
-            .ignoresSafeArea(.container)
+        if let connection = model.connection {
+            Editor(connection: connection, close: model.close)
+                .ignoresSafeArea(.container)
+                .onAppear { address = "" }
         } else {
             GeometryReader { proxy in
                 ScrollView {
@@ -77,6 +73,8 @@ private struct ConnectionView: View {
             .foregroundStyle(Palette.text)
             .tint(Palette.focus)
             .sheet(isPresented: $scanning) { scanner }
+            .task { await model.start() }
+            .onDisappear { model.cancel() }
         }
     }
 
@@ -88,61 +86,109 @@ private struct ConnectionView: View {
                     Text("TabletControl").font(.headline.bold())
                 }
                 .accessibilityElement(children: .combine)
-                Text("Mac에 연결")
+                Text("Mac 또는 Windows에 연결")
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text("Mac의 QR 코드를 스캔하거나\n연결 주소 또는 초대 링크를 붙여넣으세요.")
-                    .font(.body)
-                    .foregroundStyle(Palette.muted)
-                    .lineSpacing(3)
-                    .frame(maxWidth: 300)
+                if model.phase == .idle || model.phase == .manual {
+                    Text("컴퓨터의 QR 코드를 스캔하거나\n연결 주소 또는 초대 링크를 붙여넣으세요.")
+                        .font(.body)
+                        .foregroundStyle(Palette.muted)
+                        .lineSpacing(3)
+                        .frame(maxWidth: 300)
+                }
             }
-            Button(action: scan) {
-                Label("QR 코드 스캔", systemImage: "qrcode.viewfinder")
+            if model.phase == .idle || model.phase == .automatic {
+                ForEach(model.saved, id: \.origin) { pairing in
+                    savedComputer(pairing)
+                }
+                if model.phase == .automatic {
+                    Button("자동 연결 취소", action: model.cancel)
+                }
             }
-            .buttonStyle(ActionStyle())
-            .disabled(verifying != nil)
+            if model.phase == .updating {
+                ProgressView()
+            } else {
+                Button(action: scan) {
+                    Label(model.saved.isEmpty ? "QR 코드 스캔" : "QR 코드로 추가", systemImage: "qrcode.viewfinder")
+                }
+                .buttonStyle(ActionStyle())
+                .disabled(model.phase == .manual)
 
-            HStack(spacing: 14) {
-                Rectangle().fill(Palette.rule).frame(height: 1)
-                Text("또는").font(.subheadline).foregroundStyle(Palette.muted).fixedSize()
-                Rectangle().fill(Palette.rule).frame(height: 1)
-            }
+                HStack(spacing: 14) {
+                    Rectangle().fill(Palette.rule).frame(height: 1)
+                    Text("또는").font(.subheadline).foregroundStyle(Palette.muted).fixedSize()
+                    Rectangle().fill(Palette.rule).frame(height: 1)
+                }
 
-            VStack(spacing: 14) {
-                Text("연결 주소").font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
-                addressField.disabled(verifying != nil)
-                if let message {
-                    Text(message).font(.subheadline).foregroundStyle(Palette.text)
-                    if offerSettings {
-                        Button("설정 열기") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
+                VStack(spacing: 14) {
+                    Text("연결 주소").font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                    addressField.disabled(model.phase == .manual)
+                    if model.phase == .manual {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("연결 확인 중…")
+                            Spacer()
+                            Button("취소", action: model.cancel)
                         }
+                        .frame(minHeight: 50)
+                    } else {
+                        Button("연결하기") { connect(address) }
+                            .buttonStyle(ActionStyle())
+                            .disabled(address.isEmpty)
                     }
                 }
-                if verifying != nil {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("연결 확인 중…")
-                        Spacer()
-                        Button("취소") {
-                            verifying?.cancel()
-                            verifying = nil
+            }
+            if let message = model.message {
+                Text(message).font(.subheadline).foregroundStyle(Palette.text)
+                if model.offerSettings {
+                    Button("설정 열기") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
                         }
                     }
-                    .frame(minHeight: 50)
-                } else {
-                    Button("연결하기") { connect(address) }
-                        .buttonStyle(ActionStyle())
-                        .disabled(address.isEmpty)
                 }
             }
         }
         .padding(30)
         .background(Palette.panel, in: RoundedRectangle(cornerRadius: 17))
         .overlay(RoundedRectangle(cornerRadius: 17).stroke(Palette.rule))
+    }
+
+    private func savedComputer(_ pairing: Connection.Pairing) -> some View {
+        let connecting = model.phase == .automatic && model.connecting == pairing
+        return HStack {
+            Button {
+                editing = false
+                model.select(pairing)
+            } label: {
+                Label(pairing.origin, systemImage: "desktopcomputer")
+                    .font(.subheadline.bold())
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .disabled(connecting)
+            if connecting {
+                ProgressView().accessibilityLabel("연결 중")
+            }
+            Button(role: .destructive) {
+                model.cancel()
+                pendingDeletion = pairing
+            } label: {
+                Image(systemName: "trash").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("\(pairing.origin) 삭제")
+            .confirmationDialog("\(pairing.origin) 연결을 삭제할까요?",
+                                isPresented: Binding(get: { pendingDeletion == pairing },
+                                                     set: { if !$0 { pendingDeletion = nil } }),
+                                titleVisibility: .visible) {
+                Button("저장한 연결 삭제", role: .destructive) { model.forget(pairing) }
+                Button("취소", role: .cancel) {}
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Palette.field, in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var addressField: some View {
@@ -157,7 +203,7 @@ private struct ConnectionView: View {
                 .focused($editing)
                 .submitLabel(.go)
                 .onSubmit { connect(address) }
-                .onChange(of: address) { message = nil }
+                .onChange(of: address) { model.message = nil }
             if !address.isEmpty {
                 Button("지우기", systemImage: "xmark.circle.fill") { address = "" }
                     .labelStyle(.iconOnly)
@@ -183,7 +229,7 @@ private struct ConnectionView: View {
                 guard scanning else { return }
                 scanning = false
                 guard let value else {
-                    message = "카메라를 사용할 수 없습니다. 연결 주소를 붙여넣으세요."
+                    model.message = "카메라를 사용할 수 없습니다. 연결 주소를 붙여넣으세요."
                     return
                 }
                 connect(value)
@@ -196,7 +242,7 @@ private struct ConnectionView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Text("Mac에 표시된 QR 코드를 카메라에 비추세요.")
+                Text("컴퓨터에 표시된 QR 코드를 카메라에 비추세요.")
                     .padding()
                     .frame(maxWidth: .infinity)
                     .background(.regularMaterial)
@@ -205,53 +251,38 @@ private struct ConnectionView: View {
     }
 
     private func scan() {
+        if model.phase == .automatic { model.cancel() }
+        guard model.phase == .idle else { return }
         editing = false
-        message = nil
-        offerSettings = false
+        model.message = nil
+        model.offerSettings = false
         guard AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil else {
-            message = "카메라를 사용할 수 없습니다. 연결 주소를 붙여넣으세요."
+            model.message = "카메라를 사용할 수 없습니다. 연결 주소를 붙여넣으세요."
             return
         }
         Task {
-            if await AVCaptureDevice.requestAccess(for: .video) {
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            guard model.phase == .idle, model.connection == nil else { return }
+            if granted {
                 scanning = true
             } else {
-                message = "설정에서 카메라 접근을 허용하거나 연결 주소를 붙여넣으세요."
-                offerSettings = true
+                model.message = "설정에서 카메라 접근을 허용하거나 연결 주소를 붙여넣으세요."
+                model.offerSettings = true
             }
         }
     }
 
     private func connect(_ value: String) {
-        guard verifying == nil else { return }
+        if model.phase == .automatic { model.cancel() }
+        guard model.phase == .idle else { return }
         editing = false
-        offerSettings = false
+        model.offerSettings = false
         guard let link = Connection(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            message = "Mac의 태블릿 연결 QR 코드를 스캔하거나 연결 주소 전체를 붙여넣으세요."
+            model.message = "컴퓨터의 태블릿 연결 QR 코드를 스캔하거나 연결 주소 전체를 붙여넣으세요."
             return
         }
         if value != address { address = "" }
-        message = nil
-        verifying = Task {
-            do {
-                try await link.verify()
-                guard !Task.isCancelled else { return }
-                address = ""
-                connection = link
-            } catch {
-                guard !Task.isCancelled else { return }
-                switch error {
-                case Connection.Failure.wrongServer:
-                    message = "Mac에서 태블릿 연결용 주소를 확인하세요."
-                case Connection.Failure.invalidKey:
-                    message = "연결이 만료되었거나 키가 올바르지 않습니다. 새 QR 코드나 초대 링크를 사용하세요."
-                default:
-                    message = "Mac에 연결할 수 없습니다. Mac 앱과 네트워크, 설정의 로컬 네트워크 권한을 확인하세요."
-                    offerSettings = true
-                }
-            }
-            verifying = nil
-        }
+        model.connect(link)
     }
 }
 

@@ -5,9 +5,9 @@
     <key>CFBundleDisplayName</key>
     <string>TabletControl</string>
     <key>NSCameraUsageDescription</key>
-    <string>Mac에 표시된 TabletControl 연결 QR 코드를 읽으려면 카메라 접근을 허용하세요.</string>
+    <string>컴퓨터에 표시된 TabletControl 연결 QR 코드를 읽으려면 카메라 접근을 허용하세요.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>같은 네트워크에 있는 Mac에 연결해 화면을 보고 편집하려면 접근을 허용하세요.</string>
+    <string>같은 네트워크에 있는 컴퓨터에 연결해 화면을 보고 편집하려면 접근을 허용하세요.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

@@ -4,9 +4,11 @@ import { RequestError } from './control.mjs'
 const main = { id: 'main', name: '메인' }
 const bad = () => new RequestError(400, '공유할 화면과 레이어 형식을 확인하세요.')
 const stale = () => new RequestError(409, '공동 편집 화면이 변경되었습니다. 다시 열어 주세요.')
-const line = ['pen', 'marker', 'eraser', 'arrow', 'line']
+const line = ['pen', 'marker', 'eraser', 'arrow', 'line', 'ruler']
 const image = ['image', 'bucket', 'mosaic']
 const primitiveKinds = [...line, ...image, 'text', 'ellipse', 'rect']
+const styledKinds = ['line', 'arrow', 'rect', 'ellipse']
+const lineStyles = ['solid', 'dashed', 'dotted']
 const finite = (n) => Number.isFinite(n) && Math.abs(n) <= 1e6
 const string = (v, limit) => typeof v === 'string' && v.length <= limit
 const validLayerId = (id) => string(id, 96) && /^[\w-]+$/.test(id)
@@ -63,6 +65,22 @@ export function validateLayers(list, validPng) {
     const result = layerFields(item, ids)
     const { kind, points, text, targetLayerId } = item
     if (!primitiveKinds.includes(kind)) throw bad()
+    if (item.skewX !== undefined) {
+      if (!finite(item.skewX) || kind === 'ruler') throw bad()
+      result.skewX = item.skewX
+    }
+    if (styledKinds.includes(kind)) {
+      const { lineStyle, dashGap } = item
+      if (lineStyle !== undefined) {
+        if (!lineStyles.includes(lineStyle)) throw bad()
+        result.lineStyle = lineStyle
+      }
+      if (dashGap !== undefined) {
+        if (!Number.isInteger(dashGap) || dashGap < 1 || dashGap > 100) throw bad()
+        result.dashGap = dashGap
+      }
+    }
+    if (kind === 'ruler' && (inDrawing || targetLayerId !== undefined || points?.length !== 2)) throw bad()
     if (targetLayerId !== undefined) {
       if (!validLayerId(targetLayerId)) throw bad()
       result.targetLayerId = targetLayerId
@@ -78,6 +96,10 @@ export function validateLayers(list, validPng) {
         points.some((p) => !Array.isArray(p) || p.length !== 3 || !p.every(finite) || p[2] < 0 || p[2] > 1)
       )
         throw bad()
+      if (kind === 'ruler') {
+        const [start, end] = points
+        if (start[0] === end[0] && start[1] === end[1]) throw bad()
+      }
       result.points = points
     } else if (image.includes(kind)) {
       const asset = picture(item.asset, validPng)

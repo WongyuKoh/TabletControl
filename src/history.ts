@@ -17,7 +17,7 @@ export type History = { current: Page; back: Step[]; forward: Step[]; immediate?
 const layerLimit = 70
 const totalLimit = 4 * layerLimit
 
-export function selectLayer(h: History, selection: string): History {
+export function selectLayer(h: History, selection?: string): History {
   return { ...h, current: { ...h.current, selection }, immediate: undefined }
 }
 
@@ -189,7 +189,9 @@ export function travel(h: History, redo: boolean, step: Step): History {
       : (layers.find((l) => l.id === step.selection)?.id ??
         (pristine
           ? undefined
-          : [...layers].reverse().find((l) => !l.locked && !l.hidden && l.kind !== 'eraser')?.id))
+          : [...layers]
+              .reverse()
+              .find((l) => !l.locked && !l.hidden && l.kind !== 'eraser' && l.kind !== 'ruler')?.id))
     current = { ...prev, doc, selection }
     inverse = snapshot(prev, step.ids, !!step.order, !step.layers.length)
   }

@@ -6,7 +6,7 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 enum Failure: String, Error {
-    case screen, access, missing, focus, changed, input, capture
+    case screen, access, missing, focus, changed, input, navigation, capture
     case cancelled, invalidApp, store, launch, multiple, noWindow
 }
 
@@ -319,11 +319,86 @@ func focusedFrame(_ app: AXUIElement, keyboard: Bool) throws -> CGRect {
     return rect
 }
 
+protocol MenuElement {
+    var pid: pid_t? { get }
+    var title: String? { get }
+    var role: String? { get }
+    var children: [any MenuElement] { get throws }
+    var enabled: Bool { get }
+    var hasShortcut: Bool { get }
+    func press() -> Bool
+}
+
+extension AXUIElement: MenuElement {
+    var pid: pid_t? {
+        var owner: pid_t = 0
+        return AXUIElementGetPid(self, &owner) == .success ? owner : nil
+    }
+    var title: String? { try? attribute(self, kAXTitleAttribute) as? String }
+    var role: String? { try? attribute(self, kAXRoleAttribute) as? String }
+    var children: [any MenuElement] {
+        get throws {
+            var value: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(self, kAXChildrenAttribute as CFString, &value) {
+            case .success:
+                guard let items = value as? [AXUIElement] else { throw Failure.navigation }
+                return items
+            case .attributeUnsupported, .noValue: return []
+            default: throw Failure.navigation
+            }
+        }
+    }
+    var enabled: Bool { (try? attribute(self, kAXEnabledAttribute) as? Bool) == true }
+    var hasShortcut: Bool {
+        (try? attribute(self, kAXMenuItemCmdCharAttribute) as? String)?.isEmpty == false ||
+        ((try? attribute(self, kAXMenuItemCmdVirtualKeyAttribute) as? Int) ?? 0) > 0
+    }
+    func press() -> Bool { AXUIElementPerformAction(self, kAXPressAction as CFString) == .success }
+}
+
+enum Navigation: String {
+    case back, forward, reload
+
+    func matches(_ item: any MenuElement) -> Bool {
+        guard let title = item.title?.lowercased() else { return false }
+        switch self {
+        case .back: return ["back", "go back", "뒤로", "뒤로 가기", "뒤로가기"].contains(title)
+        case .forward: return ["forward", "go forward", "앞으로", "앞으로 가기", "앞으로가기"].contains(title)
+        case .reload:
+            return ["reload", "reload page", "reload this page", "refresh", "refresh page", "refresh this page",
+                    "다시 로드", "페이지 다시 로드", "이 페이지 다시 로드", "새로고침", "새로 고침",
+                    "페이지 새로고침", "페이지 새로 고침", "이 페이지 새로고침", "이 페이지 새로 고침"].contains(title)
+        }
+    }
+
+    // 단축키는 앱마다 의미가 다르므로 탐색 메뉴 바로 아래의 명령만 직접 누른다.
+    func item(in bar: any MenuElement) throws -> any MenuElement {
+        let history = ["history", "방문 기록", "방문기록", "기록"]
+        let menus = self == .reload ? ["view", "보기"] : ["go", "navigate", "이동", "탐색"] + history
+        var match: (any MenuElement)?
+        for heading in try bar.children {
+            guard let name = heading.title?.lowercased(), menus.contains(name),
+                  heading.role == kAXMenuBarItemRole, heading.enabled,
+                  let menu = try heading.children.first, menu.role == kAXMenuRole else { continue }
+            for item in try menu.children {
+                guard matches(item), item.role == kAXMenuItemRole, try item.children.isEmpty else { continue }
+                // 방문 기록에는 같은 제목의 웹 페이지가 섞일 수 있다.
+                if history.contains(name) && !item.hasShortcut { continue }
+                guard match == nil else { throw Failure.navigation }
+                match = item
+            }
+        }
+        guard let match else { throw Failure.navigation }
+        return match
+    }
+}
+
 // 테스트에서는 실제 창 조회·이벤트 전송을 구현하지 않는 대역을 쓴다.
 @MainActor
 protocol WindowControl {
     var id: CGWindowID { get }
     var viewOnly: Bool { get }
+    var menuBar: (any MenuElement)? { get }
     var lastSize: CGSize? { get }
     func current() throws -> Window
     func frame() async throws -> Data
@@ -338,6 +413,7 @@ final class Session: WindowControl {
     let owner: NSRunningApplication
     let app: AXUIElement?
     var viewOnly: Bool { app == nil }
+    var menuBar: (any MenuElement)? { app.flatMap { try? element($0, kAXMenuBarAttribute) } }
     let filter: SCContentFilter
     var lastSize: CGSize?
 
@@ -492,6 +568,15 @@ extension WindowControl {
         guard !viewOnly else { throw Failure.input }
         let window = try current()
         guard window.frame.size == lastSize else { throw Failure.changed }
+        if let navigation = Navigation(rawValue: event.type) {
+            try verify(window, at: nil)
+            guard let menuBar, menuBar.role == kAXMenuBarRole else { throw Failure.navigation }
+            let item = try navigation.item(in: menuBar)
+            try verify(window, at: nil)
+            guard item.pid == window.pid, navigation.matches(item), item.enabled, item.press()
+            else { throw Failure.navigation }
+            return
+        }
         if event.type == "key" {
             guard let name = event.key, let code = Input.codes[name] else { throw Failure.input }
             return try key(code, in: window)
@@ -559,6 +644,8 @@ struct MacControl {
                 return
             }
             guard op == "open" else { throw Failure.missing }
+            // 창 필터를 만들기 전에 AppKit의 디스플레이 연결을 초기화하고 대상 앱의 포커스를 유지한다.
+            NSApplication.shared.setActivationPolicy(.prohibited)
             let session: Session
             if args.count == 4, args[2] == "app" {
                 session = try await launchApp(args[3])

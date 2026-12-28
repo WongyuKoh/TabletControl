@@ -72,7 +72,68 @@ test.beforeEach(async ({ page, request }) => {
   guest.on('request', handler)
   admin = 'http://127.0.0.1:' + (await listen(host))
   site = createServer((req, res) => {
-    if (req.url === '/motion') {
+    if (req.url === '/tabs' || req.url === '/files') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0}button,a{display:block;width:100%;height:100vh}</style>
+        ${
+          req.url === '/tabs'
+            ? '<a href="/files" target="_blank">새 탭</a>'
+            : `
+        <button onclick="field.click()">첨부</button>
+        <input id="field" type="file" multiple accept=".txt,application/pdf" hidden>
+        <script>
+          const report = text => fetch('/state', { method:'POST', body:JSON.stringify({text}) })
+          field.onchange = async () => report(JSON.stringify(await Promise.all(
+            Array.from(field.files, async f => [f.name, f.type, await f.text()]))))
+          field.oncancel = () => report('취소')
+        </script>`
+        }`)
+    } else if (req.url === '/history' || req.url === '/next') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <a href="/next" style="position:fixed;inset:0;background:${req.url === '/next' ? 'teal' : 'white'}">Next</a>
+        <script>
+          onpageshow = () => fetch('/state', {method:'POST', body:JSON.stringify({
+            text: location.pathname + (performance.getEntriesByType('navigation')[0].type === 'reload' ? ':reload' : '')
+          })})
+        </script>`)
+    } else if (req.url === '/selection') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          body { margin:0; height:220vh }
+          main { padding-left:10vw; font:8vw/30vh sans-serif; white-space:nowrap }
+          main::selection { background:#f00060 }
+          input { width:100%; height:20vh; box-sizing:border-box; font-size:20px }
+        </style>
+        <main>가나다라마바사아</main><input>
+        <script>
+          function report(text) {
+            fetch('/state', {method:'POST',body:JSON.stringify({text,scroll:scrollY})})
+          }
+          document.onselectionchange = () => { if (getSelection().toString()) report(getSelection().toString()) }
+          oninput = e => report('입력 ' + e.target.value)
+          onscroll = () => report('스크롤')
+        </script>`)
+    } else if (req.url === '/hover') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          main { position:fixed; inset:25%; background:black }
+          main:hover button { display:block }
+          button { display:none; width:100%; height:100%; border:none; background:lime }
+        </style>
+        <main title="More &amp; details"><button></button></main>
+        <script>
+          let clicks = 0
+          const report = text => fetch('/state', { method:'POST', body:JSON.stringify({text, clicks}) })
+          const menu = document.querySelector('main')
+          menu.onmouseenter = () => report('enter')
+          menu.onmouseleave = () => report('leave')
+          menu.querySelector('button').onclick = () => { clicks++; report('click') }
+        </script>`)
+    } else if (req.url === '/motion') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
         <style>
           body { margin:0; background:white }
@@ -171,6 +232,168 @@ test('앱 조작 좌표 및 스와이프, 편집 중 입력 격리와 조작 재
   await t.close()
 })
 
+test('웹 화면에서 마우스 호버로 메뉴가 열리고 화면을 벗어나면 닫힌다', async ({ page, context }) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/hover')
+  await page.getByLabel('캡처 기기').selectOption('web')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const x = r.x + r.width / 2,
+    y = r.y + r.height / 2
+  const green = () =>
+    screen.evaluate((img: HTMLImageElement) => {
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.drawImage(img, 0, 0, 100, 100)
+      return ctx.getImageData(50, 50, 1, 1).data[1]
+    })
+  await expect.poll(green).toBeLessThan(30)
+  await tablet.mouse.move(x, y)
+  await expect.poll(() => webState.text).toBe('enter')
+  await expect.poll(green).toBeGreaterThan(220)
+  await expect(tablet.getByRole('tooltip')).toHaveText('More & details')
+  expect(webState.clicks).toBe(0)
+  await tablet.mouse.move(1, 1)
+  await expect(tablet.getByRole('tooltip')).toBeHidden()
+  await expect.poll(() => webState.text).toBe('leave')
+  await expect.poll(green).toBeLessThan(30)
+  await tablet.mouse.move(x, y)
+  await expect.poll(() => webState.text).toBe('enter')
+  await tablet.mouse.click(x, y)
+  await expect.poll(() => webState.clicks).toBe(1)
+  await tablet.close()
+})
+
+test('펜 호버가 밀려도 마지막 위치와 다음 클릭을 전달하고 편집 버튼을 잠그지 않는다 @cdp', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/hover')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const cd = await context.newCDPSession(tablet)
+  const types: string[] = []
+  const blocked = Promise.withResolvers<void>()
+  await tablet.route('**/api/input', async (route) => {
+    types.push(route.request().postDataJSON().event.type)
+    if (types.length === 1) {
+      await blocked.promise
+      return route.abort()
+    }
+    await route.continue()
+  })
+  const pen = (fraction: number) =>
+    cd.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      pointerType: 'pen',
+      buttons: 0,
+      x: r.x + r.width * fraction,
+      y: r.y + r.height / 2,
+    })
+  try {
+    await pen(0.1)
+    await expect.poll(() => types[0]).toBe('hover')
+    for (let i = 1; i <= 10; i++) await pen(0.1 + 0.04 * i)
+    await expect(button(tablet, '화면 고정 후 편집')).toBeEnabled()
+    await tablet.mouse.click(r.x + r.width / 2, r.y + r.height / 2)
+  } finally {
+    blocked.resolve()
+  }
+  await expect.poll(() => webState.clicks).toBe(1)
+  expect(types).toEqual(['hover', 'hover', 'tap'])
+  await tablet.close()
+})
+
+test('휴대폰 웹에서 글자를 쓸어 선택 범위를 확인하고 복사해서 붙여넣는다', async ({ page, context }) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/selection')
+  await page.getByLabel('캡처 기기').selectOption('phone')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const x = (fraction: number) => r.x + r.width * fraction
+  const y = r.y + r.height * 0.15
+  await tablet.mouse.move(x(0.1), y)
+  await tablet.mouse.down()
+  await tablet.mouse.move(x(0.32), y)
+  await expect.poll(() => webState.text).toBe('가나다')
+  await expect
+    .poll(() =>
+      screen.evaluate((img: HTMLImageElement) => {
+        const ctx = document.createElement('canvas').getContext('2d')!
+        ctx.drawImage(img, 0, 0, 100, 100)
+        const pixels = ctx.getImageData(10, 12, 20, 6).data
+        return pixels.some((r, i) => i % 4 === 0 && r > 180 && pixels[i + 1] < 80)
+      }),
+    )
+    .toBe(true)
+  await tablet.mouse.move(x(0.89), y)
+  await tablet.mouse.up()
+  await expect.poll(() => webState.text).toBe('가나다라마바사아')
+  expect(webState.scroll).toBe(0)
+  await button(tablet, '패널 접기').tap()
+  await button(tablet, '복사').tap()
+  await screen.tap({ position: { x: r.width / 2, y: r.height * 0.4 } })
+  await button(tablet, '붙여넣기').tap()
+  await expect.poll(() => webState.text).toBe('입력 가나다라마바사아')
+  await tablet.close()
+})
+
+test('태블릿 웹은 펜으로 역방향 선택하고 손가락은 모드에 따라 선택하거나 스크롤한다 @cdp', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/selection')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const point = (x: number, y = 0.15) => ({ x: r.x + r.width * x, y: r.y + r.height * y })
+  const cd = await context.newCDPSession(tablet)
+  const pen = (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number) =>
+    cd.send('Input.dispatchMouseEvent', {
+      type,
+      ...point(x),
+      pointerType: 'pen',
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: 1,
+    })
+  const touch = async (from: ReturnType<typeof point>, to: ReturnType<typeof point>) => {
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [to] })
+    await cd.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await pen('mousePressed', 0.9)
+  await pen('mouseMoved', 0.1)
+  await expect.poll(() => webState.text).toBe('가나다라마바사아')
+  await pen('mouseReleased', 0.1)
+  await screen.tap({ position: { x: r.width / 2, y: r.height * 0.65 } })
+  await button(tablet, '텍스트 선택').tap()
+  await touch(point(0.1), point(0.32))
+  await expect.poll(() => webState.text).toBe('가나다')
+  await button(tablet, '자동').tap()
+  await touch(point(0.5, 0.85), point(0.5, 0.55))
+  await expect.poll(() => webState.scroll).toBeGreaterThan(250)
+  await tablet.close()
+})
+
 test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크롤 위치 유지', async ({ page, context }) => {
   test.setTimeout(60000)
   await page.getByLabel('localhost 웹 주소').fill(local)
@@ -190,6 +413,7 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(t, '글자 입력').click()
   await expect.poll(() => webState.text).toBe('여행지')
   await button(t, '키보드').click()
+  await button(t, '스크롤').click()
   await t.mouse.move(r.x + r.width / 2, r.y + r.height * 0.85)
   await t.mouse.down()
   await t.mouse.move(r.x + r.width / 2, r.y + r.height * 0.1, { steps: 6 })
@@ -221,6 +445,168 @@ test('실제 웹 조작과 한글 입력, 편집 후 같은 페이지와 스크�
   await button(page, '기기 연결').click()
   await button(page, '조작 종료').click()
   await t.close()
+})
+
+test('Mac 앱을 조작할 때만 화면 위와 조작 도구에 탐색 버튼을 제공한다', async ({ page, context }) => {
+  async function selectWindow() {
+    await button(page, '앱 · 데스크톱').click()
+    await button(page, '창 목록 불러오기').click()
+    await page.getByLabel('조작할 창').selectOption('45')
+  }
+  await selectWindow()
+  await button(page, '앱 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible()
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 1180, height: 820 })
+  await tablet.goto(client)
+  const nav = tablet.getByRole('navigation', { name: '앱 탐색' })
+  await expect(nav).toBeVisible()
+  for (const name of ['앱 뒤로', '앱 앞으로', '앱 새로고침']) {
+    await nav.getByRole('button', { name }).tap()
+  }
+  await expect.poll(() => events).toEqual([{ type: 'back' }, { type: 'forward' }, { type: 'reload' }])
+  await button(tablet, '패널 접기').tap()
+  await tablet.locator('.remote-dock').getByRole('button', { name: '앱 뒤로' }).tap()
+  await expect.poll(() => events[3]).toEqual({ type: 'back' })
+  const rect = (await tablet.getByAltText('Mac 공유 화면').boundingBox())!
+  await button(tablet, '텍스트 선택').tap()
+  await tablet.mouse.move(rect.x + rect.width * 0.75, rect.y + rect.height * 0.3)
+  await tablet.mouse.down()
+  await tablet.mouse.move(rect.x + rect.width * 0.25, rect.y + rect.height * 0.3)
+  await tablet.mouse.up()
+  await button(tablet, '복사').tap()
+  await expect.poll(() => events[5]).toEqual({ type: 'shortcut', key: 'copy' })
+  expect(events[4]).toMatchObject({ type: 'drag', duration: 60 })
+  expect(events[4].x).toBeCloseTo(0.75, 2)
+  expect(events[4].toX).toBeCloseTo(0.25, 2)
+  await button(page, '기기 연결').click()
+  await button(page, '조작 종료').click()
+  await expect(nav).toHaveCount(0)
+  await selectWindow()
+  await button(page, '보기 전용 창 공유').click()
+  await expect(tablet.getByText('보기 전용', { exact: true })).toBeVisible()
+  await expect(tablet.getByAltText('Mac 공유 화면')).toBeVisible()
+  await expect(nav).toHaveCount(0)
+  await expect(button(tablet, '앱 뒤로')).toHaveCount(0)
+  await tablet.close()
+})
+
+test('태블릿에서 웹 기기 모양을 바꿔도 상단의 뒤로 가기, 앞으로 가기, 새로고침이 작동한다', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/history')
+  await page.getByLabel('캡처 기기').selectOption('web')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 820, height: 1180 })
+  await tablet.goto(client)
+  const nav = tablet.getByRole('navigation', { name: '웹 탐색' })
+  const selectDevice = async (name: string) => {
+    const option = button(tablet, name)
+    await option.tap()
+    await expect(option).toHaveAttribute('aria-pressed', 'true')
+    await expect(nav.getByRole('button')).toHaveCount(3)
+    await expect(nav).toBeInViewport({ ratio: 1 })
+  }
+  await expect(nav).toBeVisible()
+  await expect.poll(() => webState.text).toBe('/history')
+  await tablet.getByAltText('Mac 공유 화면').tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  await nav.getByRole('button', { name: '웹 뒤로' }).tap()
+  await expect.poll(() => webState.text).toBe('/history')
+  await selectDevice('태블릿')
+  await nav.getByRole('button', { name: '웹 앞으로' }).tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  await tablet.setViewportSize({ width: 390, height: 844 })
+  await selectDevice('휴대폰')
+  await nav.getByRole('button', { name: '웹 새로고침' }).tap()
+  await expect.poll(() => webState.text).toBe('/next:reload')
+  await selectDevice('데스크톱')
+  await nav.getByRole('button', { name: '웹 뒤로' }).tap()
+  await expect.poll(() => webState.text).toBe('/history')
+  await selectDevice('원본 크기')
+  await nav.getByRole('button', { name: '웹 앞으로' }).tap()
+  await expect.poll(() => webState.text).toBe('/next')
+  const nextPageVisible = () =>
+    tablet.getByAltText('Mac 공유 화면').evaluate((img: HTMLImageElement) => {
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, 10, 10)
+      return ctx.getImageData(5, 5, 1, 1).data[0] < 50
+    })
+  await expect.poll(nextPageVisible).toBe(true)
+  await button(tablet, '화면 고정 후 편집').tap()
+  await expect(tablet.locator('.art canvas')).toBeVisible({ timeout: 12000 })
+  await expect(nav).toHaveCount(0)
+  await tablet.close()
+})
+
+test('태블릿에서 새 탭의 첨부 버튼을 눌러 파일을 전달하고 취소한 뒤 원래 탭으로 돌아간다', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/tabs')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.setViewportSize({ width: 820, height: 1180 })
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await screen.tap()
+  const close = button(tablet, '현재 탭 닫기')
+  await expect(close).toBeVisible()
+  await expect(close).toBeEnabled()
+  const panel = tablet.getByRole('dialog', { name: '웹에 파일 첨부' })
+  const automatic = tablet.waitForEvent('filechooser', { timeout: 5000 }).catch(() => null)
+  await screen.tap()
+  await expect(panel).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '웹에 파일 첨부' })).toHaveCount(0)
+  const fileChooser = await automatic
+  if (browserName === 'chromium') expect(fileChooser).toBeTruthy()
+  const picker =
+    fileChooser ??
+    (await Promise.all([tablet.waitForEvent('filechooser'), button(tablet, '파일 선택').tap()]))[0]
+  expect(picker.isMultiple()).toBe(true)
+  expect(await picker.element().getAttribute('accept')).toBe('.txt,application/pdf')
+  await picker.setFiles([
+    { name: '첨부.txt', mimeType: 'text/plain', buffer: Buffer.from('첫 파일') },
+    { name: 'second.txt', mimeType: 'text/plain', buffer: Buffer.from('둘') },
+  ])
+  await expect
+    .poll(() => webState.text)
+    .toBe(
+      JSON.stringify([
+        ['첨부.txt', 'text/plain', '첫 파일'],
+        ['second.txt', 'text/plain', '둘'],
+      ]),
+    )
+  await expect(panel).toHaveCount(0)
+  // 시스템 선택기에서 뒤로가기를 누르면 원래 사이트에 cancel만 보낸다.
+  const reopened = tablet.waitForEvent('filechooser')
+  await screen.tap()
+  await (await reopened).element().dispatchEvent('cancel', { bubbles: true })
+  await expect.poll(() => webState.text).toBe('취소')
+  await expect(panel).toHaveCount(0)
+  // 비동기 파일 선택이 차단된 WebView에서도 직접 선택하거나 취소할 수 있다.
+  await tablet.evaluate(() =>
+    Object.defineProperty(navigator, 'userActivation', { value: { isActive: false } }),
+  )
+  webState.text = ''
+  await screen.tap()
+  await expect(panel).toBeVisible()
+  await Promise.all([tablet.waitForEvent('filechooser'), button(tablet, '파일 선택').tap()])
+  await button(tablet, '취소').tap()
+  await expect.poll(() => webState.text).toBe('취소')
+  await expect(panel).toHaveCount(0)
+  await close.tap()
+  await expect(close).toHaveCount(0)
+  await screen.tap()
+  await expect(close).toBeVisible()
+  await tablet.close()
 })
 
 test('부분 첨부는 확대 화면에서 역방향으로 선택한 수정본 픽셀만 T3 Code로 보낸다', async ({ context }) => {

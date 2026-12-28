@@ -1,6 +1,7 @@
 package local.tabletcontrol.tablet
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.webkit.ConsoleMessage
@@ -25,10 +26,14 @@ internal class Editor(
     private val connection: Connection,
     private val files: EditorFiles,
     private val onReady: () -> Unit,
+    private val onUpdate: () -> Unit,
     private val onExit: (Int) -> Unit,
 ) : WebViewClient() {
     private var loading = true
-    private val userAgent = view.settings.userAgentString + " TabletControlTablet/1.0"
+    private val userAgent = view.context.run {
+        val app = packageManager.getPackageInfo(packageName, 0)
+        view.settings.userAgentString + " TabletControlTablet/1.0 TabletControlAndroid/${app.code}/${app.versionName}"
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun open() {
@@ -70,9 +75,19 @@ internal class Editor(
                 files.export(message.arrayBuffer)
             }
         }
+        WebViewCompat.addWebMessageListener(view, "TabletControlUpdate", origins) { _, message, origin, main, _ ->
+            if (message.type == WebMessageCompat.TYPE_STRING) updateMessage(origin, main, message.data)
+        }
         val script = view.resources.openRawResource(R.raw.editor).bufferedReader().use { it.readText() }
         WebViewCompat.addDocumentStartJavaScript(view, script, origins)
         view.loadUrl(connection.editorUrl)
+    }
+
+    // The editor can only request a version check. Never accept an APK URL.
+    internal fun updateMessage(origin: Uri, main: Boolean, data: String?) {
+        if (!loading && main && origin.toString().removeSuffix("/") == connection.origin && data == "check") {
+            onUpdate()
+        }
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -119,6 +134,10 @@ internal class Editor(
         val path = request.url.path.orEmpty()
         return request.isForMainFrame || (loading && path.startsWith("/assets/") &&
             (path.endsWith(".js") || path.endsWith(".css")))
+    }
+
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        loading = true
     }
 
     override fun onPageFinished(view: WebView, url: String) {

@@ -159,6 +159,41 @@ private final class EditorWindow: NSWindow {
     override var canBecomeMain: Bool { !movingToDisplay && super.canBecomeMain }
 }
 
+@MainActor
+enum EditorFilePicker {
+    // WKOpenPanelParameters는 accept를 제공하지 않는다. 숨긴 입력의 click()도 포커스와 무관하게 기록한다.
+    static let captureAccept = WKUserScript(source: """
+        document.addEventListener('click', ({ target }) => {
+          window.fileAccept = target instanceof HTMLInputElement && target.type === 'file' ? target.accept : ''
+        }, true)
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+
+    static func panel(for webView: WKWebView, parameters: WKOpenPanelParameters,
+                      frame: WKFrameInfo) async -> NSOpenPanel {
+        let accept = try? await webView.callAsyncJavaScript("""
+            const accept = window.fileAccept
+            delete window.fileAccept
+            return accept
+            """, arguments: [:], in: frame, contentWorld: .defaultClient) as? String
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = (accept ?? "").split(separator: ",").compactMap { entry in
+            let type = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch type {
+            case "image/*": return .image
+            case "audio/*": return .audio
+            case "video/*": return .movie
+            default:
+                if type.hasPrefix(".") { return UTType(filenameExtension: String(type.dropFirst())) }
+                // 확장자를 알 수 없는 MIME 형식만 있으면 일반 파일을 고를 수 있게 둔다.
+                guard let mime = UTType(mimeType: type), !mime.isDynamic else { return nil }
+                return mime
+            }
+        }
+        return panel
+    }
+}
+
 // 참여 창에는 관리자 메시지 핸들러와 파일 열기, 창 이동, 서버 종료 동작을 연결하지 않는다.
 @MainActor
 final class ParticipantWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
@@ -378,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         guard !closing, server.isRunning else { return }
         window.title = "TabletControl"
         let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(EditorFilePicker.captureAccept)
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "joinInvitation")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
@@ -550,12 +586,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["png", "jpeg", "webp", "avif"].compactMap { UTType(filenameExtension: $0) }
-        panel.beginSheetModal(for: window) { result in
-            completionHandler(result == .OK ? panel.urls : nil)
-        }
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard frame.isMainFrame, webView === window.contentView, webView.url == editor else { return nil }
+        let panel = await EditorFilePicker.panel(for: webView, parameters: parameters, frame: frame)
+        guard !closing, webView.window === window else { return nil }
+        return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {

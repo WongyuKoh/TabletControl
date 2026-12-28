@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 
 const source = fileURLToPath(new URL('./MacControl.swift', import.meta.url))
 const cache = fileURLToPath(new URL('../node_modules/.cache/tablet-control/', import.meta.url))
+const bundledRuntime = fileURLToPath(new URL('../../Helpers/node', import.meta.url))
+const bundledHelper = fileURLToPath(new URL('../../Helpers/TabletControlWindowControl', import.meta.url))
 const errors = {
   screen:
     'Mac 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 서버 실행 앱을 허용한 뒤 다시 시작하세요.',
@@ -23,6 +25,7 @@ const errors = {
   noWindow: '앱에서 조작할 창을 찾지 못했습니다. Mac에서 창을 열고 창 목록에서 직접 선택하세요.',
   focus: 'Mac에서 선택한 창을 맨 앞으로 가져오고 가린 창이나 메뉴를 닫은 뒤 다시 조작하세요.',
   changed: 'Mac 창의 위치나 크기가 바뀌었습니다. 화면을 갱신한 뒤 다시 조작하세요.',
+  navigation: '선택한 Mac 앱의 현재 화면에서는 이 탐색 기능을 사용할 수 없습니다.',
   input: '허용되지 않은 Mac 창 입력입니다.',
   capture: 'Mac 창을 캡처하지 못했습니다. 창 상태와 화면 녹음 권한을 확인하세요.',
   closed: 'Mac 창 연결이 종료되었습니다.',
@@ -47,6 +50,14 @@ async function build() {
   const [major, minor] = os.release().split('.').map(Number)
   if (major < 23 || (major === 23 && minor < 2))
     throw new Error('Mac 창 제어에 macOS 14.2 이상이 필요합니다.')
+  if (process.execPath === bundledRuntime) {
+    try {
+      await fs.access(bundledHelper, constants.X_OK)
+      return bundledHelper
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw failure('helper')
+    }
+  }
   const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx14.2'
   const hash = createHash('sha256')
     .update(target)
@@ -133,6 +144,9 @@ const fields = new Map([
   ['text', ['text']],
   ['key', ['key']],
   ['shortcut', ['key']],
+  ['back', []],
+  ['forward', []],
+  ['reload', []],
 ])
 const keys = new Set([
   'Enter',

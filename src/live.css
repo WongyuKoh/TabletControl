@@ -57,8 +57,28 @@
 .screen img:focus-visible {
   outline: 2px solid var(--lavender);
 }
+.web-tooltip {
+  position: absolute;
+  pointer-events: none;
+  max-width: min(320px, 50%);
+  max-height: calc(50% - 16px);
+  overflow: hidden;
+  padding: 5px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: #22232d;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  box-shadow: 0 2px 6px #0003;
+}
 .controllable {
   cursor: pointer;
+}
+.controllable[data-mode='selectText'] {
+  cursor: text;
 }
 .remote-panel .remote-tools,
 .remote-shortcuts {
@@ -92,7 +112,7 @@
 .remote-panel .remote-tools .action:last-child {
   grid-column: 1/-1;
 }
-.remote-panel .dock-paste {
+.remote-panel .dock-clipboard {
   display: none;
 }
 .remote-dock {
@@ -120,7 +140,8 @@
   touch-action: pan-x;
 }
 .remote-dock .remote-tools .action {
-  padding-inline: 10px;
+  padding-inline: 7px;
+  flex-shrink: 0;
 }
 .waiting {
   cursor: default;
@@ -172,6 +193,11 @@
   background: #40385b;
   color: #e4dbff;
 }
+@media (max-width: 1040px) {
+  .remote-dock .dock-clipboard span {
+    display: none;
+  }
+}
 @media (max-width: 930px) {
   .top .action.resume span {
     display: inline;
@@ -201,6 +227,14 @@
   }
   .remote-keyboard .icon {
     width: 32px;
+  }
+}
+@media (min-width: 640px) and (max-width: 930px) {
+  .remote-dock .remote-tools .select-text {
+    width: auto;
+  }
+  .remote-dock .remote-tools .select-text span {
+    display: inline;
   }
 }
 @media (max-width: 750px) {
@@ -303,6 +337,22 @@ dialog header button.guide-link {
 .connection-actions {
   border-top: 1px solid var(--rule);
   padding-top: 16px;
+}
+.web-session {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.web-session .row {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.web-session .action {
+  padding-inline: 9px;
+  gap: 5px;
+}
+.web-session svg {
+  width: 16px;
 }
 .connection-actions {
   flex-wrap: wrap;
