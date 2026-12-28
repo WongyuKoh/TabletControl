@@ -6,6 +6,17 @@ import { createControl, parseEvent } from '../server/control.mjs'
 
 const tap = { type: 'tap', x: 0.12, y: 0.5 }
 const spec = { kind: 'mac', windowId: 13 }
+test('마우스 호버와 이탈은 웹에서만 허용하고 호버 좌표를 검증한다', () => {
+  const hover = { type: 'hover', x: 0, y: 1 }
+  for (const event of [hover, { type: 'leave' }]) {
+    assert.deepEqual(parseEvent(event, 'web'), event)
+    assert.throws(() => parseEvent(event, 'mac'), { status: 400 })
+  }
+  for (const invalid of [{ x: -0.1 }, { y: 1.1 }, { x: NaN }, { y: undefined }, { x: '0.5' }]) {
+    assert.throws(() => parseEvent({ ...hover, ...invalid }, 'web'), { status: 400 })
+  }
+})
+
 test('웹 글자 선택은 시작점과 현재 위치를 검증하고 Mac 입력과 구분한다', () => {
   const start = { type: 'selectText', gesture: 1, phase: 'start', x: 0.7, y: 0.2, startX: 0.1, startY: 0.2 }
   assert.deepEqual(parseEvent(start, 'web'), start)

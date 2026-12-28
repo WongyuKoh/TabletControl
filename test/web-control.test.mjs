@@ -172,6 +172,40 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await assert.rejects(web.input({ type: 'device', device: 'original' }), /웹 입력/)
   })
 
+  for (const [device, x, y] of [
+    ['web', 576, 450],
+    ['phone', 156, 422],
+  ]) {
+    test(`${device}에서 클릭·터치 없이 마우스 호버와 이탈로 도움말을 표시하고 숨긴다`, async (t) => {
+      const { web, take } = await app(
+        t,
+        device,
+        `
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+          div { position:fixed; inset:0 }
+          span { visibility:hidden }
+          div:hover span { visibility:visible }
+        </style>
+        <div><span>도움말</span></div>
+        <script>
+          const target = document.querySelector('div')
+          const hint = getComputedStyle(target.firstElementChild)
+          const presses = []
+          for (const type of ['pointerdown', 'touchstart', 'click'])
+            addEventListener(type, () => presses.push(type))
+          target.onpointermove = e => requestAnimationFrame(() =>
+            report('move', e.pointerType, e.buttons, e.clientX, e.clientY, hint.visibility))
+          target.onmouseleave = () => requestAnimationFrame(() => report('leave', hint.visibility, presses))
+        </script>`,
+      )
+      await web.input({ type: 'hover', x: 0.4, y: 0.5 })
+      assert.deepEqual(await take('move'), ['mouse', 0, x, y, 'visible'])
+      await web.input({ type: 'leave' })
+      assert.deepEqual(await take('leave'), ['hidden', []])
+    })
+  }
+
   test('화면을 반복해서 받아도 입력 포커스와 한국어·키 입력 상태가 유지된다', async (t) => {
     const { web, take } = await app(
       t,
@@ -223,7 +257,7 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
     await assert.rejects(web.input({ type: 'tap', ...center }), /종료/)
   })
 
-  test('입력란에서 선택 중 다른 기기의 종료 신호를 무시하고, 종료가 누락돼도 다음 입력 전에 놓는다', async (t) => {
+  test('글자 선택 중 다른 기기의 호버·이탈·종료를 무시하고 다음 입력 전에 드래그를 놓는다', async (t) => {
     const { web, take } = await app(
       t,
       'desktop',
@@ -231,18 +265,24 @@ describe('Mac Chrome에서 localhost 직접 조작', { concurrency: true, skip: 
        <input value="abcdefghij">
        <script>
          const field = document.querySelector('input')
+         let movedOffLine = false
+         onpointermove = e => { if (e.buttons && e.clientY !== innerHeight / 2) movedOffLine = true }
          field.onpointerup = e => report('up', e.clientX, field.selectionStart, field.selectionEnd)
-         field.oninput = () => report('input', field.value)
+         field.oninput = () => report('input', field.value, movedOffLine)
        </script>`,
     )
     const point = { type: 'selectText', gesture: 1, x: 0.12, y: 0.5 }
     await web.input({ ...point, phase: 'start', startX: 0, startY: 0.5 }, 10)
+    for (const client of [10, 11]) {
+      await web.input({ type: 'hover', x: 0.8, y: 0.2 }, client)
+      await web.input({ type: 'leave' }, client)
+    }
     await web.input({ ...point, phase: 'end' }, 11)
     await web.input({ ...point, phase: 'end', gesture: 2 }, 10)
     await web.input({ ...point, phase: 'move', x: 0.5 }, 10)
     await web.input({ type: 'text', text: '교체' }, 10)
     assert.deepEqual(await take('up'), [720, 0, 10])
-    assert.deepEqual(await take('input'), ['교체'])
+    assert.deepEqual(await take('input'), ['교체', false])
     await web.input({ ...point, phase: 'end' }, 10)
     await web.input({ type: 'tap', x: 0.25, y: 0.5 }, 10)
     assert.deepEqual(await take('up'), [360, 2, 2])
