@@ -3,7 +3,7 @@ import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -21,7 +21,7 @@ function mockMac(t, { error, openError, spawn, viewOnly = false } = {}) {
   t.mock.method(os, 'release', () => '26.0.0')
   t.mock.method(fs, 'access', async () => {})
   t.mock.method(childProcess, 'execFile', (file, args, options, done) => {
-    assert.match(file, /node_modules\/\.cache\/tablet-control\/mac-control-[a-f0-9]+$/)
+    assert.match(file.split(sep).join('/'), /node_modules\/\.cache\/tablet-control\/mac-control-[a-f0-9]+$/)
     assert.deepEqual(args, ['list'])
     assert.ok(!options.shell && options.timeout > 0)
     done(null, JSON.stringify({ error, windows: [{ ...selection, pid: 74 }] }))

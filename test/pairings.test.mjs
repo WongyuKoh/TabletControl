@@ -65,8 +65,10 @@ test('메인 QR에서만 기기 키를 발급하고 Mac을 재시작하면 기�
   assert.equal((await host('status', key)).status, 401)
   const stored = await readFile(file, 'utf8')
   for (const secret of [token, pairKey, key, invitation]) assert.ok(!stored.includes(secret))
-  assert.equal((await stat(file)).mode & 0o777, 0o600)
-  assert.equal((await stat(directory)).mode & 0o777, 0o700)
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+    assert.equal((await stat(directory)).mode & 0o777, 0o700)
+  }
   const before = await (await guest('status', key)).json()
   assert.equal(before.autoPaste, true)
   assert.equal(before.remembered, true)

@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $app = Resolve-Path 'release/windows/win-unpacked/TabletControl.exe'
 $env:TABLET_BIND = '127.0.0.1'
 $storage = Join-Path ([System.IO.Path]::GetTempPath()) ('TabletControl-CI-' + [guid]::NewGuid().ToString('N'))

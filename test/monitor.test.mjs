@@ -3,7 +3,7 @@ import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -23,7 +23,7 @@ function mockMonitor(t, { displays = [screen], startup = ready, spawn } = {}) {
   t.mock.method(os, 'release', () => '26.0.0')
   t.mock.method(fs, 'access', async () => {})
   t.mock.method(childProcess, 'execFile', (file, args, options, done) => {
-    assert.match(file, /node_modules\/\.cache\/tablet-control\/monitor-[a-f0-9]+$/)
+    assert.match(file.split(sep).join('/'), /node_modules\/\.cache\/tablet-control\/monitor-[a-f0-9]+$/)
     assert.deepEqual(args, ['list'])
     assert.ok(!options.shell && options.timeout > 0)
     done(null, JSON.stringify({ op: 'list', displays }))

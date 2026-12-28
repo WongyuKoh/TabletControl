@@ -5,7 +5,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { listPasteTargets, paste, pasteText } from '../server/paste.mjs'
+import * as clipboard from '../server/paste.mjs'
+
+// Exercise the mocked AppKit implementation even on Windows runners.
+const listPasteTargets = () => clipboard.listPasteTargets({ platform: 'darwin' })
+const paste = (png, options) => clipboard.paste(png, { ...options, platform: 'darwin' })
+const pasteText = (text, options) => clipboard.pasteText(text, { ...options, platform: 'darwin' })
 
 const script = fileURLToPath(new URL('../server/mac-paste.js', import.meta.url))
 const source = readFileSync(script, 'utf8')
