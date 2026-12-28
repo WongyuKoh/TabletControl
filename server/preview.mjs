@@ -18,7 +18,7 @@ export function deviceOptions(device) {
   }
 }
 
-export function previewSpec({ url, device }, blockedPorts, allowHttps = false) {
+export function previewSpec({ url, device }, blockedPorts, allowHttps = false, platform = process.platform) {
   const target = new URL(url)
   if (
     !['http:', 'https:'].includes(target.protocol) ||
@@ -28,12 +28,12 @@ export function previewSpec({ url, device }, blockedPorts, allowHttps = false) {
     target.password ||
     blockedPorts.includes(Number(target.port))
   )
-    throw Error('Mac에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.')
+    throw Error(`${platform === 'win32' ? 'Windows' : 'Mac'}에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.`)
   return { url: target.href, options: deviceOptions(device) }
 }
 
-export async function preview(input, ports) {
-  const spec = previewSpec(input, ports)
+export async function preview(input, ports, platform = process.platform) {
+  const spec = previewSpec(input, ports, false, platform)
   const browser = await chromium.launch({ channel: 'chrome', timeout: 12000 })
   try {
     const page = await browser.newPage({ ...spec.options, acceptDownloads: false, serviceWorkers: 'block' })

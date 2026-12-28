@@ -1,5 +1,6 @@
 import childProcess from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { maxWindowsPngSize, writeWindowsClipboard } from './windows/clipboard.mjs'
 
 const script = fileURLToPath(new URL('./mac-paste.js', import.meta.url))
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
@@ -15,11 +16,19 @@ function validTarget(target) {
   return { id, name: name.trim() }
 }
 
-function result(output, target, kind) {
+function result(output, target, kind, platform) {
   const item = kind === 'text' ? '텍스트' : '이미지'
-  const copied = `${item}를 Mac 클립보드에 복사했습니다.`
   const [receipt, action] = output.trim().split('\n')
   if (kind === 'png' && receipt === 'invalid') throw new Error('올바른 PNG 이미지인지 확인해 주세요.')
+  if (platform === 'win32') {
+    if (receipt !== 'copied')
+      throw new Error(`Windows 클립보드에 ${item}를 복사하지 못했습니다. Windows의 로그인 상태를 확인해 주세요.`)
+    return {
+      status: 'copied',
+      message: `Windows 클립보드에 ${item}를 복사했습니다. 원하는 입력창에서 Ctrl+V로 붙여넣으세요.`,
+    }
+  }
+  const copied = `${item}를 Mac 클립보드에 복사했습니다.`
   if (receipt !== 'copied') {
     const check = kind === 'png' ? 'PNG 파일과 Mac의 로그인 상태' : 'Mac의 로그인 상태'
     throw new Error(`Mac 클립보드에 ${item}를 복사하지 못했습니다. ${check}를 확인해 주세요.`)
@@ -61,7 +70,8 @@ function run(args, data) {
   })
 }
 
-export async function listPasteTargets() {
+export async function listPasteTargets({ platform = process.platform } = {}) {
+  if (platform === 'win32') return []
   let apps
   try {
     apps = JSON.parse(await run(['list']))
@@ -80,26 +90,35 @@ export async function listPasteTargets() {
 let pending = Promise.resolve()
 
 // 이미지와 텍스트가 서로의 클립보드 내용을 덮어쓰지 않도록 붙여넣기 요청까지 한 큐에서 처리한다.
-function enqueue(data, kind, target) {
+function enqueue(data, kind, target, platform) {
   const job = pending.then(async () => {
+    // Windows에서는 클립보드 복사만 한다. 다른 앱에 키 입력을 보내지 않는다.
+    if (platform === 'win32')
+      return result(await writeWindowsClipboard(kind, data).catch(() => ''), null, kind, platform)
     const args = [target ? 'paste' : 'copy']
     if (kind === 'text') args[0] += '-text'
     else if (target) args.push(target.id)
-    return result(await run(args, data), target, kind)
+    return result(await run(args, data), target, kind, platform)
   })
   pending = job.catch(() => {})
   return job
 }
 
-export async function paste(pngBuffer, { autoPaste = false, target = defaultTarget } = {}) {
+export async function paste(
+  pngBuffer,
+  { autoPaste = false, target = defaultTarget, platform = process.platform } = {},
+) {
   if (!Buffer.isBuffer(pngBuffer) || !pngBuffer.subarray(0, pngSignature.length).equals(pngSignature) ||
       !pngBuffer.subarray(-pngEnd.length).equals(pngEnd)) {
     throw new Error('PNG 이미지를 선택해 주세요.')
   }
-  return enqueue(pngBuffer, 'png', autoPaste === true ? validTarget(target) : null)
+  if (platform === 'win32' && pngBuffer.length > maxWindowsPngSize)
+    throw new Error('PNG는 20MB까지 복사할 수 있습니다.')
+  const app = platform !== 'win32' && autoPaste === true ? validTarget(target) : null
+  return enqueue(pngBuffer, 'png', app, platform)
 }
 
-export async function pasteText(text, { autoPaste = false } = {}) {
+export async function pasteText(text, { autoPaste = false, platform = process.platform } = {}) {
   // 코드 포인트 하나는 UTF-16 코드 단위 최대 두 개다. 큰 입력은 배열을 만들기 전에 거른다.
   if (
     typeof text !== 'string' ||
@@ -110,5 +129,5 @@ export async function pasteText(text, { autoPaste = false } = {}) {
     throw new Error(`복사할 텍스트를 1자 이상 ${maxTextLength}자 이하로 입력해 주세요.`)
   }
   if (!text.isWellFormed() || text.includes('\0')) throw new Error('텍스트에 올바르지 않은 문자가 있습니다.')
-  return enqueue(Buffer.from(text, 'utf8'), 'text', autoPaste === true ? defaultTarget : null)
+  return enqueue(Buffer.from(text, 'utf8'), 'text', autoPaste === true ? defaultTarget : null, platform)
 }

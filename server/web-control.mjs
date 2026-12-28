@@ -7,10 +7,11 @@ import { parseEvent, RequestError } from './control.mjs'
 import { filePicker, interceptTabs } from './web-dialogs.mjs'
 import { deviceOptions, previewSpec } from './preview.mjs'
 import { localSite } from './web-sessions.mjs'
+import { readWindowsClipboard } from './windows/clipboard.mjs'
 
 const navigation = { waitUntil: 'domcontentloaded', timeout: 12000 }
 
-function webSpec(input, blockedPorts) {
+function webSpec(input, blockedPorts, host) {
   try {
     const spec = previewSpec(input, blockedPorts, true)
     const target = new URL(spec.url)
@@ -19,7 +20,7 @@ function webSpec(input, blockedPorts) {
   } catch {
     // URL 파싱 오류에 주소나 로그인 정보가 포함될 수 있다.
   }
-  throw Error('Mac에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.')
+  throw Error(`${host}에서 실행 중인 localhost 웹 주소와 기기를 확인하세요.`)
 }
 
 async function isolate(page, cdp, origin) {
@@ -290,7 +291,7 @@ async function shortcut(page, key, clipboard) {
       const copied = await target.evaluate(editClipboard, { key })
       if (typeof copied === 'string' && copied) {
         clipboard.text = copied
-        // 웹 복사본은 이 세션에만 둔다. Mac에서 이후에 복사한 경우에만 우선순위가 바뀐다.
+        // 웹 복사본은 이 세션에만 둔다. 호스트에서 이후에 복사한 경우에만 우선순위가 바뀐다.
         clipboard.change = await clipboard.read('mark').then(
           (item) => item.change,
           () => undefined,
@@ -305,12 +306,12 @@ async function shortcut(page, key, clipboard) {
       return el.isContentEditable || el.matches('textarea,[role="textbox"],canvas')
     })
     if (!editable) throw new RequestError(409, '붙여넣을 입력란을 먼저 선택하세요.')
-    // 변경 번호를 얻지 못한 경우 이전 Mac 내용을 웹에서 방금 복사한 글보다 우선하지 않는다.
+    // 변경 번호를 얻지 못한 경우 이전 호스트 내용을 웹에서 방금 복사한 글보다 우선하지 않는다.
     let text = clipboard.text,
       png
     if (!text || clipboard.change !== undefined) {
       const item = await clipboard.read(clipboard.change).catch(() => {
-        throw new RequestError(409, 'Mac 클립보드를 읽지 못했습니다. 복사한 뒤 다시 시도하세요.')
+        throw new RequestError(409, `${clipboard.host} 클립보드를 읽지 못했습니다. 복사한 뒤 다시 시도하세요.`)
       })
       if (!text || clipboard.change !== item.change) {
         clipboard.text = ''
@@ -319,7 +320,8 @@ async function shortcut(page, key, clipboard) {
         png = item.png
       }
     }
-    if (!text && !png) throw new RequestError(409, 'Mac에서 텍스트나 이미지를 복사한 뒤 붙여넣으세요.')
+    if (!text && !png)
+      throw new RequestError(409, `${clipboard.host}에서 텍스트나 이미지를 복사한 뒤 붙여넣으세요.`)
     if (!(await target.evaluate(editClipboard, { key, text, png })))
       throw new RequestError(409, '입력란이 바뀌었습니다. 다시 선택한 뒤 붙여넣으세요.')
   } finally {
@@ -398,12 +400,14 @@ async function dispatch(tab, touch, event, client) {
   throw Error()
 }
 
-export async function openWeb(input, blockedPorts, readClipboard = readMacClipboard, sessions) {
-  const { url, target, port, options } = webSpec(input, blockedPorts)
+export async function openWeb(input, blockedPorts, readClipboard, sessions, platform = process.platform) {
+  const windows = platform === 'win32'
+  const host = windows ? 'Windows' : 'Mac'
+  const { url, target, port, options } = webSpec(input, blockedPorts, host)
   const { origin } = target
   const address = target.hostname + ':' + port
   const socket = target.protocol === 'https:' ? 'wss:' : 'ws:'
-  const clipboard = { text: '', read: readClipboard }
+  const clipboard = { host, text: '', read: readClipboard ?? (windows ? readWindowsClipboard : readMacClipboard) }
   const tabs = []
   let browser, context, profile, closing, switching
   let current = options
@@ -544,7 +548,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     picker.reset()
     active()?.frames.stop()
     clipboard.text = ''
-    // Mac에서 Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
+    // Chrome 프로세스 종료에는 수 초가 걸릴 수 있다. 세션과 모든 탭은 먼저 닫는다.
     try {
       if (profile) await profile.close()
       else await context?.close()
