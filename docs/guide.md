@@ -4,7 +4,7 @@
 
 Mac 또는 Windows PC에서 웹이나 앱을 열고, 다른 기기에서 화면을 조작하거나 장면을 고정해 함께 편집합니다. 편집기 상단의 **연결 가이드**에서도 설치, 조작, PNG 저장 방법을 볼 수 있습니다.
 
-[제품 소개](https://wongyukoh.github.io/TabletControl/landing/) · [웹 연결 시작](https://wongyukoh.github.io/TabletControl/) · [GitHub Releases](https://github.com/WongyuKoh/TabletControl/releases)
+[제품 소개](https://wongyukoh.github.io/TabletControl/) · [웹 연결 시작](https://wongyukoh.github.io/TabletControl/connect/) · [GitHub Releases](https://github.com/WongyuKoh/TabletControl/releases)
 
 ![컴퓨터에서 실행한 TabletControl에 태블릿이나 다른 PC가 직접 연결하는 구조](readme/architecture.svg)
 
@@ -22,7 +22,7 @@ Mac 또는 Windows PC에서 웹이나 앱을 열고, 다른 기기에서 화면�
 ## 2. iPad·갤럭시 탭·휴대폰 연결하기
 
 1. 두 기기를 같은 **신뢰할 수 있는 Wi-Fi**에 연결합니다. 호스트에서 **태블릿 연결 → 연결 시작**을 누르고 같은 네트워크의 **Wi-Fi** 주소를 고릅니다.
-2. 브라우저로 쓸 기기에서 [웹 연결 시작](https://wongyukoh.github.io/TabletControl/)을 열고 **QR 코드 스캔**을 누릅니다. 카메라를 쓸 수 없으면 호스트에서 **주소 복사**를 눌러 키가 포함된 주소 전체를 붙여넣습니다. 기본 카메라로 호스트 QR을 스캔해 편집기를 바로 열어도 됩니다.
+2. 브라우저로 쓸 기기에서 [웹 연결 시작](https://wongyukoh.github.io/TabletControl/connect/)을 열고 **QR 코드 스캔**을 누릅니다. 카메라를 쓸 수 없으면 호스트에서 **주소 복사**를 눌러 키가 포함된 주소 전체를 붙여넣습니다. 기본 카메라로 호스트 QR을 스캔해 편집기를 바로 열어도 됩니다.
 3. 이동할 호스트 주소를 확인하고 **연결하기**를 누릅니다. 브라우저에서 로컬 네트워크 접근을 요청하면 본인 호스트 주소인지 확인하세요.
 4. 메인 QR은 본인 기기에만 사용하세요. 공동 작업자에게는 호스트의 **화면 공유**에서 만든 참여자별 링크나 QR을 전달합니다.
 
@@ -39,7 +39,7 @@ Android APK는 신뢰하는 릴리스에서만 받으세요. Android가 다운�
 
 ![Wi-Fi·Android USB, 사설 HTTPS, 앱·에뮬레이터 연결의 차이](readme/connection-options.svg)
 
-GitHub Pages는 **연결 전 화면**입니다. 주소 형식을 확인하고 선택한 호스트로 브라우저를 이동시킵니다. 키를 GitHub에 보내거나 보관하지 않으며, 화면과 그림은 호스트에서 직접 처리합니다.
+GitHub Pages의 제품 소개에서 **웹으로 연결**을 누르면 연결 화면이 열립니다. 이 화면은 주소 형식을 확인하고 선택한 호스트로 브라우저를 이동시킵니다. 키를 GitHub에 보내거나 보관하지 않으며, 화면과 그림은 호스트에서 직접 처리합니다.
 
 - 같은 Wi-Fi의 `http://192.168.…` 주소는 로컬 연결이며 암호화되지 않습니다. 다른 네트워크에서 사용하려면 [태블릿 포트의 HTTPS 연결](#인터넷으로-연결하기)을 설정합니다. 관리자 포트는 외부에 공개하지 마세요.
 - **웹 조작 대상 주소**(`http://localhost:3000` 또는 실제 HTTPS 웹사이트)와 **태블릿 연결 주소**는 서로 다릅니다. 조작 대상은 아래 안내처럼 **호스트 앱**에서 고릅니다.
@@ -317,7 +317,7 @@ npm start
 | Mac 공개 배포 | `TABLET_MAC_SIGN_IDENTITY`에 **Developer ID Application** 서명 이름을 지정하고 빌드하세요. Apple `notarytool`에 등록한 키체인 프로필을 `TABLET_MAC_NOTARY_PROFILE`로 지정한 후 `npm run desktop:mac:archive`와 `npm run desktop:mac:dmg`를 실행합니다. 승인과 티켓 첨부를 검증한 파일만 공개하세요. |
 | Windows x64 | Windows에서 `npm run desktop:windows:build`를 실행합니다. `release/windows/`에 ZIP과 설치 파일이 만들어집니다. 공개 전 신뢰된 코드 서명과 실제 설치를 확인하세요. |
 | 갤럭시 탭 APK | [배포용 Android 키를 설정](../mobile/android/#릴리스-apk)하고 `npm run tablet:android:release`를 실행합니다. 사용자가 계속 업데이트할 수 있도록 같은 키와 앱 ID를 유지하고 새 앱 빌드 번호를 올립니다. |
-| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 연결 전 화면(`/`)과 제품 소개(`/landing/`)를 빌드합니다. 편집기는 포함하지 않습니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
+| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 제품 소개(`./`)와 웹 연결 화면(`./connect/`)을 빌드합니다. 기존 `./landing/`은 제품 소개로 이동합니다. 편집기는 포함하지 않습니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
 
 호스트에 설치 QR용 APK도 넣으려면 **배포 키로 서명한 APK와 검증 정보**를 만든 후 `TABLET_INCLUDE_ANDROID=1`로 Mac이나 Windows를 빌드하세요. APK를 포함하지 않은 버전에서는 GitHub Releases에서 별도로 설치합니다. 로컬 개발용 `npm run desktop:with-tablet`에는 디버그 APK가 들어가므로 공개 배포에 쓰지 않습니다.
 

@@ -10,11 +10,13 @@ test('웹 연결 목록은 키 없이 두 주소를 저장하고 선택과 개�
   const files = (Array.isArray(result) ? result : [result]).flatMap((bundle) =>
     'output' in bundle ? bundle.output : [],
   )
-  const home = 'https://start.example.org/'
+  const base = 'https://start.example.org/TabletControl/'
+  const connection = `${base}connect/`
   await page.route('**/*', async (route) => {
     const url = route.request().url()
-    if (!url.startsWith(home)) return route.fulfill({ body: 'host' })
-    const file = files.find((item) => item.fileName === (url.slice(home.length) || 'index.html'))
+    if (!url.startsWith(base)) return route.fulfill({ body: 'host' })
+    const path = url.slice(base.length) + (url.endsWith('/') ? 'index.html' : '')
+    const file = files.find((item) => item.fileName === path)
     if (!file) return route.abort()
     const contentType =
       file.type === 'chunk' ? 'text/javascript' : file.fileName.endsWith('.css') ? 'text/css' : 'text/html'
@@ -22,14 +24,16 @@ test('웹 연결 목록은 키 없이 두 주소를 저장하고 선택과 개�
   })
   const hosts = ['https://mac.example.org', 'https://pc.example.org']
   for (const host of hosts) {
-    await page.goto(home)
+    await page.goto(connection)
     const address = host + '/#key=' + 'a'.repeat(43)
     await page.locator('#address').fill(address)
     await page.getByRole('checkbox').check()
     await page.locator('#connect').click()
     await expect(page).toHaveURL(address)
   }
-  await page.goto(home)
+  await page.goto(base)
+  await page.getByRole('link', { name: '웹으로 연결' }).click()
+  await expect(page).toHaveURL(connection)
   await expect(page.locator('#saved-hosts a')).toHaveText([...hosts].reverse())
   expect(await page.evaluate(() => Object.values(localStorage))).toEqual([
     JSON.stringify([...hosts].reverse()),

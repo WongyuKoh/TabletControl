@@ -1,14 +1,14 @@
 ---
 version: 1
 slug: "site-landing-index-html"
-primary_target: "site/landing/index.html"
+primary_target: "site/index.html"
 related_targets: ["site/landing/landing.css"]
 ---
 
 # TabletControl 소개
 
 - 모드: Persuade. 처음 소개를 받은 개발자와 협업자가 화면 예시를 보고 컴퓨터에 설치하거나 이미 받은 주소로 연결한다.
-- 범위: GitHub Pages의 `/landing/`만 새로 만든다. 루트의 주소 입력·QR 스캔과 호스트 편집기는 그대로 둔다.
+- 범위: GitHub Pages의 프로젝트 기본 주소에서 제품을 소개한다. 주소 입력과 QR 스캔은 `./connect/`에서 제공하고, 이전 `./landing/` 링크는 기본 주소로 보낸다.
 
 ## Direction contract
 

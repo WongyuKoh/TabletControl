@@ -2,7 +2,7 @@
 
 Mac·Windows의 웹·앱 화면을 태블릿에서 조작하고, 원하는 장면에 펜으로 수정안을 그립니다.
 
-**[제품 소개](https://wongyukoh.github.io/TabletControl/landing/)** · **[웹 연결](https://wongyukoh.github.io/TabletControl/)** · [상세 사용법](docs/guide.md)
+**[제품 소개](https://wongyukoh.github.io/TabletControl/)** · **[웹 연결](https://wongyukoh.github.io/TabletControl/connect/)** · [상세 사용법](docs/guide.md)
 
 ## 컴퓨터용 앱
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
   <title id="title">TabletControl 구조</title>
-  <desc id="desc">Mac 또는 Windows 호스트에서 실행한 TabletControl을 iPad, 갤럭시, 휴대폰, 다른 PC의 브라우저에서 연결해 조작하고 편집합니다. GitHub Pages는 연결 전 화면만 제공합니다.</desc>
+  <desc id="desc">Mac 또는 Windows 호스트에서 실행한 TabletControl을 iPad, 갤럭시, 휴대폰, 다른 PC의 브라우저에서 연결해 조작하고 편집합니다. GitHub Pages는 제품 소개와 웹 연결 화면을 제공합니다.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#17181d"/>

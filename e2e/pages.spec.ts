@@ -27,8 +27,8 @@ test.beforeAll(async () => {
     logLevel: 'silent',
   })
   const { port } = site.httpServer.address() as { port: number }
-  connection = `http://127.0.0.1:${port}${base}`
-  landing = `${connection}landing/`
+  landing = `http://127.0.0.1:${port}${base}`
+  connection = `${landing}connect/`
 })
 
 test.afterAll(async () => {
@@ -39,7 +39,12 @@ test.afterAll(async () => {
 test('소개에서 실제 편집 예시를 비교하고 Mac·Windows 설치 파일을 찾을 수 있다', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(landing)
+  await expect(page).toHaveURL(landing)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('화면 위에 바로, 수정안을 그리세요.')
+  await expect(page.locator('#connect-form')).toHaveCount(0)
+  for (const name of ['웹 연결', '웹으로 연결', '웹 연결 화면']) {
+    await expect(page.getByRole('link', { name, exact: true })).toHaveJSProperty('href', connection)
+  }
   const marked = page.getByAltText(
     'TabletControl 편집기에서 여행 사이트의 버튼을 붉은 원과 화살표로 표시한 화면',
   )
@@ -66,7 +71,7 @@ test('소개에서 실제 편집 예시를 비교하고 Mac·Windows 설치 파�
   )
 })
 
-test('작은 화면에서도 소개가 가로로 넘치지 않고 기존 연결 화면을 그대로 연다', async ({ page }) => {
+test('작은 화면에서도 소개와 웹 연결 화면을 오갈 수 있다', async ({ page }) => {
   await page.goto(landing)
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 850 })
@@ -79,6 +84,16 @@ test('작은 화면에서도 소개가 가로로 넘치지 않고 기존 연결 
   await expect(page).toHaveURL(connection)
   await expect(page.getByRole('heading', { name: '호스트에 연결하세요' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'QR 코드 스캔' })).toBeEnabled()
+  await page.locator('#address').fill('192.168.0.10:4176')
+  await expect(page.locator('#target-origin')).toHaveText('http://192.168.0.10:4176')
   await page.getByRole('link', { name: '제품 소개' }).click()
   await expect(page).toHaveURL(landing)
+})
+
+test('이전 소개 링크는 기본 주소로 이동하고 다운로드 위치도 유지한다', async ({ page }) => {
+  for (const hash of ['', '#download']) {
+    await page.goto(`${landing}landing/${hash}`)
+    await expect(page).toHaveURL(landing + hash)
+    await expect(page.getByRole('link', { name: '웹으로 연결' })).toBeVisible()
+  }
 })

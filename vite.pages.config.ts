@@ -10,8 +10,9 @@ export default defineConfig({
     emptyOutDir: true,
     rolldownOptions: {
       input: {
-        connection: fileURLToPath(new URL('./site/index.html', import.meta.url)),
-        landing: fileURLToPath(new URL('./site/landing/index.html', import.meta.url)),
+        landing: fileURLToPath(new URL('./site/index.html', import.meta.url)),
+        connection: fileURLToPath(new URL('./site/connect/index.html', import.meta.url)),
+        legacyLanding: fileURLToPath(new URL('./site/landing/index.html', import.meta.url)),
       },
     },
   },

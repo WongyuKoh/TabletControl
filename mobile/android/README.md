@@ -1,6 +1,6 @@
 # TabletControl · 갤럭시 탭
 
-Android 8.0(API 26) 이상과 최신 Android 시스템 WebView를 사용하세요. 앱은 Mac 또는 Windows PC에서 실행 중인 TabletControl의 웹 편집기를 엽니다. 앱 없이 쓰려면 Chrome에서 [웹 연결 시작](https://wongyukoh.github.io/TabletControl/)을 열거나 호스트의 연결 QR을 기본 카메라로 읽으세요. [설치 안내](../../README.md)
+Android 8.0(API 26) 이상과 최신 Android 시스템 WebView를 사용하세요. 앱은 Mac 또는 Windows PC에서 실행 중인 TabletControl의 웹 편집기를 엽니다. 앱 없이 쓰려면 Chrome에서 [웹 연결 시작](https://wongyukoh.github.io/TabletControl/connect/)을 열거나 호스트의 연결 QR을 기본 카메라로 읽으세요. [설치 안내](../../README.md)
 
 ## APK 빌드
 
