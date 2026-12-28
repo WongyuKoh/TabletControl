@@ -19,7 +19,9 @@
     "desktop:mac:archive": "node scripts/package-mac-release.mjs",
     "desktop:test": "npm run desktop:build && node --test desktop/server.test.mjs",
     "tablet:android": "(cd mobile/android && ./gradlew testDebugUnitTest assembleDebug) && node scripts/package-android.mjs",
-    "desktop:with-tablet": "npm run tablet:android && npm run desktop:build"
+    "desktop:with-tablet": "npm run tablet:android && npm run desktop:build",
+    "desktop:windows:build": "npm run build && node scripts/build-windows.mjs",
+    "tablet:android:release": "node scripts/build-android-release.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.2",

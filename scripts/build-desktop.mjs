@@ -21,15 +21,20 @@ const version = JSON.parse(readFileSync('package.json')).version
 const minimum = '14.2'
 const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx' + minimum
 const output = 'release/' + name + '.app'
+const distributionIdentity = process.env.TABLET_MAC_SIGN_IDENTITY?.trim()
+if (distributionIdentity && !distributionIdentity.startsWith('Developer ID Application: '))
+  throw Error('공개 빌드에는 Developer ID Application 서명 ID를 지정하세요.')
 // The pin is shared by all checkouts for this Mac user. Never silently fall back
 // to an ad-hoc signature if a configured signing key is missing or unreadable.
 const pin = join(homedir(), 'Library', 'Application Support', name, 'signing-identity')
 let identity = '-'
-try {
-  identity = readFileSync(pin, 'utf8').trim()
-  if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('TabletControl 로컬 서명 설정을 확인하세요.')
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error
+if (!distributionIdentity) {
+  try {
+    identity = readFileSync(pin, 'utf8').trim()
+    if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('TabletControl 로컬 서명 설정을 확인하세요.')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
 }
 mkdirSync('release', { recursive: true })
 // 컴파일이나 서명 검증이 실패해도 이전 빌드는 유지한다.
@@ -78,16 +83,19 @@ function bundle() {
   cpSync('desktop/watch-parent.mjs', join(resources, 'watch-parent.mjs'))
   const folder = join(resources, 'release')
   mkdirSync(folder)
-  const ipad = ipadRelease(
-    readFileSync('mobile/ipad/TabletControl.xcodeproj/project.pbxproj', 'utf8'),
-    process.env.TABLET_IPAD_UPDATE_URL,
-  )
-  writeFileSync(join(folder, 'TabletControl.ipad.json'), JSON.stringify(ipad))
-  const android = readAndroid('release')
+  if (!distributionIdentity || process.env.TABLET_IPAD_UPDATE_URL) {
+    const ipad = ipadRelease(
+      readFileSync('mobile/ipad/TabletControl.xcodeproj/project.pbxproj', 'utf8'),
+      process.env.TABLET_IPAD_UPDATE_URL,
+    )
+    writeFileSync(join(folder, 'TabletControl.ipad.json'), JSON.stringify(ipad))
+  }
+  const android =
+    (!distributionIdentity || process.env.TABLET_INCLUDE_ANDROID === '1') && readAndroid('release')
   if (android) {
     writeFileSync(join(folder, 'TabletControl.apk'), android.bytes)
     writeFileSync(join(folder, 'TabletControl.android.json'), JSON.stringify(android.release))
-  } else
+  } else if (!distributionIdentity)
     console.warn('갤럭시 탭 배포 파일이 없습니다. APK를 포함하려면 npm run desktop:with-tablet을 실행하세요.')
 }
 
@@ -115,15 +123,29 @@ function buildMacControl() {
   mkdirSync(cache, { recursive: true })
   const source = join(resources, 'server', 'MacControl.swift')
   const key = hash('sha256', Buffer.concat([Buffer.from(target), readFileSync(source)]))
-  run('swiftc', '-parse-as-library', '-O', '-target', target, source, '-o', join(cache, 'mac-control-' + key))
+  const helper = distributionIdentity
+    ? join(contents, 'Helpers', 'TabletControlWindowControl')
+    : join(cache, 'mac-control-' + key)
+  run('swiftc', '-parse-as-library', '-O', '-target', target, source, '-o', helper)
+  return helper
 }
 
 try {
   bundle()
   icon()
-  buildMacControl()
-  run('codesign', '--force', '--timestamp=none', '--sign', identity, app)
-  if (identity !== '-') {
+  const helper = buildMacControl()
+  if (distributionIdentity) {
+    const sign = ['--force', '--timestamp', '--options', 'runtime', '--sign', distributionIdentity]
+    const entitlements = join(staging, 'Node.entitlements')
+    writeFileSync(
+      entitlements,
+      '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+    )
+    run('codesign', ...sign, '--entitlements', entitlements, join(contents, 'Helpers/node'))
+    run('codesign', ...sign, helper)
+    run('codesign', ...sign, app)
+  } else run('codesign', '--force', '--timestamp=none', '--sign', identity, app)
+  if (!distributionIdentity && identity !== '-') {
     run(
       'codesign',
       '--verify',

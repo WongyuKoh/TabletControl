@@ -87,8 +87,8 @@ export function loadUpdates(root, desktop, url = process.env.TABLET_IPAD_UPDATE_
         url,
       )
     }
-  } catch {
-    console.warn('iPad 빌드 정보 또는 배포 주소를 확인하세요.')
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('iPad 빌드 정보 또는 배포 주소를 확인하세요.')
   }
   return createUpdates(android, ipad)
 }

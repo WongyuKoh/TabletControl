@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 
 const source = fileURLToPath(new URL('./MacControl.swift', import.meta.url))
 const cache = fileURLToPath(new URL('../node_modules/.cache/tablet-control/', import.meta.url))
+const bundledRuntime = fileURLToPath(new URL('../../Helpers/node', import.meta.url))
+const bundledHelper = fileURLToPath(new URL('../../Helpers/TabletControlWindowControl', import.meta.url))
 const errors = {
   screen:
     'Mac 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 서버 실행 앱을 허용한 뒤 다시 시작하세요.',
@@ -48,6 +50,14 @@ async function build() {
   const [major, minor] = os.release().split('.').map(Number)
   if (major < 23 || (major === 23 && minor < 2))
     throw new Error('Mac 창 제어에 macOS 14.2 이상이 필요합니다.')
+  if (process.execPath === bundledRuntime) {
+    try {
+      await fs.access(bundledHelper, constants.X_OK)
+      return bundledHelper
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw failure('helper')
+    }
+  }
   const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx14.2'
   const hash = createHash('sha256')
     .update(target)

@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { androidRelease } from '../server/updates.mjs'
 
 const folder = 'mobile/android/app/build/outputs/apk/debug'
-const apk = join(folder, 'app-debug.apk')
+const apk = process.argv[2] || join(folder, 'app-debug.apk')
+if (process.argv.length > 3) throw Error('사용법: node scripts/package-android.mjs [서명된 APK 경로]')
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = sdk ? join(sdk, 'build-tools', '36.0.0') : ''
 execFileSync(join(tools, 'apksigner'), ['verify', apk])

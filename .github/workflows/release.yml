@@ -1,6 +1,8 @@
-name: Build GitHub Release
+name: Build release candidates
 
 on:
+  pull_request:
+    branches: [main]
   push:
     tags:
       - 'v*'
@@ -24,20 +26,44 @@ jobs:
           java-version: 21
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK 36
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-      - run: npm ci --no-audit --no-fund
-      - run: npm run tablet:android
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
+      - name: Build Android test package
+        run: npm run tablet:android
+      - name: Sign APK for release if a fixed signing key is configured
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          TABLET_ANDROID_KEY_ALIAS: ${{ secrets.TABLET_ANDROID_KEY_ALIAS }}
+          TABLET_ANDROID_STORE_PASSWORD: ${{ secrets.TABLET_ANDROID_STORE_PASSWORD }}
+          TABLET_ANDROID_KEY_PASSWORD: ${{ secrets.TABLET_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" ]]; then
+            echo 'No Android release key configured; the test APK will not be added to a release.'
+            exit 0
+          fi
+          umask 077
+          keyfile=$(mktemp)
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          TABLET_ANDROID_KEYSTORE="$keyfile" npm run tablet:android:release
+          mkdir -p release/signed
+          cp release/TabletControl.apk release/TabletControl.android.json release/signed/
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apk
+          name: android-test
           path: |
             release/TabletControl.apk
             release/TabletControl.android.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && hashFiles('release/signed/TabletControl.apk') != ''
+        with:
+          name: android-signed
+          path: release/signed/
+          if-no-files-found: error
 
   macos:
     runs-on: macos-15
-    needs: android
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,21 +71,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-apk
-          path: release
-      - run: npm run desktop:build
+      - run: npm test
+      - run: npm run desktop:test
+      - name: Verify the entry page bundle
+        run: npm run pages:build
       - run: npm run desktop:mac:archive
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-app
-          path: release/TabletControl-*-macOS-*.zip
+          name: macos-preview
+          path: release/TabletControl-*-macOS-*-preview.zip
           if-no-files-found: error
 
   windows:
     runs-on: windows-latest
-    needs: android
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
@@ -69,45 +93,51 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-apk
-          path: release
+      - run: npm test
       - run: npm run desktop:windows:build
+      - name: Smoke test the packaged Windows app
+        shell: powershell
+        run: .\scripts\test-windows-package.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-app
+          name: windows-preview
           path: |
             release/windows/*.zip
             release/windows/*.exe
           if-no-files-found: error
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+  stage:
+    if: github.ref_type == 'tag'
     needs: [android, macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: '*-preview'
           path: artifacts
           merge-multiple: true
-      - name: Create checksums
-        working-directory: artifacts
-        run: |
-          find . -maxdepth 2 -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - name: Publish release
-        working-directory: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: android-signed
+          path: artifacts
+          merge-multiple: true
+      - name: Check the tag and prepare a draft (do not publish)
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          mapfile -d '' files < <(find . -maxdepth 2 -type f -print0)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${files[@]}" --clobber
-          else
-            gh release create "$TAG" "${files[@]}" --title "TabletControl $TAG" --generate-notes
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$TAG" != "v$version" ]]; then
+            echo 'The tag must match package.json.'
+            exit 1
           fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo 'A release already exists; it was not modified.'
+            exit 1
+          fi
+          (cd artifacts && sha256sum ./* > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt artifacts/
+          gh release create "$TAG" artifacts/* --verify-tag --draft --title "TabletControl $TAG" --notes '검증용 초안입니다. 공개 전 Mac Developer ID 서명·공증, Windows 서명과 실제 설치를 확인하고 검증용 파일과 체크섬을 교체하세요.'

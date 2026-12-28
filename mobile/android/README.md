@@ -1,6 +1,6 @@
 # TabletControl · 갤럭시 탭
 
-Android 8.0(API 26) 이상과 최신 Android 시스템 WebView를 사용하세요. 앱은 Mac에서 실행 중인 TabletControl의 웹 편집기를 엽니다.
+Android 8.0(API 26) 이상과 최신 Android 시스템 WebView를 사용하세요. 앱은 Mac 또는 Windows PC에서 실행 중인 TabletControl의 웹 편집기를 엽니다. 앱 없이 쓰려면 Chrome에서 [웹 연결 시작](https://wongyukoh.github.io/TabletControl/)을 열거나 호스트의 연결 QR을 기본 카메라로 읽으세요. [설치 안내](../../README.md)
 
 ## APK 빌드
 
@@ -14,7 +14,20 @@ npm run tablet:android
 
 기본 버전은 `mobile/android/gradle.properties`의 `tabletVersionCode=4`, `tabletVersionName=1.3`입니다. 새 버전을 배포할 때마다 정수 코드와 표시 이름을 바꾸세요. 다음 버전을 시험하려면 `mobile/android`에서 `./gradlew assembleDebug -PtabletVersionCode=5 -PtabletVersionName=1.4`로 일시적으로 덮어쓸 수 있습니다.
 
-## Mac에서 앱 업데이트
+## 릴리스 APK
+
+`npm run tablet:android:release`는 macOS 또는 Linux에서 실행하고, `ANDROID_HOME`에 Android SDK를 지정하세요. 배포용 키와 다음 환경 변수가 필요합니다. 비밀번호와 키 파일은 Git에 넣지 않습니다.
+
+| 환경 변수 | 값 |
+| --- | --- |
+| `TABLET_ANDROID_KEYSTORE` | 키 저장소 파일 경로 |
+| `TABLET_ANDROID_KEY_ALIAS` | 배포용 키 별칭 |
+| `TABLET_ANDROID_STORE_PASSWORD` | 키 저장소 비밀번호 |
+| `TABLET_ANDROID_KEY_PASSWORD` | 배포 키 비밀번호 |
+
+GitHub Actions에서 서명할 때는 키 파일을 `ANDROID_KEYSTORE_BASE64`라는 저장소 Secret으로 설정합니다. 나머지 세 환경 변수도 같은 이름의 Secret으로 설정하세요. 한 번 공개한 APK의 키를 바꾸면 기존 설치본에 업데이트할 수 없습니다.
+
+## 호스트에서 앱 업데이트
 
 1.2 이상 앱과 최신 Mac 편집기를 함께 쓰면 별도 설치 QR 없이 **업데이트** 한 번으로 Android 설치 화면을 열 수 있습니다. 설치된 앱보다 Mac의 Android 버전 코드가 높을 때만 업데이트 창이 뜹니다.
 
