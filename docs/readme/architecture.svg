@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">TabletControl 구조</title>
+  <desc id="desc">Mac 또는 Windows 호스트에서 실행한 TabletControl을 iPad, 갤럭시, 휴대폰, 다른 PC의 브라우저에서 연결해 조작하고 편집합니다. GitHub Pages는 연결 전 화면만 제공합니다.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17181d"/>
+      <stop offset="1" stop-color="#101116"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#7657ec" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#7657ec" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#000" flood-opacity=".35"/>
+    </filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#9a7cff"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="480" rx="28" fill="url(#bg)"/>
+  <circle cx="1080" cy="20" r="250" fill="url(#glow)"/>
+  <circle cx="90" cy="470" r="180" fill="url(#glow)" opacity=".55"/>
+
+  <g font-family="'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',system-ui,sans-serif">
+    <text x="56" y="62" font-size="34" font-weight="800" fill="#ffffff">TabletControl</text>
+    <text x="56" y="94" font-size="17" fill="#b9b6c9">Mac·Windows에서 실행하고, iPad·갤럭시·휴대폰·다른 PC 브라우저로 조작하고 편집합니다.</text>
+
+    <!-- Host -->
+    <g filter="url(#shadow)">
+      <rect x="56" y="138" width="304" height="220" rx="24" fill="#202129" stroke="#383947" stroke-width="1.5"/>
+    </g>
+    <rect x="80" y="162" width="72" height="28" rx="14" fill="#7657ec" fill-opacity=".2"/>
+    <text x="116" y="181" text-anchor="middle" font-size="13" font-weight="700" fill="#c9b9ff">호스트</text>
+    <g fill="none" stroke="#a88cff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="82" y="211" width="64" height="44" rx="6"/>
+      <path d="M104 255h20M114 255v11M98 266h32"/>
+    </g>
+    <text x="164" y="229" font-size="23" font-weight="800" fill="#ffffff">Mac / Windows</text>
+    <text x="164" y="253" font-size="15" fill="#b9b6c9">TabletControl 앱</text>
+    <text x="82" y="300" font-size="15" fill="#d7d4e4">화면 공유 · 웹/앱 조작</text>
+    <text x="82" y="326" font-size="15" fill="#9e9aae">장면 고정 · 레이어 편집 · PNG 저장</text>
+
+    <!-- Connection -->
+    <path d="M368 250H816" fill="none" stroke="#9176f7" stroke-width="3" stroke-linecap="round" marker-end="url(#arrow)"/>
+    <rect x="446" y="192" width="292" height="46" rx="23" fill="#262735" stroke="#4a416d" stroke-width="1.5"/>
+    <text x="592" y="221" text-anchor="middle" font-size="15" font-weight="700" fill="#f1edff">로컬 주소 · HTTPS · USB</text>
+    <text x="592" y="281" text-anchor="middle" font-size="14" fill="#b9b6c9">화면 · 입력 · 레이어 동기화</text>
+    <circle cx="420" cy="250" r="5" fill="#7657ec"/>
+    <circle cx="764" cy="250" r="5" fill="#b18cff"/>
+
+    <!-- Clients -->
+    <g filter="url(#shadow)">
+      <rect x="840" y="138" width="304" height="220" rx="24" fill="#202129" stroke="#383947" stroke-width="1.5"/>
+    </g>
+    <rect x="864" y="162" width="108" height="28" rx="14" fill="#49c6c0" fill-opacity=".16"/>
+    <text x="918" y="181" text-anchor="middle" font-size="13" font-weight="700" fill="#83e5df">브라우저 클라이언트</text>
+    <g fill="none" stroke="#71ddd7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="866" y="213" width="26" height="34" rx="5"/>
+      <rect x="901" y="207" width="38" height="44" rx="6"/>
+      <rect x="949" y="217" width="19" height="31" rx="4"/>
+      <path d="M983 213h30v34h-30zM990 256h16"/>
+    </g>
+    <text x="866" y="282" font-size="19" font-weight="800" fill="#ffffff">iPad · 갤럭시 · 휴대폰 · PC</text>
+    <text x="866" y="308" font-size="15" fill="#d7d4e4">설치 없이 브라우저로 연결</text>
+    <text x="866" y="334" font-size="15" fill="#9e9aae">QR 스캔 또는 연결 주소 붙여넣기</text>
+
+    <!-- GitHub Pages -->
+    <path d="M600 352V266" fill="none" stroke="#7a6aa8" stroke-width="2" stroke-dasharray="6 7" stroke-linecap="round"/>
+    <g filter="url(#shadow)">
+      <rect x="348" y="354" width="504" height="82" rx="22" fill="#1d1e26" stroke="#343445" stroke-width="1.5"/>
+    </g>
+    <rect x="368" y="374" width="102" height="30" rx="15" fill="#ffffff" fill-opacity=".08"/>
+    <text x="419" y="394" text-anchor="middle" font-size="13" font-weight="700" fill="#f3f0ff">GitHub Pages</text>
+    <text x="488" y="386" font-size="17" font-weight="700" fill="#ffffff">연결 전 화면</text>
+    <text x="488" y="411" font-size="14" fill="#aaa6ba">QR 스캔 · 주소 입력 → 호스트의 편집기로 이동</text>
+  </g>
+</svg>

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#191a1e" />
+    <meta
+      name="description"
+      content="Mac·Windows의 웹이나 앱 화면을 iPad·갤럭시에서 조작하고, 장면을 고정해 수정안을 그리세요."
+    />
+    <meta property="og:title" content="TabletControl · 화면 위에 바로, 수정안을 그리세요" />
+    <meta
+      property="og:description"
+      content="컴퓨터의 웹·앱 화면을 태블릿에서 열고, 원본 위에 수정안을 그려 공유하세요."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://wongyukoh.github.io/TabletControl/landing/" />
+    <title>TabletControl · 태블릿으로 그리는 화면 피드백</title>
+    <link rel="icon" type="image/svg+xml" href="../../public/icon.svg" />
+    <link rel="stylesheet" href="./landing.css" />
+  </head>
+  <body>
+    <header class="site-header" id="top">
+      <div class="shell header-inner">
+        <a class="brand" href="./">
+          <img src="../../public/icon.svg" width="32" height="32" alt="" />
+          TabletControl
+        </a>
+        <nav class="header-nav" aria-label="주 메뉴">
+          <a class="how-link" href="#start">사용법</a>
+          <a class="nav-connect" href="../"
+            >웹 연결 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">화면 위에 바로, <span>수정안을 그리세요.</span></h1>
+        <div class="hero-intro">
+          <p>
+            Mac·Windows의 웹이나 앱 화면을 iPad·갤럭시에서 조작하고, 원하는 장면에 펜으로 수정안을 남기세요.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="#download"
+              >호스트 앱 받기
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg
+            ></a>
+            <a class="button secondary" href="../">웹으로 연결</a>
+          </div>
+        </div>
+
+        <figure class="example">
+          <figcaption>
+            <span class="ink-dot" aria-hidden="true"></span> 편집 예시
+            <span class="example-context">· Altura 여행 사이트</span>
+          </figcaption>
+          <fieldset class="compare">
+            <legend class="sr-only">편집 예시 비교</legend>
+            <label><input type="radio" name="example" id="view-original" /><span>원본</span></label>
+            <label><input type="radio" name="example" id="view-markup" checked /><span>수정안</span></label>
+          </fieldset>
+          <div class="example-screen">
+            <img
+              class="markup"
+              src="../../docs/readme/editor.jpg"
+              alt="TabletControl 편집기에서 여행 사이트의 버튼을 붉은 원과 화살표로 표시한 화면"
+              width="1280"
+              height="800"
+              fetchpriority="high"
+            />
+            <img
+              class="original"
+              src="./editor-original.jpg"
+              alt="펜으로 표시하기 전, 같은 여행 사이트의 원본 화면"
+              width="1280"
+              height="800"
+              fetchpriority="low"
+            />
+          </div>
+        </figure>
+      </section>
+
+      <section class="start" id="start" aria-labelledby="start-title">
+        <div>
+          <h2 id="start-title">세 단계로 시작</h2>
+          <p>처음에는 컴퓨터와 태블릿을 같은 Wi-Fi에 연결하세요.</p>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-number" aria-hidden="true">01</span>
+            <div>
+              <h3>컴퓨터에서 연결 시작</h3>
+              <p>
+                Mac 또는 Windows에서 TabletControl을 열고 <strong>태블릿 연결 → 연결 시작</strong>을 누릅니다.
+              </p>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">02</span>
+            <div>
+              <h3>태블릿에서 QR 스캔</h3>
+              <p>
+                QR을 읽거나 <a href="../">웹 연결 화면</a>에서 호스트의 연결 주소를 붙여넣습니다.
+                iPad·iPhone은 Safari, 갤럭시는 Chrome을 사용하세요.
+              </p>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">03</span>
+            <div>
+              <h3>장면을 고정하고 그리기</h3>
+              <p>
+                웹·앱을 조작하다 <strong>화면 고정 후 편집</strong>을 누르세요. 원본 위에 레이어로 표시하고
+                PNG로 저장할 수 있습니다.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="downloads" id="download" aria-labelledby="download-title">
+        <div class="downloads-intro">
+          <h2 id="download-title">컴퓨터용 앱 받기</h2>
+          <p>태블릿과 휴대폰에서는 별도 설치 없이 브라우저로 연결합니다.</p>
+        </div>
+        <ul class="download-list" aria-label="컴퓨터용 설치 파일">
+          <li>
+            <a
+              class="download-link"
+              href="https://github.com/WongyuKoh/TabletControl/releases/download/v0.1.0/TabletControl-0.1.0-macOS-arm64.dmg"
+            >
+              <div><strong>Mac용 DMG</strong><span>Apple Silicon · macOS 14.2 이상</span></div>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" />
+              </svg>
+            </a>
+          </li>
+          <li>
+            <a
+              class="download-link"
+              href="https://github.com/WongyuKoh/TabletControl/releases/download/v0.1.0/TabletControl-0.1.0-windows-x64-setup.exe"
+            >
+              <div><strong>Windows용 EXE</strong><span>Windows · x64</span></div>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" />
+              </svg>
+            </a>
+          </li>
+        </ul>
+        <p class="release-note">
+          Mac은 미공증, Windows는 미서명이라 설치 시 보안 경고가 나올 수 있습니다.
+          <a href="https://github.com/WongyuKoh/TabletControl/releases/tag/v0.1.0"
+            >v0.1.0 릴리스 · ZIP 및 체크섬</a
+          >
+        </p>
+      </section>
+    </main>
+
+    <footer class="site-footer shell">
+      <a class="footer-title" href="#top">TabletControl</a>
+      <nav aria-label="도움말">
+        <a href="https://github.com/WongyuKoh/TabletControl/blob/main/docs/guide.md">상세 사용법</a>
+        <a href="https://github.com/WongyuKoh/TabletControl">GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>

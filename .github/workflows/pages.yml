@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'docs/readme/editor.jpg'
       - 'public/icon.svg'
       - 'vite.pages.config.ts'
       - 'package.json'

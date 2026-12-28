@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" role="img" aria-labelledby="title desc">
+  <title id="title">연결 주소와 조작 대상</title>
+  <desc id="desc">같은 Wi-Fi나 Android USB는 호스트의 로컬 주소로 연결합니다. 다른 네트워크는 Tailscale Serve 같은 사설 HTTPS 주소를 사용합니다. Mac 앱과 iOS Simulator, Android Emulator는 연결 후 호스트의 서비스 연결에서 창 목록을 불러와 고릅니다.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17181d"/>
+      <stop offset="1" stop-color="#111217"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000" flood-opacity=".35"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="330" rx="28" fill="url(#bg)"/>
+  <g font-family="'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',system-ui,sans-serif">
+    <text x="52" y="52" font-size="16" font-weight="700" fill="#c9b9ff">연결 주소와 조작 대상</text>
+
+    <!-- Local -->
+    <g filter="url(#shadow)"><rect x="52" y="78" width="348" height="168" rx="22" fill="#202129" stroke="#393a49" stroke-width="1.5"/></g>
+    <rect x="76" y="100" width="94" height="28" rx="14" fill="#7657ec" fill-opacity=".2"/>
+    <text x="123" y="119" text-anchor="middle" font-size="12.5" font-weight="700" fill="#c9b9ff">로컬 주소</text>
+    <g fill="none" stroke="#a88cff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(342 103) scale(.82)">
+      <path d="M2 8.5a16 16 0 0 1 20 0m-17 4a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0M12 20h.01"/>
+    </g>
+    <text x="76" y="160" font-size="21" font-weight="800" fill="#ffffff">같은 Wi-Fi · USB</text>
+    <text x="76" y="197" font-size="15" fill="#d7d4e4">호스트의 QR · 전체 주소</text>
+    <text x="76" y="223" font-size="14" fill="#9e9aae">Android USB는 localhost 포트 전달</text>
+
+    <!-- HTTPS -->
+    <g filter="url(#shadow)"><rect x="426" y="78" width="348" height="168" rx="22" fill="#202129" stroke="#393a49" stroke-width="1.5"/></g>
+    <rect x="450" y="100" width="104" height="28" rx="14" fill="#49c6c0" fill-opacity=".16"/>
+    <text x="502" y="119" text-anchor="middle" font-size="12.5" font-weight="700" fill="#83e5df">HTTPS 주소</text>
+    <g fill="none" stroke="#71ddd7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(718 102) scale(.82)">
+      <rect x="4" y="11" width="16" height="10" rx="2"/>
+      <path d="M8 11V7a4 4 0 0 1 8 0v4m-4 4v2"/>
+    </g>
+    <text x="450" y="160" font-size="21" font-weight="800" fill="#ffffff">Tailscale Serve</text>
+    <text x="450" y="197" font-size="15" fill="#d7d4e4">사설 네트워크 안에서 접속</text>
+    <text x="450" y="223" font-size="14" fill="#9e9aae">호스트의 태블릿 포트만 공유</text>
+
+    <!-- Apps -->
+    <g filter="url(#shadow)"><rect x="800" y="78" width="348" height="168" rx="22" fill="#202129" stroke="#393a49" stroke-width="1.5"/></g>
+    <rect x="824" y="100" width="82" height="28" rx="14" fill="#7657ec" fill-opacity=".2"/>
+    <text x="865" y="119" text-anchor="middle" font-size="12.5" font-weight="700" fill="#c9b9ff">조작 대상</text>
+    <g fill="none" stroke="#a88cff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(1090 102) scale(.82)">
+      <rect x="3" y="4" width="18" height="13" rx="2"/>
+      <path d="M8 21h8m-4-4v4M3 8h18"/>
+    </g>
+    <text x="824" y="160" font-size="21" font-weight="800" fill="#ffffff">앱 · 에뮬레이터</text>
+    <text x="824" y="197" font-size="15" fill="#d7d4e4">서비스 연결 → 앱·데스크톱</text>
+    <text x="824" y="223" font-size="14" fill="#9e9aae">창 목록 불러오기에서 선택</text>
+
+    <text x="52" y="282" font-size="14" fill="#b9b6c9">웹 조작은 서비스 연결 → 웹에서 localhost 또는 HTTPS 주소를 입력합니다.</text>
+    <text x="52" y="306" font-size="14" fill="#8f8ca1">연결 키가 포함된 주소는 본인만 사용하세요.</text>
+  </g>
+</svg>
