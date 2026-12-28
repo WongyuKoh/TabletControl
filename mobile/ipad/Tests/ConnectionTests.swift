@@ -36,11 +36,10 @@ private func checkAddresses() {
 }
 
 private actor MemoryStore: PairingStore {
-    var value: Connection.Pairing?
-    init(_ initial: Connection.Pairing?) { value = initial }
-    func load() -> Connection.Pairing? { value }
-    func save(_ pairing: Connection.Pairing) { value = pairing }
-    func remove() { value = nil }
+    var value: [Connection.Pairing]
+    init(_ initial: [Connection.Pairing]) { value = initial }
+    func load() -> [Connection.Pairing] { value }
+    func save(_ pairings: [Connection.Pairing]) { value = pairings }
 }
 
 @MainActor
@@ -48,7 +47,14 @@ private func exerciseModel(_ link: Connection, mode: String) async throws {
     let pairing = Connection.Pairing(origin: String(link.root.absoluteString.dropLast()),
                                      key: String(repeating: "d", count: 43),
                                      serverId: String(repeating: "s", count: 43))
-    let store = MemoryStore(mode == "initial" ? nil : pairing)
+    let legacy = try PairingKeychain.decode(JSONEncoder().encode(pairing))
+    precondition(legacy == [pairing])
+    var initial = mode == "initial" ? [] : legacy
+    if mode == "switch" || mode == "add" {
+        let other = Connection.Pairing(origin: CommandLine.arguments[2], key: pairing.key, serverId: pairing.serverId)
+        initial = mode == "switch" ? [other, pairing] : [other]
+    }
+    let store = MemoryStore(initial)
     let model = ConnectionModel(store: store)
     func waitForIdle() async throws {
         while model.phase != .idle { try await Task.sleep(for: .milliseconds(5)) }
@@ -56,10 +62,39 @@ private func exerciseModel(_ link: Connection, mode: String) async throws {
 
     await model.start()
     switch mode {
+    case "add":
+        model.cancel()
+        for _ in 0..<2 {
+            model.connect(link)
+            try await waitForIdle()
+            precondition(model.connection?.pairing == pairing)
+            model.close(.back)
+            let entries = await store.load()
+            precondition(entries == [pairing] + initial)
+        }
+        return print("added")
+    case "switch":
+        let other = initial[0]
+        while model.message == nil { try await Task.sleep(for: .milliseconds(5)) }
+        model.select(pairing)
+        try await waitForIdle()
+        let entries = await store.load()
+        let decoded = try PairingKeychain.decode(JSONEncoder().encode(entries))
+        precondition(decoded == [pairing, other])
+        model.close(.back)
+        let restarted = ConnectionModel(store: store)
+        await restarted.start()
+        while restarted.phase != .idle { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(restarted.connection?.pairing == pairing && restarted.saved == decoded)
+        restarted.close(.back)
+        await restarted.forget(other)?.value
+        let remaining = await store.load()
+        precondition(remaining == [pairing])
+        return print("switched")
     case "initial":
         model.connect(link)
     case "delete":
-        await model.forget()?.value
+        await model.forget(pairing)?.value
     case "cancel":
         while model.message == nil { try await Task.sleep(for: .milliseconds(5)) }
         model.cancel()
@@ -88,16 +123,16 @@ private func exerciseModel(_ link: Connection, mode: String) async throws {
         } else {
             precondition(editor.url == link.url)
         }
-        model.close(mode == "webDelete" || mode == "cancel" ? .forget : .back)
+        model.close(.back)
         try await waitForIdle()
         await model.start()
         precondition(model.connection == nil && model.phase == .idle)
     }
     let stored = await store.load()
-    precondition(stored == model.saved?.pairing)
-    precondition(stored == nil || stored == pairing)
+    precondition(stored == model.saved)
+    precondition(stored.isEmpty || stored == [pairing])
     print(editor == nil ? "closed" : editor?.pairing == nil ? "temporary" : "device",
-          stored == nil ? "empty" : "saved")
+          stored.isEmpty ? "empty" : "saved")
 }
 
 // iPad와 동일한 WebKit 구성을 macOS에서 창을 띄우지 않고 시험한다.

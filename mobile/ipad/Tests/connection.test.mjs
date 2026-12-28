@@ -216,10 +216,11 @@ test('메인 QR만 등록하고 기기 키로 재연결·취소·삭제한다', 
     if (route === deletion) return res.writeHead(204).end()
     res.writeHead(404).end()
   }))
+  const offline = await listen(t, createServer((req, res) => res.writeHead(503).end()))
   async function check(mode, response, expected, ...requests) {
     calls.length = 0
     scenario = response
-    assert.equal(await run(base + '/#key=' + qr, '--model', mode), expected, mode + ' ' + response)
+    assert.equal(await run(base + '/#key=' + qr, '--model', offline, mode), expected, mode + ' ' + response)
     assert.deepEqual(calls, requests, mode + ' ' + response)
   }
 
@@ -236,7 +237,8 @@ test('메인 QR만 등록하고 기기 키로 재연결·취소·삭제한다', 
   await check('cancel', 'cancel', 'temporary saved', session, identity, restored, session, initial)
   for (const response of [401, 403])
     await check('restore', response, 'closed empty', session, identity, restored)
-  await check('webDelete', 'ok', 'device empty', session, identity, restored)
+  await check('add', 'ok', 'added', session, initial, registration, session, initial, registration)
+  await check('switch', 'ok', 'switched', session, identity, restored, session, identity, restored)
   await check('delete', 'host', 'closed empty', session)
   await check('delete', 'changed', 'closed empty', session, identity)
   await check('delete', deletion, 'closed empty', session, identity, deletion)

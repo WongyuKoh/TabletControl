@@ -52,7 +52,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
         edge.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         view.addGestureRecognizer(edge)
         let command = UIKeyCommand(input: "k", modifierFlags: [.command, .shift], action: #selector(confirmExit))
-        command.discoverabilityTitle = "다른 Mac에 연결"
+        command.discoverabilityTitle = "다른 컴퓨터에 연결"
         addKeyCommand(command)
 
         timeout = Task { [weak self] in
@@ -92,7 +92,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
 
     @objc private func confirmExit() {
         guard presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "다른 Mac에 연결할까요?",
+        let alert = UIAlertController(title: "다른 컴퓨터에 연결할까요?",
                                       message: "현재 편집기가 닫힙니다. 필요한 수정안은 먼저 저장하세요.",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "취소", style: .cancel))
@@ -137,7 +137,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
             spinner.stopAnimating()
             guard canUpdate, presentedViewController == nil else { return }
             guard let update else {
-                return updateFailed("Mac에 연결되어 있는지, 더 높은 빌드와 배포 링크가 있는지 확인하세요.")
+                return updateFailed("컴퓨터에 연결되어 있는지, 더 높은 빌드와 배포 링크가 있는지 확인하세요.")
             }
             confirmUpdate(update)
         }
@@ -152,7 +152,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
         alert.addAction(UIAlertAction(title: "열기", style: .default) { [weak self] _ in
             guard let self, canUpdate else { return }
             UIApplication.shared.open(update.url) { [weak self] opened in
-                if !opened { self?.updateFailed("링크를 열 수 없습니다. Mac에서 배포 주소를 확인하세요.") }
+                if !opened { self?.updateFailed("링크를 열 수 없습니다. 컴퓨터에서 배포 주소를 확인하세요.") }
             }
         })
         updateAlert = alert
@@ -174,7 +174,7 @@ final class EditorController: UIViewController, WKNavigationDelegate, WKUIDelega
             return .cancel
         }
         if editorLoaded, action.sourceFrame.isMainFrame, url.absoluteString == "tabletcontrol://connect" {
-            finish(.forget)
+            finish(.back)
             return .cancel
         }
         if action.shouldPerformDownload, url.absoluteString.hasPrefix("blob:" + root.absoluteString) {

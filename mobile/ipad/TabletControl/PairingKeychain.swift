@@ -2,9 +2,8 @@ import Foundation
 import Security
 
 protocol PairingStore: Actor {
-    func load() throws -> Connection.Pairing?
-    func save(_ pairing: Connection.Pairing) throws
-    func remove() throws
+    func load() throws -> [Connection.Pairing]
+    func save(_ pairings: [Connection.Pairing]) throws
 }
 
 actor PairingKeychain: PairingStore {
@@ -17,20 +16,30 @@ actor PairingKeychain: PairingStore {
          kSecAttrSynchronizable: false]
     }
 
-    func load() throws -> Connection.Pairing? {
+    func load() throws -> [Connection.Pairing] {
         var lookup = query
         lookup[kSecReturnData] = true
         var value: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &value)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let data = value as? Data else { throw Failure(status: status) }
-        return try JSONDecoder().decode(Connection.Pairing.self, from: data)
+        return try Self.decode(data)
     }
 
-    func save(_ pairing: Connection.Pairing) throws {
+    // 기존 계정을 유지하고 단일 등록도 첫 항목으로 읽는다.
+    static func decode(_ data: Data) throws -> [Connection.Pairing] {
+        let decoder = JSONDecoder()
+        if let legacy = try? decoder.decode(Connection.Pairing.self, from: data) {
+            return [legacy]
+        }
+        return try decoder.decode([Connection.Pairing].self, from: data)
+    }
+
+    func save(_ pairings: [Connection.Pairing]) throws {
+        if pairings.isEmpty { return try remove() }
         let values: [CFString: Any] = [
             kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData: try JSONEncoder().encode(pairing),
+            kSecValueData: try JSONEncoder().encode(pairings),
         ]
         var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if status == errSecItemNotFound {
@@ -39,7 +48,7 @@ actor PairingKeychain: PairingStore {
         guard status == errSecSuccess else { throw Failure(status: status) }
     }
 
-    func remove() throws {
+    private func remove() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
     }
