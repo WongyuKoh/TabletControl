@@ -32,7 +32,7 @@ test('웹 연결 목록은 키 없이 두 주소를 저장하고 선택과 개�
     await expect(page).toHaveURL(address)
   }
   await page.goto(base)
-  await page.getByRole('link', { name: '웹으로 연결' }).click()
+  await page.getByRole('link', { name: '태블릿·다른 기기 연결', exact: true }).click()
   await expect(page).toHaveURL(connection)
   await expect(page.locator('#saved-hosts a')).toHaveText([...hosts].reverse())
   expect(await page.evaluate(() => Object.values(localStorage))).toEqual([

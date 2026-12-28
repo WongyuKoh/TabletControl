@@ -11,6 +11,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         landing: fileURLToPath(new URL('./site/index.html', import.meta.url)),
+        host: fileURLToPath(new URL('./site/host/index.html', import.meta.url)),
         connection: fileURLToPath(new URL('./site/connect/index.html', import.meta.url)),
         legacyLanding: fileURLToPath(new URL('./site/landing/index.html', import.meta.url)),
       },

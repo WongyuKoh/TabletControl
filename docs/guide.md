@@ -4,7 +4,7 @@
 
 Mac 또는 Windows PC에서 웹이나 앱을 열고, 다른 기기에서 화면을 조작하거나 장면을 고정해 함께 편집합니다. 편집기 상단의 **연결 가이드**에서도 설치, 조작, PNG 저장 방법을 볼 수 있습니다.
 
-[제품 소개](https://wongyukoh.github.io/TabletControl/) · [웹 연결 시작](https://wongyukoh.github.io/TabletControl/connect/) · [GitHub Releases](https://github.com/WongyuKoh/TabletControl/releases)
+[제품 소개](https://wongyukoh.github.io/TabletControl/) · [Mac·Windows 웹 사용](https://wongyukoh.github.io/TabletControl/host/) · [태블릿·다른 기기 연결](https://wongyukoh.github.io/TabletControl/connect/) · [GitHub Releases](https://github.com/WongyuKoh/TabletControl/releases)
 
 ![컴퓨터에서 실행한 TabletControl에 태블릿이나 다른 PC가 직접 연결하는 구조](readme/architecture.svg)
 
@@ -39,7 +39,7 @@ Android APK는 신뢰하는 릴리스에서만 받으세요. Android가 다운�
 
 ![Wi-Fi·Android USB, 사설 HTTPS, 앱·에뮬레이터 연결의 차이](readme/connection-options.svg)
 
-GitHub Pages의 제품 소개에서 **웹으로 연결**을 누르면 연결 화면이 열립니다. 이 화면은 주소 형식을 확인하고 선택한 호스트로 브라우저를 이동시킵니다. 키를 GitHub에 보내거나 보관하지 않으며, 화면과 그림은 호스트에서 직접 처리합니다.
+GitHub Pages의 **Mac·Windows 웹 사용**은 컴퓨터 내부의 호스트 편집기를 여는 안내입니다. **태블릿·다른 기기 연결**은 QR 또는 받은 주소를 확인한 후 해당 호스트로 이동합니다. GitHub Pages에서 편집기를 실행하거나 연결 키를 받지 않습니다.
 
 - 같은 Wi-Fi의 `http://192.168.…` 주소는 로컬 연결이며 암호화되지 않습니다. 다른 네트워크에서 사용하려면 [태블릿 포트의 HTTPS 연결](#인터넷으로-연결하기)을 설정합니다. 관리자 포트는 외부에 공개하지 마세요.
 - **웹 조작 대상 주소**(`http://localhost:3000` 또는 실제 HTTPS 웹사이트)와 **태블릿 연결 주소**는 서로 다릅니다. 조작 대상은 아래 안내처럼 **호스트 앱**에서 고릅니다.
@@ -60,14 +60,18 @@ GitHub Pages의 제품 소개에서 **웹으로 연결**을 누르면 연결 화
 - **브라우저**에서는 웹 연결 시작 화면에서 각 컴퓨터의 QR을 읽고 **이 브라우저에 컴퓨터 주소 저장**을 선택한 뒤 연결합니다. 다음에는 같은 브라우저에서 웹 연결 시작 화면의 주소를 누르세요. 주소 목록에는 키를 저장하지 않습니다. 목록에서 주소를 삭제해도 해당 컴퓨터의 등록은 유지됩니다. 등록까지 취소하려면 연결된 편집기에서 **연결 끊기**를 누르세요.
 - 호스트에서 **연결 해제**를 선택하면 등록된 모든 기기의 연결이 취소됩니다.
 
-## 웹 서버와 데스크톱 앱
+## Mac·Windows에서 브라우저로 열기
+
+조작할 화면이 있는 컴퓨터에서 호스트를 실행한 뒤 같은 컴퓨터의 브라우저로 접속합니다. 태블릿이 없어도 **서비스 연결**에서 웹이나 앱을 열어 편집할 수 있습니다.
 
 | 실행 방식 | 이 컴퓨터에서 여는 관리 화면 | 태블릿 연결 포트 |
 | --- | --- | --- |
-| Mac·Windows 데스크톱 앱 | 앱 창에서 자동으로 열림 (`4175`) | `4176` |
+| Mac·Windows 데스크톱 앱 | 앱 창 또는 [브라우저로 열기](http://127.0.0.1:4175/) | `4176` |
 | 소스에서 `npm start` | `http://localhost:4173` | `4174` |
 
-두 방식의 저장 연결과 브라우저 저장소는 별개입니다. 앱이나 서버를 종료하면 진행 중인 실시간 공유도 끝납니다. Windows에서는 방화벽이 묻는 경우 신뢰하는 개인 네트워크의 연결만 허용하세요.
+앱 설치 없이 쓰려면 [소스에서 실행하기](#소스에서-실행하기)를 참고하세요. 호스트가 종료되면 브라우저에서도 연결이 끊깁니다. 관리 포트 `4173`, `4175`는 외부에 공개하지 마세요.
+
+두 실행 방식의 기기 등록은 별개입니다. 앱 창과 브라우저는 작업을 저장하는 공간이 다릅니다. Windows 방화벽이 묻는 경우 신뢰하는 개인 네트워크의 연결만 허용하세요.
 
 ### Mac 앱을 업데이트해도 같은 서명 사용하기
 
@@ -317,7 +321,7 @@ npm start
 | Mac 공개 배포 | `TABLET_MAC_SIGN_IDENTITY`에 **Developer ID Application** 서명 이름을 지정하고 빌드하세요. Apple `notarytool`에 등록한 키체인 프로필을 `TABLET_MAC_NOTARY_PROFILE`로 지정한 후 `npm run desktop:mac:archive`와 `npm run desktop:mac:dmg`를 실행합니다. 승인과 티켓 첨부를 검증한 파일만 공개하세요. |
 | Windows x64 | Windows에서 `npm run desktop:windows:build`를 실행합니다. `release/windows/`에 ZIP과 설치 파일이 만들어집니다. 공개 전 신뢰된 코드 서명과 실제 설치를 확인하세요. |
 | 갤럭시 탭 APK | [배포용 Android 키를 설정](../mobile/android/#릴리스-apk)하고 `npm run tablet:android:release`를 실행합니다. 사용자가 계속 업데이트할 수 있도록 같은 키와 앱 ID를 유지하고 새 앱 빌드 번호를 올립니다. |
-| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 제품 소개(`./`)와 웹 연결 화면(`./connect/`)을 빌드합니다. 기존 `./landing/`은 제품 소개로 이동합니다. 편집기는 포함하지 않습니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
+| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 제품 소개(`./`), Mac·Windows 웹 사용(`./host/`), 다른 기기 연결(`./connect/`)을 빌드합니다. 편집기는 호스트가 제공합니다. 기존 `./landing/`은 제품 소개로 이동합니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
 
 호스트에 설치 QR용 APK도 넣으려면 **배포 키로 서명한 APK와 검증 정보**를 만든 후 `TABLET_INCLUDE_ANDROID=1`로 Mac이나 Windows를 빌드하세요. APK를 포함하지 않은 버전에서는 GitHub Releases에서 별도로 설치합니다. 로컬 개발용 `npm run desktop:with-tablet`에는 디버그 APK가 들어가므로 공개 배포에 쓰지 않습니다.
 

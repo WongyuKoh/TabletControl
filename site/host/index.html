@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#191a1e" />
+    <meta
+      name="description"
+      content="Mac 또는 Windows에서 TabletControl 호스트 편집기를 브라우저로 여세요."
+    />
+    <title>Mac·Windows 웹 사용 · TabletControl</title>
+    <link rel="icon" type="image/svg+xml" href="../../public/icon.svg" />
+    <link rel="stylesheet" href="../style.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="shell header-inner">
+        <a class="brand host-brand" href="../">
+          <img src="../../public/icon.svg" width="34" height="34" alt="" />
+          TabletControl
+        </a>
+      </div>
+    </header>
+
+    <main class="shell main">
+      <div class="intro">
+        <h1>Mac·Windows에서 웹으로 사용</h1>
+        <p>
+          화면을 조작할 컴퓨터에서 호스트를 실행하고, 같은 컴퓨터의 브라우저에서 편집기를 여세요. 태블릿
+          없이도 사용할 수 있습니다.
+        </p>
+      </div>
+
+      <div class="layout">
+        <section class="panel host-option" aria-labelledby="installed-title">
+          <h2 id="installed-title">데스크톱 앱을 쓰는 경우</h2>
+          <p>TabletControl 앱을 켜 둔 채 브라우저에서 편집기를 엽니다.</p>
+          <a class="button primary" href="http://127.0.0.1:4175/">앱을 실행한 컴퓨터에서 열기</a>
+          <p class="form-note">
+            <code>127.0.0.1:4175</code> · <a class="text-link" href="../#download">Mac·Windows 앱 받기</a>
+          </p>
+        </section>
+
+        <section class="panel host-option" aria-labelledby="source-title">
+          <h2 id="source-title">데스크톱 앱 없이 쓰는 경우</h2>
+          <p>
+            Node.js 22.12 이상이 필요합니다.
+            <a class="text-link" href="https://github.com/WongyuKoh/TabletControl/archive/refs/heads/main.zip"
+              >소스를 내려받아</a
+            >
+            압축을 풀고, 그 폴더에서 아래 명령을 실행하세요.
+          </p>
+          <pre><code>npm ci
+npm start</code></pre>
+          <a class="button secondary" href="http://localhost:4173/">소스로 실행한 편집기 열기</a>
+          <p class="form-note">
+            <code>localhost:4173</code> ·
+            <a
+              class="text-link"
+              href="https://github.com/WongyuKoh/TabletControl/blob/main/docs/guide.md#소스에서-실행하기"
+              >자세한 실행 방법</a
+            >
+          </p>
+        </section>
+      </div>
+
+      <div class="key-note host-note">
+        <p>
+          <strong>페이지가 열리지 않나요?</strong> 호스트가 실행 중인지 확인하세요. 실행 포트를 바꿨다면
+          터미널에 표시된 관리 주소를 여세요.
+        </p>
+        <p>
+          이 관리 주소는 같은 컴퓨터에서만 사용합니다. 태블릿이나 다른 PC는
+          <a class="text-link" href="../connect/">QR 또는 주소로 연결</a>하세요.
+        </p>
+      </div>
+    </main>
+  </body>
+</html>

@@ -365,6 +365,46 @@ input[aria-invalid='true'] {
   text-underline-offset: 0.22em;
 }
 
+.text-link {
+  color: var(--lavender);
+  text-underline-offset: 0.22em;
+}
+
+.text-link:hover {
+  color: var(--light);
+}
+
+.host-brand {
+  color: var(--light);
+  text-decoration: none;
+}
+
+.host-option p {
+  margin-top: 0.5rem;
+  color: var(--muted);
+}
+
+.host-option pre {
+  margin: 0.75rem 0 0;
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  background: var(--field);
+}
+
+.host-option .button {
+  margin-top: 1rem;
+  padding-inline: 0.875rem;
+  text-decoration: none;
+}
+
+.host-option .secondary {
+  color: var(--light);
+}
+
+.host-note {
+  margin-top: 1.5rem;
+}
+
 @media (min-width: 49rem) {
   .layout {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
