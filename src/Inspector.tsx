@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import {
   MousePointer2,
   Ruler,
@@ -21,6 +21,7 @@ import {
   LockKeyhole,
   LockKeyholeOpen,
   Layers,
+  GripVertical,
   ChevronUp,
   ChevronDown,
   Copy,
@@ -32,6 +33,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
+  clamp,
   inkPath,
   thumbnail,
   titles,
@@ -310,7 +312,7 @@ type Props = {
   selected?: Layer
   select: (l: Layer) => void
   patch: (i: Partial<Layer>, l?: Layer) => void
-  move: (n: number) => void
+  move: (offset: number, item?: Layer) => void
   duplicate: () => void
   remove: (layer: Layer) => void
   clear: () => void
@@ -322,6 +324,129 @@ type Props = {
   tolerance: number
   setTolerance: (v: number) => void
 }
+
+type LayerDrag = {
+  handle: HTMLButtonElement
+  pointerId: number
+  item: Layer
+  from: number
+  startY: number
+  x: number
+  y: number
+  active: boolean
+  frame: number
+}
+
+function useLayerReorder(layers: Layer[], move: Props['move']) {
+  const list = useRef<HTMLDivElement>(null)
+  const drag = useRef<LayerDrag | null>(null)
+  const [preview, setPreview] = useState<{ from: number; to?: number }>()
+
+  function cancel() {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    cancelAnimationFrame(d.frame)
+    if (d.handle.hasPointerCapture(d.pointerId)) d.handle.releasePointerCapture(d.pointerId)
+    setPreview(undefined)
+  }
+  useLayoutEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || !drag.current) return
+      e.preventDefault()
+      cancel()
+    }
+    window.addEventListener('keydown', escape, true)
+    window.addEventListener('blur', cancel)
+    return () => {
+      window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('blur', cancel)
+      cancel()
+    }
+  }, [layers])
+
+  function start(e: PointerEvent<HTMLButtonElement>, item: Layer, from: number) {
+    if (drag.current || !e.isPrimary || e.button !== 0 || e.currentTarget.disabled) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    drag.current = {
+      handle: e.currentTarget,
+      pointerId: e.pointerId,
+      item,
+      from,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      active: false,
+      frame: 0,
+    }
+  }
+
+  // The rows stay in place until release. Crossing a neighbour's midpoint
+  // moves the insertion line past it, including when the list scrolls.
+  function target(d: LayerDrag) {
+    const bounds = list.current!.getBoundingClientRect()
+    const { top, height } = d.handle.getBoundingClientRect()
+    // Other participants' rows may precede our own in the same scroll area.
+    const first = top - d.from * height
+    if (
+      !height ||
+      d.x < bounds.left ||
+      d.x > bounds.right ||
+      d.y < Math.max(first, bounds.top) ||
+      d.y > bounds.bottom
+    )
+      return
+    const distance = d.y - (top + height / 2)
+    // Allow one pixel for rounding when dropping on the exact centre.
+    const steps = Math.trunc((distance + Math.sign(distance)) / height)
+    const to = clamp(d.from + steps, 0, layers.length - 1)
+    const edge = 32
+    const speed = Math.min(0, d.y - bounds.top - edge) + Math.max(0, d.y - bounds.bottom + edge)
+    const scroll = Math.sign(speed) * Math.ceil(Math.abs(speed) / 4)
+    return { to, scroll: Math.max(scroll, Math.min(0, first - bounds.top)) }
+  }
+
+  function update() {
+    const d = drag.current
+    if (!d?.active) return
+    const { to, scroll } = target(d) ?? {}
+    setPreview((prev) => (prev?.from === d.from && prev.to === to ? prev : { from: d.from, to }))
+    cancelAnimationFrame(d.frame)
+    if (scroll) {
+      d.frame = requestAnimationFrame(() => {
+        list.current!.scrollTop += scroll
+      })
+    }
+  }
+
+  function track(e: PointerEvent) {
+    const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
+    d.x = e.clientX
+    d.y = e.clientY
+    if (Math.abs(d.y - d.startY) >= 4) d.active = true
+    if (e.type === 'pointermove') return update()
+    const to = e.type === 'pointerup' && d.active ? target(d)?.to : undefined
+    cancel()
+    // The first row is the last layer in the document.
+    if (to !== undefined && to !== d.from) move(d.from - to, d.item)
+  }
+
+  return {
+    list,
+    start,
+    preview,
+    events: {
+      onPointerMove: track,
+      onPointerUp: track,
+      onPointerCancel: track,
+      onLostPointerCapture: track,
+      onScroll: update,
+    },
+  }
+}
+
 export function Inspector({
   people,
   tool,
@@ -365,7 +490,7 @@ export function Inspector({
   const texts = items.filter((item) => item.kind === 'text')
   const inks = items.filter((item) => !item.asset && item.kind !== 'eraser')
   const color = inks.every((item) => item.color === inks[0].color) ? inks[0]?.color : undefined
-  const list = useRef<HTMLDivElement>(null)
+  const { list, start, preview, events } = useLayerReorder(doc.layers, move)
   useLayoutEffect(() => {
     list.current?.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' })
   }, [l?.id, index])
@@ -492,15 +617,33 @@ export function Inspector({
           <Button label="이미지 레이어 추가" icon={ImagePlus} onClick={addImage} />
           <Button label="레이어 추가" icon={Plus} onClick={add} />
         </div>
-        <div className="layer-list" ref={list}>
+        <div className="layer-list" ref={list} {...events}>
           {people}
-          {[...doc.layers].reverse().map((item) => {
+          {[...doc.layers].reverse().map((item, row) => {
             const Mini = item.kind === 'drawing' ? Layers : icons[item.kind]
+            const drop = preview?.to === row && row !== preview.from
             return (
               <div
                 key={item.id}
                 className={'layer ' + (l === item ? 'chosen' : '') + (item.hidden ? ' hidden' : '')}
+                data-dragging={preview?.from === row || undefined}
+                data-drop={drop ? (row < preview.from ? 'before' : 'after') : undefined}
               >
+                <Button
+                  className="layer-grip"
+                  label={'순서 변경 · ' + item.name}
+                  title="위아래로 끌거나 방향키로 순서 변경"
+                  icon={GripVertical}
+                  disabled={item.locked || doc.layers.length < 2}
+                  onPointerDown={(e) => start(e, item, row)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-keyshortcuts="ArrowUp ArrowDown"
+                  onKeyDown={(e) => {
+                    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+                    e.preventDefault()
+                    move(e.key === 'ArrowUp' ? 1 : -1, item)
+                  }}
+                />
                 <button
                   className="layer-name"
                   title={item.name}

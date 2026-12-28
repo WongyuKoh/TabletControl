@@ -459,13 +459,17 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     commit({ ...doc, layers: doc.layers.map((v) => (v.id === l.id ? updated : v)) }, selection, device, merge)
     lastPatch.current = { key, time }
   }
-  function move(n: number) {
-    if (!selected || selected.locked) return
-    const layers = [...doc.layers],
-      i = layers.indexOf(selected)
-    layers.splice(i, 1)
-    layers.splice(i + n, 0, selected)
-    commit({ ...doc, layers }, selected.id)
+  function move(offset: number, item = selected) {
+    if (!item || item.locked || !offset) return
+    const from = doc.layers.indexOf(item)
+    const to = from + offset
+    if (from < 0 || to < 0 || to >= doc.layers.length) return
+    const layers = [...doc.layers]
+    layers.splice(from, 1)
+    layers.splice(to, 0, item)
+    if (!commit({ ...doc, layers }, item.id) || item === selected) return
+    setFocus('layer')
+    if (separateLayer(item.kind) && tool !== 'ruler') setTool('select')
   }
   function copySelection(cut = false) {
     if (region) {
