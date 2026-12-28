@@ -109,6 +109,22 @@ test('태블릿을 켜 둔 채 Mac을 다시 켜도 새 작업과 동기화하�
   expect(await client.evaluate(() => localStorage.getItem('paired'))).toBeNull()
 })
 
+test('태블릿의 레이어 순서와 실행 취소가 Mac에 반영되고 다시 연결해도 유지된다', async ({ page }) => {
+  const { client } = await pair(page)
+  const layers = (p: Page) => p.locator('.layer-name')
+  const before = ['화살표 표시', '버튼 강조']
+  const after = [...before].reverse()
+  await expect(layers(client)).toHaveText(before)
+  await button(client, '순서 변경 · 버튼 강조').dragTo(button(client, '순서 변경 · 화살표 표시'))
+  await expect(layers(page)).toHaveText(after)
+  await client.reload()
+  await expect(layers(client)).toHaveText(after)
+  await button(client, '실행 취소').tap()
+  await expect(layers(page)).toHaveText(before)
+  await button(client, '다시 실행').tap()
+  await expect(layers(page)).toHaveText(after)
+})
+
 test('저장된 주소에 다른 Mac이 응답하면 키를 전송하지 않는다', async ({ page }) => {
   const { client } = await pair(page)
   await client.close()
