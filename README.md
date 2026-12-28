@@ -10,8 +10,8 @@ Mac 또는 Windows PC에서 웹이나 앱을 열고, 다른 기기에서 화면�
 
 | 호스트 | GitHub Releases에서 받을 파일 | 실행 |
 | --- | --- | --- |
-| Mac | `TabletControl-*-macOS-arm64.zip` (Apple Silicon), 또는 `*-macOS-x64.zip` (Intel 빌드가 제공되는 경우) | 압축을 풀어 `TabletControl.app`을 엽니다. macOS 14.2 이상이 필요합니다. |
-| Windows | `TabletControl-*-windows-x64-setup.exe` 또는 `TabletControl-*-windows-x64.zip` | 설치 파일을 열거나 ZIP을 모두 풀고 `TabletControl.exe`를 실행합니다. |
+| Mac | `TabletControl-*-macOS-*.dmg` | DMG를 열고 `TabletControl.app`을 **Applications** 폴더로 끌어 놓습니다. Apple Silicon 빌드는 `arm64` 파일명입니다. macOS 14.2 이상이 필요합니다. ZIP은 압축 해제용 대체 파일입니다. |
+| Windows | `TabletControl-*-windows-x64-setup.exe` | EXE 설치 파일을 실행합니다. ZIP은 설치 없이 쓰는 포터블 대체 파일입니다. |
 
 릴리스에 해당 파일이 아직 없다면 [소스에서 실행하기](#소스에서-실행하기)를 참고하세요. 릴리스 설명에서 서명과 지원 범위를 확인하세요. 서명되지 않은 테스트 빌드는 macOS나 Windows가 차단할 수 있습니다. 공식 릴리스인지 확인하고 운영체제의 보안 기능은 끄지 마세요.
 
@@ -307,8 +307,8 @@ npm start
 
 | 대상 | 빌드·배포 방법 |
 | --- | --- |
-| Mac 로컬 검증 | `npm run desktop:build` 후 `npm run desktop:mac:archive` · `-preview.zip`은 공증하지 않은 테스트 파일입니다. |
-| Mac 공개 배포 | `TABLET_MAC_SIGN_IDENTITY`에 **Developer ID Application** 서명 이름을 지정하고 빌드하세요. Apple `notarytool`에 등록한 키체인 프로필을 `TABLET_MAC_NOTARY_PROFILE`로 지정한 후 `npm run desktop:mac:archive`를 실행합니다. 승인과 티켓 첨부를 검증한 ZIP만 공개하세요. |
+| Mac 로컬 검증 | `npm run desktop:build` 후 `npm run desktop:mac:dmg` · DMG에는 Applications 바로가기가 포함됩니다. 공증하지 않은 파일입니다. |
+| Mac 공개 배포 | `TABLET_MAC_SIGN_IDENTITY`에 **Developer ID Application** 서명 이름을 지정하고 빌드하세요. Apple `notarytool`에 등록한 키체인 프로필을 `TABLET_MAC_NOTARY_PROFILE`로 지정한 후 `npm run desktop:mac:archive`와 `npm run desktop:mac:dmg`를 실행합니다. 승인과 티켓 첨부를 검증한 파일만 공개하세요. |
 | Windows x64 | Windows에서 `npm run desktop:windows:build`를 실행합니다. `release/windows/`에 ZIP과 설치 파일이 만들어집니다. 공개 전 신뢰된 코드 서명과 실제 설치를 확인하세요. |
 | 갤럭시 탭 APK | [배포용 Android 키를 설정](mobile/android/#릴리스-apk)하고 `npm run tablet:android:release`를 실행합니다. 사용자가 계속 업데이트할 수 있도록 같은 키와 앱 ID를 유지하고 새 앱 빌드 번호를 올립니다. |
 | GitHub Pages | `npm run pages:build`는 `dist-pages/`에 연결 전 화면만 빌드합니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](.github/workflows/pages.yml)가 이 폴더를 배포합니다. |

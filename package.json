@@ -17,6 +17,7 @@
     "desktop:signing": "/bin/bash scripts/setup-desktop-signing.sh",
     "desktop:build": "npm run build && node scripts/build-desktop.mjs",
     "desktop:mac:archive": "node scripts/package-mac-release.mjs",
+    "desktop:mac:dmg": "node scripts/package-mac-dmg.mjs",
     "desktop:test": "npm run desktop:build && node --test desktop/server.test.mjs",
     "tablet:android": "(cd mobile/android && ./gradlew testDebugUnitTest assembleDebug) && node scripts/package-android.mjs",
     "desktop:with-tablet": "npm run tablet:android && npm run desktop:build",
