@@ -39,7 +39,13 @@ import { clamp, decode, type Tool } from './model'
 import type { Team } from './useTeam'
 import './live.css'
 
-type WebState = { tab?: number; chooser?: FileRequest; switching?: boolean; notice?: string }
+type WebState = {
+  tab?: number
+  chooser?: FileRequest
+  switching?: boolean
+  notice?: string
+  tooltip?: Point & { client: number; text: string }
+}
 type Shot = {
   src: string
   blob: Blob
@@ -53,6 +59,8 @@ type Point = { x: number; y: number }
 type Action = 'scroll' | 'drag' | 'double' | 'secondary' | 'selectText'
 type Mode = 'auto' | Action
 type Input =
+  | ({ type: 'hover' } & Point)
+  | { type: 'leave' }
   | ({ type: 'tap' | 'double' | 'secondary' } & Point)
   | ({ type: 'scroll'; dx: number; dy: number } & Point)
   | ({ type: 'drag'; toX: number; toY: number; duration: number } & Point)
@@ -61,6 +69,8 @@ type Input =
   | RemoteKey
   | { type: 'back' | 'forward' | 'reload' }
   | { type: 'closeTab'; tab: number }
+
+const passive = (event?: Input) => event?.type === 'hover' || event?.type === 'leave'
 
 function useFrame(link: Link) {
   const [frame, setFrame] = useState<Shot>()
@@ -208,6 +218,7 @@ export function useLive(
   const [sending, setSending] = useState(false)
   const [resizing, setResizing] = useState<Device>()
   const [bare, setBare] = useState(false)
+  const [tooltip, setTooltip] = useState<Point & { text: string }>()
   const pointer = useRef<Gesture | undefined>(undefined)
   const sequence = useRef(0)
   const screen = useRef<HTMLImageElement>(null)
@@ -220,6 +231,7 @@ export function useLive(
       controller: new AbortController(),
       queue: [] as Input[],
       active: false,
+      hovering: undefined as Point | undefined,
       client: crypto.getRandomValues(new Uint32Array(1))[0],
     }),
     [token, target?.id, tab, link.live],
@@ -242,6 +254,28 @@ export function useLive(
   useEffect(() => {
     if (frame?.web?.notice) setError(frame.web.notice)
   }, [frame?.web?.notice])
+  const hint = frame?.web?.tooltip
+  useEffect(() => {
+    const point = channel.hovering
+    const image = screen.current
+    if (
+      !controls ||
+      !image ||
+      pointer.current ||
+      !hint ||
+      hint.client !== channel.client ||
+      point?.x !== hint.x ||
+      point.y !== hint.y
+    )
+      return setTooltip(undefined)
+    // The visible page may be letterboxed inside the shared-screen element.
+    const { w, h } = bounds(image)
+    setTooltip({
+      x: 0.5 + ((point.x - 0.5) * w) / image.clientWidth,
+      y: 0.5 + ((point.y - 0.5) * h) / image.clientHeight,
+      text: hint.text,
+    })
+  }, [hint, channel, controls])
   useEffect(() => {
     pointer.current = undefined
     if (
@@ -290,8 +324,12 @@ export function useLive(
       controller: { signal },
     } = channel
     if (!controls || signal.aborted) return
+    setTooltip(undefined)
     const last = pending.at(-1)
-    if (event.type === 'scroll' && last?.type === 'scroll') {
+    if (passive(event) && passive(last)) {
+      // Only the most recent position matters between two actions.
+      pending[pending.length - 1] = event
+    } else if (event.type === 'scroll' && last?.type === 'scroll') {
       last.dx = clamp(last.dx + event.dx, -2400, 2400)
       last.dy = clamp(last.dy + event.dy, -2400, 2400)
     } else if (
@@ -308,19 +346,22 @@ export function useLive(
       event.text.length + last.text.length <= 512
     ) {
       last.text += event.text
-    } else if (pending.length < 64) pending.push(event)
+    } else if (passive(event) && pending.length >= 63) return
+    else if (pending.length < 64) pending.push(event)
     else {
       setError('입력이 밀렸습니다. 잠시 후 다시 입력하세요.')
       return
     }
+    if (!passive(event)) {
+      setSending(true)
+      setError('')
+    }
     if (channel.active) return
     channel.active = true
-    setSending(true)
-    setError('')
     try {
       while (pending.length) {
         const item = pending.shift()!
-        await request(
+        const result = request(
           'input',
           token,
           'POST',
@@ -328,8 +369,15 @@ export function useLive(
           undefined,
           signal,
         )
+        if (passive(item)) {
+          // A dropped move must not discard a click or keystroke queued behind it.
+          await result.catch(() => {})
+          continue
+        }
+        await result
         if (signal.aborted) return
         if (item.type === 'text') setValue((v) => (v === item.text ? '' : v))
+        if (pending.length === 1 && passive(pending[0])) setSending(false)
         refresh.current()
       }
     } catch (e) {
@@ -341,6 +389,11 @@ export function useLive(
     }
   }
 
+  function leave() {
+    if (!channel.hovering) return
+    channel.hovering = undefined
+    void send({ type: 'leave' })
+  }
   useEffect(() => {
     if (!controls) return
     function keydown(e: KeyboardEvent) {
@@ -356,7 +409,11 @@ export function useLive(
       void send(input)
     }
     window.addEventListener('keydown', keydown)
-    return () => window.removeEventListener('keydown', keydown)
+    window.addEventListener('blur', leave)
+    return () => {
+      window.removeEventListener('keydown', keydown)
+      window.removeEventListener('blur', leave)
+    }
   })
   function down(e: PE<HTMLImageElement>) {
     // PenWebView maps the S Pen barrel to the eraser tip, including on a live screen.
@@ -366,6 +423,8 @@ export function useLive(
     const r = bounds(e.currentTarget)
     const p = local(r, e)
     if (!p) return
+    setTooltip(undefined)
+    if (web && e.pointerType !== 'touch') channel.hovering = p
     e.currentTarget.focus({ preventScroll: true })
     e.currentTarget.setPointerCapture(e.pointerId)
     const automatic = e.pointerType === 'touch' ? 'scroll' : 'selectText'
@@ -382,7 +441,22 @@ export function useLive(
   }
   function move(e: PE<HTMLImageElement>) {
     const g = pointer.current
-    if (!g || g.id !== e.pointerId) return
+    if (!g) {
+      if (
+        !web ||
+        !controls ||
+        !e.isPrimary ||
+        e.buttons ||
+        (e.pointerType !== 'mouse' && e.pointerType !== 'pen')
+      )
+        return
+      const p = local(bounds(e.currentTarget), e)
+      if (!p) return leave()
+      channel.hovering = p
+      void send({ type: 'hover', ...p })
+      return
+    }
+    if (g.id !== e.pointerId) return
     const p = local(g.bounds, e, true)
     if (!p) return
     const distance = Math.hypot((g.start.x - p.x) * g.bounds.w, (g.start.y - p.y) * g.bounds.h)
@@ -427,6 +501,7 @@ export function useLive(
         duration: g.action === 'selectText' ? 60 : clamp(Math.round(performance.now() - g.time), 60, 1200),
       })
     }
+    if (!local(g.bounds, e)) leave()
   }
   function cancel(e: PE<HTMLImageElement>) {
     const g = pointer.current
@@ -434,6 +509,7 @@ export function useLive(
     pointer.current = undefined
     if (web && g.action === 'selectText' && g.moved)
       void send({ type: 'selectText', gesture: g.sequence, phase: 'end', ...g.previous })
+    leave()
   }
   const tools = [
     ['auto', '자동', Pointer],
@@ -662,6 +738,9 @@ export function useLive(
           alt="Mac 공유 화면"
           onPointerDown={down}
           onPointerMove={move}
+          onPointerLeave={(e) => {
+            if (!pointer.current && e.pointerType !== 'touch') leave()
+          }}
           onPointerUp={up}
           onPointerCancel={cancel}
           onLostPointerCapture={cancel}
@@ -679,6 +758,19 @@ export function useLive(
               })
           }}
         />
+        {tooltip && (
+          <span
+            className="web-tooltip"
+            role="tooltip"
+            style={{
+              [tooltip.x < 0.5 ? 'left' : 'right']: Math.min(tooltip.x, 1 - tooltip.x) * 100 + '%',
+              [tooltip.y < 0.5 ? 'top' : 'bottom']:
+                `calc(${Math.min(tooltip.y, 1 - tooltip.y) * 100}% + 16px)`,
+            }}
+          >
+            {tooltip.text}
+          </span>
+        )}
         {frame.web?.switching ? (
           <div className="live-error" role="status">
             탭을 전환하는 중…

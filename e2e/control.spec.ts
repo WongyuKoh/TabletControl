@@ -116,6 +116,23 @@ test.beforeEach(async ({ page, request }) => {
           oninput = e => report('입력 ' + e.target.value)
           onscroll = () => report('스크롤')
         </script>`)
+    } else if (req.url === '/hover') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          main { position:fixed; inset:25%; background:black }
+          main:hover button { display:block }
+          button { display:none; width:100%; height:100%; border:none; background:lime }
+        </style>
+        <main title="More &amp; details"><button></button></main>
+        <script>
+          let clicks = 0
+          const report = text => fetch('/state', { method:'POST', body:JSON.stringify({text, clicks}) })
+          const menu = document.querySelector('main')
+          menu.onmouseenter = () => report('enter')
+          menu.onmouseleave = () => report('leave')
+          menu.querySelector('button').onclick = () => { clicks++; report('click') }
+        </script>`)
     } else if (req.url === '/motion') {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
         <style>
@@ -213,6 +230,87 @@ test('앱 조작 좌표 및 스와이프, 편집 중 입력 격리와 조작 재
   await button(page, '조작 종료').click()
   await expect(screen).not.toBeVisible()
   await t.close()
+})
+
+test('웹 화면에서 마우스 호버로 메뉴가 열리고 화면을 벗어나면 닫힌다', async ({ page, context }) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/hover')
+  await page.getByLabel('캡처 기기').selectOption('web')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const x = r.x + r.width / 2,
+    y = r.y + r.height / 2
+  const green = () =>
+    screen.evaluate((img: HTMLImageElement) => {
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.drawImage(img, 0, 0, 100, 100)
+      return ctx.getImageData(50, 50, 1, 1).data[1]
+    })
+  await expect.poll(green).toBeLessThan(30)
+  await tablet.mouse.move(x, y)
+  await expect.poll(() => webState.text).toBe('enter')
+  await expect.poll(green).toBeGreaterThan(220)
+  await expect(tablet.getByRole('tooltip')).toHaveText('More & details')
+  expect(webState.clicks).toBe(0)
+  await tablet.mouse.move(1, 1)
+  await expect(tablet.getByRole('tooltip')).toBeHidden()
+  await expect.poll(() => webState.text).toBe('leave')
+  await expect.poll(green).toBeLessThan(30)
+  await tablet.mouse.move(x, y)
+  await expect.poll(() => webState.text).toBe('enter')
+  await tablet.mouse.click(x, y)
+  await expect.poll(() => webState.clicks).toBe(1)
+  await tablet.close()
+})
+
+test('펜 호버가 밀려도 마지막 위치와 다음 클릭을 전달하고 편집 버튼을 잠그지 않는다 @cdp', async ({
+  page,
+  context,
+}) => {
+  await page.getByLabel('localhost 웹 주소').fill(local + '/hover')
+  await page.getByLabel('캡처 기기').selectOption('tablet')
+  await button(page, '웹 조작 시작').click()
+  await expect(button(page, '조작 종료')).toBeVisible({ timeout: 21000 })
+  const tablet = await context.newPage()
+  await tablet.goto(client)
+  const screen = tablet.getByAltText('Mac 공유 화면')
+  await expect(screen).toBeVisible()
+  const r = (await screen.boundingBox())!
+  const cd = await context.newCDPSession(tablet)
+  const types: string[] = []
+  const blocked = Promise.withResolvers<void>()
+  await tablet.route('**/api/input', async (route) => {
+    types.push(route.request().postDataJSON().event.type)
+    if (types.length === 1) {
+      await blocked.promise
+      return route.abort()
+    }
+    await route.continue()
+  })
+  const pen = (fraction: number) =>
+    cd.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      pointerType: 'pen',
+      buttons: 0,
+      x: r.x + r.width * fraction,
+      y: r.y + r.height / 2,
+    })
+  try {
+    await pen(0.1)
+    await expect.poll(() => types[0]).toBe('hover')
+    for (let i = 1; i <= 10; i++) await pen(0.1 + 0.04 * i)
+    await expect(button(tablet, '화면 고정 후 편집')).toBeEnabled()
+    await tablet.mouse.click(r.x + r.width / 2, r.y + r.height / 2)
+  } finally {
+    blocked.resolve()
+  }
+  await expect.poll(() => webState.clicks).toBe(1)
+  expect(types).toEqual(['hover', 'hover', 'tap'])
+  await tablet.close()
 })
 
 test('휴대폰 웹에서 글자를 쓸어 선택 범위를 확인하고 복사해서 붙여넣는다', async ({ page, context }) => {

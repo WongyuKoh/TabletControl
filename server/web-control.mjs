@@ -371,6 +371,7 @@ async function dispatch(tab, touch, event, client) {
   if (type === 'back') return page.goBack(navigation)
   if (type === 'forward') return page.goForward(navigation)
   if (type === 'reload') return page.reload(navigation)
+  if (type === 'leave') return page.mouse.move(-1, -1)
 
   // 모바일에서 viewport 메타 태그나 확대 배율에 따라 보이는 CSS 영역이 달라진다.
   // Chrome 입력은 이 영역의 좌상단 기준이므로 DPR과 문서 스크롤을 더하지 않는다.
@@ -378,6 +379,7 @@ async function dispatch(tab, touch, event, client) {
   if (type === 'selectText') return selectText(tab, client, event, view)
   const x = position(event.x, view.clientWidth)
   const y = position(event.y, view.clientHeight)
+  if (type === 'hover') return page.mouse.move(x, y)
   if (type === 'tap') {
     if (!touch) return page.mouse.click(x, y)
     await sendTouch(cdp, 'touchStart', [{ x, y }])
@@ -411,6 +413,28 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     state = { ...state, chooser }
   })
   const active = () => tabs.at(-1)
+  // Native title balloons are outside Chrome's captured surface. Read only the
+  // hovered title after a pause, without inserting anything in the user's page.
+  let titleTimer
+  function clearTitle() {
+    clearTimeout(titleTimer)
+    titleTimer = undefined
+    if (state.tooltip) state = { ...state, tooltip: undefined }
+  }
+  function scheduleTitle(tab, client, { x, y }) {
+    const timer = setTimeout(async () => {
+      const text = await tab.page
+        .evaluate(() => {
+          const hovered = document.querySelectorAll(':hover')
+          return hovered[hovered.length - 1]?.closest('[title]')?.getAttribute('title')?.slice(0, 256)
+        })
+        .catch(() => undefined)
+      if (titleTimer !== timer || tab !== active() || typeof text !== 'string' || !text.trim()) return
+      state = { ...state, tooltip: { client, x, y, text: text.slice(0, 256).toWellFormed() } }
+    }, 450)
+    titleTimer = timer
+    timer.unref()
+  }
   function checkPage(tab = active()) {
     if (closing || tab.page.isClosed() || !tab.page.url().startsWith(origin + '/'))
       throw Error('웹 조작 세션이 종료되었거나 허용된 주소를 벗어났습니다.')
@@ -467,7 +491,10 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
       page.on('framenavigated', (frame) => {
         if (frame !== page.mainFrame()) return
         void releaseSelection(tab).catch(() => {})
-        if (active() === tab) picker.reset()
+        if (active() === tab) {
+          clearTitle()
+          picker.reset()
+        }
       })
       await page.goto(destination, navigation)
       checkPage(tab)
@@ -484,6 +511,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     return true
   }
   function switchTab(action) {
+    clearTitle()
     void releaseSelection(active()).catch(() => {})
     picker.reset()
     state = { ...state, switching: true }
@@ -512,6 +540,7 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
     await tab.page.close().catch(() => {})
   }
   async function shutdown() {
+    clearTitle()
     picker.reset()
     active()?.frames.stop()
     clipboard.text = ''
@@ -584,8 +613,15 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
         const { page, cdp, frames } = tab
         try {
           const event = parseEvent(raw, 'web')
-          if (event.type !== 'selectText') await releaseSelection(tab)
-          if (state.notice) state = { ...state, notice: undefined }
+          if (event.type === 'hover' || event.type === 'leave') {
+            // Another viewer moving their pointer must not release a drag in progress.
+            if (tab.selection) return
+            if (event.type === 'leave' && tab.pointerClient !== client) return
+          } else {
+            if (event.type !== 'selectText') await releaseSelection(tab)
+            if (state.notice) state = { ...state, notice: undefined }
+          }
+          clearTitle()
           if (event.type === 'closeTab') {
             if (tab.id !== event.tab) throw new RequestError(409, '조작할 탭이 바뀌었습니다.')
             return await switchTab(closeTab)
@@ -612,7 +648,12 @@ export async function openWeb(input, blockedPorts, readClipboard = readMacClipbo
             tab.until = performance.now() + 1500
             tab.client = client
           }
+          if (event.type === 'leave') tab.pointerClient = undefined
+          else if ('x' in event && (event.type !== 'selectText' || event.phase === 'start'))
+            tab.pointerClient = client
           await dispatch(tab, current.hasTouch, event, client)
+          if (event.type === 'hover' && !closing && !switching && active() === tab)
+            scheduleTitle(tab, client, event)
           if (switching) await switching
         } catch (error) {
           if (error instanceof RequestError && error.status === 409) throw error

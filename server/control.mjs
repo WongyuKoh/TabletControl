@@ -45,14 +45,15 @@ export function parseEvent(event, kind) {
     !/[\u0000-\u001f\u007f-\u009f]/u.test(text)
   )
     return { type, text }
-  if ((kind === 'web' || kind === 'mac') && navigation.has(type)) {
+  if (((kind === 'web' || kind === 'mac') && navigation.has(type)) || (kind === 'web' && type === 'leave')) {
     if (!Object.hasOwn(event, 'type') || Object.keys(event).length !== 1) throw badInput()
     return { type }
   }
   if (kind === 'web' && type === 'closeTab' && Number.isSafeInteger(event.tab) && event.tab > 0)
     return { type, tab: event.tab }
   if (!coordinate(x) || !coordinate(y)) throw badInput()
-  if (['tap', 'double', 'secondary'].includes(type)) return { type, x, y }
+  if (['tap', 'double', 'secondary'].includes(type) || (kind === 'web' && type === 'hover'))
+    return { type, x, y }
   if (type === 'scroll' && delta(dx) && delta(dy)) return { type, x, y, dx, dy }
   if (kind === 'web' && type === 'selectText') {
     const { phase, gesture, startX, startY } = event
