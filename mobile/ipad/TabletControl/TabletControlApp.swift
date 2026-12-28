@@ -31,7 +31,7 @@ private struct ConnectionView: View {
     @State private var address = ""
     @State private var model = ConnectionModel()
     @State private var scanning = false
-    @State private var confirmingForget = false
+    @State private var pendingDeletion: Connection.Pairing?
     @FocusState private var editing: Bool
 
     var body: some View {
@@ -86,28 +86,33 @@ private struct ConnectionView: View {
                     Text("TabletControl").font(.headline.bold())
                 }
                 .accessibilityElement(children: .combine)
-                Text("Mac에 연결")
+                Text("Mac 또는 Windows에 연결")
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
                 if model.phase == .idle || model.phase == .manual {
-                    Text("Mac의 QR 코드를 스캔하거나\n연결 주소 또는 초대 링크를 붙여넣으세요.")
+                    Text("컴퓨터의 QR 코드를 스캔하거나\n연결 주소 또는 초대 링크를 붙여넣으세요.")
                         .font(.body)
                         .foregroundStyle(Palette.muted)
                         .lineSpacing(3)
                         .frame(maxWidth: 300)
                 }
             }
-            if let saved = model.saved, model.phase == .automatic || model.phase == .idle {
-                savedMac(saved)
+            if model.phase == .idle || model.phase == .automatic {
+                ForEach(model.saved, id: \.origin) { pairing in
+                    savedComputer(pairing)
+                }
+                if model.phase == .automatic {
+                    Button("자동 연결 취소", action: model.cancel)
+                }
             }
             if model.phase == .updating {
                 ProgressView()
-            } else if model.phase != .automatic {
+            } else {
                 Button(action: scan) {
-                    Label("QR 코드 스캔", systemImage: "qrcode.viewfinder")
+                    Label(model.saved.isEmpty ? "QR 코드 스캔" : "QR 코드로 추가", systemImage: "qrcode.viewfinder")
                 }
                 .buttonStyle(ActionStyle())
-                .disabled(model.phase != .idle)
+                .disabled(model.phase == .manual)
 
                 HStack(spacing: 14) {
                     Rectangle().fill(Palette.rule).frame(height: 1)
@@ -117,7 +122,7 @@ private struct ConnectionView: View {
 
                 VStack(spacing: 14) {
                     Text("연결 주소").font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
-                    addressField.disabled(model.phase != .idle)
+                    addressField.disabled(model.phase == .manual)
                     if model.phase == .manual {
                         HStack {
                             ProgressView().controlSize(.small)
@@ -149,37 +154,40 @@ private struct ConnectionView: View {
         .overlay(RoundedRectangle(cornerRadius: 17).stroke(Palette.rule))
     }
 
-    private func savedMac(_ saved: Connection) -> some View {
-        VStack(spacing: 14) {
-            Label(saved.pairing?.origin ?? "", systemImage: "laptopcomputer")
-                .font(.subheadline.bold())
-            if model.phase == .automatic {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("저장한 Mac에 연결 중…")
-                }
-                Button("취소하고 다른 Mac에 연결", action: model.cancel)
-                    .buttonStyle(ActionStyle())
-            } else {
-                Button("저장한 Mac에 다시 연결") {
-                    editing = false
-                    model.connect(saved)
-                }
-                .frame(minHeight: 44)
+    private func savedComputer(_ pairing: Connection.Pairing) -> some View {
+        let connecting = model.phase == .automatic && model.connecting == pairing
+        return HStack {
+            Button {
+                editing = false
+                model.select(pairing)
+            } label: {
+                Label(pairing.origin, systemImage: "desktopcomputer")
+                    .font(.subheadline.bold())
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            Button("저장한 연결 삭제", role: .destructive) {
+            .disabled(connecting)
+            if connecting {
+                ProgressView().accessibilityLabel("연결 중")
+            }
+            Button(role: .destructive) {
                 model.cancel()
-                confirmingForget = true
+                pendingDeletion = pairing
+            } label: {
+                Image(systemName: "trash").frame(width: 44, height: 44)
             }
-            .frame(minHeight: 44)
-            .confirmationDialog("다음 연결에는 새 QR 코드가 필요합니다.", isPresented: $confirmingForget,
+            .accessibilityLabel("\(pairing.origin) 삭제")
+            .confirmationDialog("\(pairing.origin) 연결을 삭제할까요?",
+                                isPresented: Binding(get: { pendingDeletion == pairing },
+                                                     set: { if !$0 { pendingDeletion = nil } }),
                                 titleVisibility: .visible) {
-                Button("저장한 연결 삭제", role: .destructive) { model.forget() }
+                Button("저장한 연결 삭제", role: .destructive) { model.forget(pairing) }
                 Button("취소", role: .cancel) {}
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .background(Palette.field, in: RoundedRectangle(cornerRadius: 9))
     }
 
@@ -234,7 +242,7 @@ private struct ConnectionView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Text("Mac에 표시된 QR 코드를 카메라에 비추세요.")
+                Text("컴퓨터에 표시된 QR 코드를 카메라에 비추세요.")
                     .padding()
                     .frame(maxWidth: .infinity)
                     .background(.regularMaterial)
@@ -243,6 +251,7 @@ private struct ConnectionView: View {
     }
 
     private func scan() {
+        if model.phase == .automatic { model.cancel() }
         guard model.phase == .idle else { return }
         editing = false
         model.message = nil
@@ -264,11 +273,12 @@ private struct ConnectionView: View {
     }
 
     private func connect(_ value: String) {
+        if model.phase == .automatic { model.cancel() }
         guard model.phase == .idle else { return }
         editing = false
         model.offerSettings = false
         guard let link = Connection(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            model.message = "Mac의 태블릿 연결 QR 코드를 스캔하거나 연결 주소 전체를 붙여넣으세요."
+            model.message = "컴퓨터의 태블릿 연결 QR 코드를 스캔하거나 연결 주소 전체를 붙여넣으세요."
             return
         }
         if value != address { address = "" }
