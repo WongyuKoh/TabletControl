@@ -1058,11 +1058,12 @@ h2,
 .layer-list {
   overflow-y: auto;
   flex: 1;
-  padding: 0 11px 10px;
+  padding: 0 6px 10px;
 }
 .layer {
+  position: relative;
   height: 50px;
-  padding: 0 4px 0 9px;
+  padding: 0 2px 0 0;
   border-radius: 9px;
   gap: 0;
 }
@@ -1074,13 +1075,44 @@ h2,
   width: 16px;
   height: 16px;
 }
+.layer .layer-grip {
+  width: 26px;
+  height: 100%;
+  -webkit-touch-callout: none;
+}
+.layer-grip:enabled {
+  touch-action: none;
+  cursor: grab;
+}
+.layer[data-dragging] {
+  opacity: 0.55;
+}
+.layer[data-dragging] .layer-grip {
+  cursor: grabbing;
+  color: var(--lavender);
+}
+.layer[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 2px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--lavender);
+  pointer-events: none;
+}
+.layer[data-drop='before']::after {
+  top: 0;
+}
+.layer[data-drop='after']::after {
+  bottom: 0;
+}
 .layer-name {
   flex: 1;
   min-width: 0;
   height: 100%;
   justify-content: start;
   font-size: 13px;
-  gap: 11px;
+  gap: 7px;
 }
 .layer.chosen {
   background: #413958;
@@ -1102,9 +1134,9 @@ h2,
 .layer.base {
   border-top: 1px solid var(--rule);
   border-radius: 0;
-  gap: 11px;
+  gap: 7px;
   margin-top: 5px;
-  padding-top: 6px;
+  padding: 6px 2px 0 26px;
   color: #d0cfda;
   font-size: 13px;
 }
@@ -1441,8 +1473,9 @@ dialog hr {
   .layer-list {
     padding: 0 5px 8px;
   }
-  .layer-name {
-    gap: 7px;
+  .layer img,
+  .layer .mini {
+    width: 32px;
   }
   .toolbar {
     width: 56px;
