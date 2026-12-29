@@ -1,16 +1,26 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { hash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { createAppUpdate, macUpdateScript } from '../server/app-update.mjs'
 
 const contents = resolve('release/TabletControl.app/Contents')
 const local = '127.0.0.1'
@@ -463,3 +473,151 @@ for (const stop of ['SIGTERM', 'EOF']) {
     },
   )
 }
+
+const appUpdateReleaseApi = 'https://api.github.com/repos/WongyuKoh/TabletControl/releases/latest'
+
+async function waitFor(predicate, timeout = 8000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.fail('조건을 기다리는 시간이 초과되었습니다.')
+}
+
+test('Mac 업데이트 도우미는 앱을 바꾸지 못하면 기존 앱을 열고 실패한다', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('macOS에서만 실행합니다.')
+  const base = mkdtempSync(join(tmpdir(), 'tablet-update-helper-'))
+  const parentDir = join(base, 'apps')
+  const destination = join(parentDir, 'TabletControl.app')
+  const next = join(parentDir, '.next.app')
+  const backup = join(parentDir, '.backup.app')
+  const workDir = join(base, 'work')
+  const opened = join(base, 'opened.txt')
+  const openScript = join(base, 'open.sh')
+  mkdirSync(destination, { recursive: true })
+  mkdirSync(next, { recursive: true })
+  mkdirSync(workDir, { recursive: true })
+  writeFileSync(join(destination, 'old'), 'old')
+  writeFileSync(join(next, 'new'), 'new')
+  writeFileSync(openScript, `#!/bin/sh\nprintf '%s\\n' "$1" > '${opened}'\n`, { mode: 0o755 })
+  chmodSync(openScript, 0o755)
+  const script = join(workDir, 'update.sh')
+  const child = spawn(process.execPath, ['-e', ''])
+  await once(child, 'exit')
+  writeFileSync(
+    script,
+    macUpdateScript({ parentPid: child.pid, destination, next, backup, workDir, open: openScript }),
+    { mode: 0o700 },
+  )
+  t.after(() => {
+    try {
+      chmodSync(parentDir, 0o755)
+    } catch {
+      // 이미 지워졌다.
+    }
+    rmSync(base, { recursive: true, force: true })
+  })
+  chmodSync(parentDir, 0o555)
+  assert.throws(
+    () => execFileSync('/bin/sh', [script], { stdio: 'ignore' }),
+    (error) => error.status === 1,
+  )
+  assert.equal(readFileSync(join(destination, 'old'), 'utf8'), 'old')
+  assert.equal(existsSync(workDir), false)
+  assert.equal(readFileSync(opened, 'utf8').trim(), destination)
+})
+
+test('Mac 기본 업데이트는 서명과 버전을 확인한 뒤 부모 앱 종료 후 실제 앱 번들을 교체한다', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('macOS에서만 실행합니다.')
+  const root = mkdtempSync(join(tmpdir(), 'tablet-update-root-'))
+  const tempRoot = mkdtempSync(join(tmpdir(), 'tablet-update-tmp-'))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'tablet-control', version: '0.1.1' }))
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(tempRoot, { recursive: true, force: true })
+  })
+  const scratch = mkdtempSync(join(tmpdir(), 'tablet-update-mac-'))
+  const installDir = mkdtempSync(join(tmpdir(), 'tablet-update-install-'))
+  const sourceParent = join(scratch, 'source')
+  mkdirSync(sourceParent)
+  t.after(() => {
+    rmSync(scratch, { recursive: true, force: true })
+    rmSync(installDir, { recursive: true, force: true })
+  })
+  function makeApp(parent, version) {
+    const app = join(parent, 'TabletControl.app')
+    mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+    writeFileSync(
+      join(app, 'Contents/Info.plist'),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.tabletcontrol.desktop</string>
+<key>CFBundleExecutable</key><string>TabletControl</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>${version}</string>
+</dict></plist>
+`,
+    )
+    const executable = join(app, 'Contents/MacOS/TabletControl')
+    writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    chmodSync(executable, 0o755)
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', app], { stdio: 'ignore' })
+    return app
+  }
+  const sourceApp = makeApp(sourceParent, '0.1.2')
+  const archivePath = join(scratch, 'TabletControl-0.1.2-macOS-arm64.zip')
+  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', sourceApp, archivePath], {
+    stdio: 'ignore',
+  })
+  const payload = readFileSync(archivePath)
+  const destination = makeApp(installDir, '0.1.1')
+  const opened = join(installDir, 'opened.txt')
+  const fakeOpen = join(installDir, 'fake-open.sh')
+  writeFileSync(fakeOpen, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${opened}'\n`, { mode: 0o755 })
+  chmodSync(fakeOpen, 0o755)
+  const asset = {
+    name: 'TabletControl-0.1.2-macOS-arm64.zip',
+    size: payload.length,
+    digest: 'sha256:' + hash('sha256', payload),
+  }
+  const release = { tag_name: 'v0.1.2', draft: false, prerelease: false, assets: [asset] }
+  const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
+  t.after(() => {
+    if (parent.exitCode === null) parent.kill('SIGKILL')
+  })
+  const update = createAppUpdate({
+    root,
+    platform: 'darwin',
+    arch: 'arm64',
+    fetchImpl: async (url) => {
+      if (url === appUpdateReleaseApi) return new Response(JSON.stringify(release), { status: 200 })
+      if (url.endsWith('/' + asset.name))
+        return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+      return new Response('', { status: 404 })
+    },
+    tempRoot,
+    parentPid: parent.pid,
+    appPath: destination,
+    openCommand: fakeOpen,
+    spawnImpl: spawn,
+    log() {},
+    quit: () => parent.kill('SIGKILL'),
+  })
+  assert.equal((await update.check()).available, true)
+  update.install()
+  await waitFor(() => existsSync(opened) && readFileSync(opened, 'utf8').includes(destination), 12000)
+  const version = execFileSync(
+    '/usr/bin/plutil',
+    ['-extract', 'CFBundleShortVersionString', 'raw', join(destination, 'Contents/Info.plist')],
+    { encoding: 'utf8' },
+  ).trim()
+  assert.equal(version, '0.1.2')
+  await waitFor(() => readdirSync(tempRoot).length === 0)
+  assert.equal(
+    readdirSync(installDir).some((name) => name.startsWith('.TabletControl.app.backup-')),
+    false,
+  )
+  assert.equal(update.snapshot().status, 'installing')
+})
