@@ -200,8 +200,8 @@ function ScreenGuide() {
         <summary>웹 주소와 앱 파일을 저장해 바로 연결하기</summary>
         <p>
           Mac에서 웹 주소를 입력하고 <strong>웹 주소 저장</strong>을 누르거나 앱 · 데스크톱에서{' '}
-          <strong>앱 파일 선택</strong>으로 .app을 고르세요. 편집기의 <strong>바로 연결</strong>은 마지막에
-          저장한 대상을 엽니다. 다른 대상은 연결 설정의 목록에서 고르세요.
+          <strong>앱 파일 선택</strong>으로 .app을 고르세요. 편집기의 <strong>바로 연결</strong>은 목록의
+          맨 위 항목을 엽니다. 위·아래 버튼으로 순서를 바꾸세요.
         </p>
         <p>
           창이 여럿이면 창 목록에서 선택하세요. <strong>보기 전용 공유</strong>는 화면 기록 권한만 사용합니다.

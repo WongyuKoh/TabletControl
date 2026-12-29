@@ -56,6 +56,7 @@ test('연결을 켜지 않아도 기본 카메라용 설치 QR이 열리고 새 
 
 async function mainAddress(page: Page) {
   await btn(page, '연결 시작').click()
+  await expect(page.locator('.pair')).toBeVisible()
   const { pairKey } = await (await page.request.get(new URL('/api/session', page.url()).href)).json()
   return origin + '/#key=' + pairKey
 }

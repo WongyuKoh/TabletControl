@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useId } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   MonitorUp,
@@ -11,6 +11,8 @@ import {
   Square,
   ChevronDown,
   Wifi,
+  ArrowDown,
+  ArrowUp,
   MousePointer2,
   RefreshCw,
   AppWindow,
@@ -208,6 +210,14 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
         : shortcut.kind !== 'mac' || v.appId !== shortcut.appId,
     )
     const list = remove ? rest : [shortcut, ...rest].slice(0, 12)
+    localStorage.setItem('shortcuts', JSON.stringify(list))
+    setShortcuts(list)
+  }
+  function moveShortcut(index: number, direction: -1 | 1) {
+    const target = index + direction
+    if (target < 0 || target >= shortcuts.length) return
+    const list = [...shortcuts]
+    ;[list[index], list[target]] = [list[target], list[index]]
     localStorage.setItem('shortcuts', JSON.stringify(list))
     setShortcuts(list)
   }
@@ -564,6 +574,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     participant: session.participant,
     shortcuts,
     saveShortcut,
+    moveShortcut,
     projection,
     setOutput,
     lastControl,
@@ -1340,20 +1351,41 @@ export function Connection({
 }
 
 export function Shortcuts({ link, start }: { link: Link; start: (choice: Shortcut) => void }) {
+  const hintId = useId()
   return (
     <div className="shortcuts">
-      <strong>바로 연결</strong>
+      <div className="shortcut-heading">
+        <strong>바로 연결</strong>
+        <p className="shortcut-hint" id={hintId}>
+          맨 위 항목이 우선 연결됩니다.
+        </p>
+      </div>
       {link.shortcuts.map((entry, i) => {
         const name = entry.kind === 'web' ? entry.url + ' · ' + devices[entry.device].title : entry.name
+        const key = entry.kind === 'web' ? `web:${entry.device}:${entry.url}` : `mac:${entry.appId}`
         return (
-          <div className="row" key={i}>
+          <div className="row shortcut-row" key={key}>
             <Button
               icon={entry.kind === 'web' ? Globe : AppWindow}
               label={name + ' 바로 연결'}
+              aria-describedby={i === 0 ? hintId : undefined}
               onClick={() => start(entry)}
             >
               <span>{name}</span>
+              {i === 0 && <small className="shortcut-rank">1순위</small>}
             </Button>
+            <Button
+              icon={ArrowUp}
+              label={name + ' 위로 이동'}
+              disabled={i === 0}
+              onClick={() => link.moveShortcut(i, -1)}
+            />
+            <Button
+              icon={ArrowDown}
+              label={name + ' 아래로 이동'}
+              disabled={i === link.shortcuts.length - 1}
+              onClick={() => link.moveShortcut(i, 1)}
+            />
             <Button
               icon={Trash2}
               label={name + ' 저장 삭제'}

@@ -223,6 +223,8 @@ test('화면 고정과 획 저장이 늦어져도 Mac에서 첫 획이 유지되
     await page.goto(host)
     await button(page, '기기 연결').click()
     await button(page, '연결 시작').click()
+    await expect(page.locator('.pair')).toBeVisible()
+    await expect(page.locator('dialog fieldset')).toBeEnabled()
     await button(page, '앱 · 데스크톱').click()
     await button(page, '창 목록 불러오기').click()
     await page.getByLabel('조작할 창').selectOption('11')

@@ -88,9 +88,12 @@ test('페어링 전에도 확인한 로컬 출처만 초기화하고 주소를 �
 test('기기 연결에서 외부·잘못된 주소와 조작 중인 웹에는 초기화를 제공하지 않는다', async ({ page }) => {
   await button(page, '기기 연결').click()
   await button(page, '연결 시작').click()
+  await expect(page.locator('.pair')).toBeVisible()
+  await expect(page.locator('dialog fieldset')).toBeEnabled()
   const address = page.getByLabel('localhost 웹 주소')
   const reset = button(page, '로그인 초기화')
   await address.fill('https://localhost.example.org')
+  await expect(address).toHaveValue('https://localhost.example.org')
   await expect(page.getByText(/외부 HTTPS 사이트/)).toBeVisible()
   await expect(reset).toHaveCount(0)
   for (const url of ['http://user:pass@localhost', 'http://127.0.0.2', 'ftp://localhost', 'http://']) {

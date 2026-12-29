@@ -300,6 +300,8 @@ test('공유 창 영상의 프레임 고정과 공유 중지 @cdp', async ({ pag
   await p.goto(url)
   await btn(p, '기기 연결').click()
   await btn(p, '연결 시작').click()
+  await expect(p.locator('.pair')).toBeVisible()
+  await expect(p.locator('dialog fieldset')).toBeEnabled()
   await btn(p, '창 공유').click()
   await expect(btn(p, '공유 중지')).toBeVisible()
   const { pairKey } = await (await request.get(url + '/api/session')).json()

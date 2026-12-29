@@ -425,6 +425,8 @@ test('연결 파일과 웹 주소 저장 후 바로 연결, 참여자 실시간 
 }) => {
   await button(page, '기기 연결').click()
   await button(page, '연결 시작').click()
+  await expect(page.locator('.pair')).toBeVisible()
+  await expect(page.locator('dialog fieldset')).toBeEnabled()
   await page.getByLabel('localhost 웹 주소').fill('https://example.org/test')
   await button(page, '웹 주소 저장').click()
   await button(page, '닫기').click()
@@ -538,4 +540,47 @@ test('태블릿 연결 전 서비스 등록과 바로 연결', async ({ page, re
   await button(page, '바로 연결').click()
   await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
   expect(urls).toEqual(['http://localhost:8090'])
+})
+
+test('바로 연결 순서를 바꾸면 우선 항목이 바뀌고 다시 열어도 유지된다', async ({ page }) => {
+  await button(page, '서비스 연결').click()
+  const address = page.getByLabel('localhost 웹 주소')
+  await address.fill('https://first.example')
+  await button(page, '웹 주소 저장').click()
+  await address.fill('https://second.example')
+  await button(page, '웹 주소 저장').click()
+  await button(page, '닫기').click()
+
+  await button(page, '기기 연결').click()
+  const rows = page.locator('.shortcut-row')
+  await expect(page.locator('.shortcut-hint')).toHaveText('맨 위 항목이 우선 연결됩니다.')
+  await expect(rows).toHaveCount(2)
+  await expect(
+    rows.nth(0).getByRole('button', { name: 'https://second.example · 웹 바로 연결' }),
+  ).toBeVisible()
+  await expect(rows.nth(0).getByText('1순위')).toBeVisible()
+  await expect(rows.nth(1).getByText('1순위')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' }).click()
+  await expect(
+    rows.nth(0).getByRole('button', { name: 'https://first.example · 웹 바로 연결' }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'https://second.example · 웹 아래로 이동' })).toBeDisabled()
+  await page.getByRole('button', { name: 'https://first.example · 웹 아래로 이동' }).click()
+  await expect(
+    rows.nth(0).getByRole('button', { name: 'https://second.example · 웹 바로 연결' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' }).click()
+  await button(page, '닫기').click()
+
+  await page.reload()
+  await button(page, '기기 연결').click()
+  await expect(
+    rows.nth(0).getByRole('button', { name: 'https://first.example · 웹 바로 연결' }),
+  ).toBeVisible()
+  await button(page, '닫기').click()
+  await button(page, '바로 연결').click()
+  await expect(page.getByAltText('Mac 공유 화면')).toBeVisible()
+  expect(urls).toEqual(['https://first.example'])
 })
