@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { Script } from 'node:vm'
 import { centeredBounds, createDisplayBridge } from '../desktop/windows/displays.mjs'
+import { launchWindowsInstaller } from '../desktop/windows/update.mjs'
 import {
   isGuestResource,
   isSameWebOrigin,
@@ -345,4 +346,48 @@ test('preload는 관리 화면의 최상위 프레임에서만 전용 Promise AP
   assert.equal(api.postMessage(address), pending)
   assert.equal(await pending, true)
   assert.deepEqual(calls, [['tabletcontrol:join-invitation', address]])
+})
+
+test('Windows 업데이트 설치 파일을 무인 모드로 실행하고 설치 뒤 앱을 다시 시작하도록 넘긴다', async () => {
+  const calls = []
+  let unreferenced = false
+  const child = new EventEmitter()
+  child.unref = () => {
+    unreferenced = true
+  }
+  await launchWindowsInstaller(
+    'C:\\Users\\Test\\AppData\\Local\\Temp\\tabletcontrol-update\\TabletControl-0.1.2-windows-x64-setup.exe',
+    (file, args, options) => {
+      calls.push({ file, args, options })
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+  )
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].file, /TabletControl-0\.1\.2-windows-x64-setup\.exe$/)
+  assert.deepEqual(calls[0].args, ['/S', '--updated', '--force-run'])
+  assert.deepEqual(calls[0].options, { detached: true, stdio: 'ignore', windowsHide: true })
+  assert.equal(unreferenced, true)
+})
+
+test('Windows 업데이트 설치 파일을 시작하지 못하면 오류를 전달하고 잘못된 경로는 실행하지 않는다', async () => {
+  const child = new EventEmitter()
+  child.unref = () => {}
+  const failure = Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })
+  await assert.rejects(
+    launchWindowsInstaller('C:\\Temp\\TabletControl-0.1.2-windows-x64-setup.exe', () => {
+      queueMicrotask(() => child.emit('error', failure))
+      return child
+    }),
+    /ENOENT/,
+  )
+  let called = false
+  await assert.rejects(
+    launchWindowsInstaller('C:\\Temp\\not-an-installer.txt', () => {
+      called = true
+      return child
+    }),
+    /설치 파일/,
+  )
+  assert.equal(called, false)
 })

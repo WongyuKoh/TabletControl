@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { EventEmitter, once } from 'node:events'
+import { once } from 'node:events'
 import {
   chmodSync,
   existsSync,
@@ -21,7 +21,6 @@ import {
   isNewerVersion,
   macUpdateScript,
   selectReleaseAsset,
-  windowsUpdateScript,
 } from '../server/app-update.mjs'
 import { createHandler } from '../server/relay.mjs'
 
@@ -46,15 +45,6 @@ async function waitFor(predicate, timeout = 8000) {
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
   assert.fail('조건을 기다리는 시간이 초과되었습니다.')
-}
-
-function spawnedChild() {
-  const child = new EventEmitter()
-  child.unref = () => {
-    child.unreferenced = true
-  }
-  queueMicrotask(() => child.emit('spawn'))
-  return child
 }
 
 function releaseFor(version, asset) {
@@ -301,7 +291,7 @@ test('최신 버전이 아니거나 초안·프리릴리스이거나 네트워�
   assert.match(logs.join('\n'), /연결하지 못했습니다/)
 })
 
-test('Windows 기본 업데이트는 PowerShell 없이 설치 도우미를 만들고 시작된 뒤에만 앱 종료를 요청한다', async (t) => {
+test('Windows 업데이트는 설치 파일을 Electron 종료 단계로 넘기고 시작된 뒤에만 앱 종료를 요청한다', async (t) => {
   const { root, tempRoot } = fixture(t)
   const payload = Buffer.from('fake setup exe')
   const asset = {
@@ -310,15 +300,13 @@ test('Windows 기본 업데이트는 PowerShell 없이 설치 도우미를 만�
     digest: 'sha256:' + sha(payload),
   }
   const release = releaseFor('0.1.2', asset)
-  const spawned = []
+  let staged
   let quit = 0
   const update = createAppUpdate({
     root,
     platform: 'win32',
     arch: 'x64',
     execPath: 'C:\\Users\\Test\\AppData\\Local\\Programs\\TabletControl\\TabletControl.exe',
-    parentPid: 456,
-    comspec: 'C:\\Windows\\System32\\cmd.exe',
     fetchImpl: async (url) => {
       if (url === releaseApi) return new Response(JSON.stringify(release), { status: 200 })
       if (url.endsWith('/' + asset.name)) return payloadResponse(payload)
@@ -326,97 +314,26 @@ test('Windows 기본 업데이트는 PowerShell 없이 설치 도우미를 만�
     },
     tempRoot,
     log() {},
-    spawnImpl: (file, args, options) => {
-      spawned.push({ file, args, options })
-      return spawnedChild()
+    stageUpdate: async (context) => {
+      staged = { ...context, bytes: readFileSync(context.archivePath) }
     },
     quit: () => quit++,
   })
   await update.check()
   update.install()
-  await waitFor(() => spawned.length === 1 && quit === 1)
-  assert.equal(spawned[0].file, 'C:\\Windows\\System32\\cmd.exe')
-  assert.deepEqual(spawned[0].args, ['/d', '/c', 'update.cmd', '456'])
-  assert.equal(spawned[0].options.detached, true)
-  assert.equal(spawned[0].options.stdio, 'ignore')
-  assert.equal(spawned[0].options.windowsHide, true)
-  const scriptPath = join(spawned[0].options.cwd, 'update.cmd')
-  const script = readFileSync(scriptPath, 'utf8')
-  assert.ok(script.startsWith('@echo off\r\n'))
-  assert.ok(!script.includes('\uFEFF'))
-  assert.doesNotMatch(script, /powershell|ExecutionPolicy|Bypass/i)
-  assert.match(script, /tasklist \/FI "PID eq %TARGET%" \/NH 2>nul \| find "%TARGET%" >nul/)
-  assert.match(
-    script,
-    /start "" \/wait "%~dp0TabletControl-0\.1\.2-windows-x64-setup\.exe" \/S --updated --force-run/,
-  )
-  assert.match(script, /del \/f \/q "%~dp0TabletControl-0\.1\.2-windows-x64-setup\.exe"/)
+  await waitFor(() => staged && quit === 1)
+  assert.deepEqual(staged.bytes, payload)
+  assert.equal(staged.archivePath.endsWith(asset.name), true)
+  assert.equal(staged.latestVersion, '0.1.2')
   assert.equal(update.snapshot().status, 'installing')
-  assert.ok(existsSync(scriptPath), '설치 도우미가 실행되는 동안 임시 폴더를 유지한다.')
+  assert.equal(
+    existsSync(staged.archivePath),
+    true,
+    'Electron가 설치 파일을 실행하는 동안 임시 폴더를 유지한다.',
+  )
 })
 
-test(
-  'Windows 설치 도우미는 실제 cmd에서 부모 종료를 기다렸다가 설치 파일을 실행한다',
-  { skip: process.platform !== 'win32' },
-  async (t) => {
-    const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
-    if (!existsSync(csc)) return t.skip('csc.exe가 없습니다.')
-    const { root, tempRoot } = fixture(t)
-    const scratch = mkdtempSync(join(tmpdir(), 'tablet-update-win-'))
-    t.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
-    const source = join(scratch, 'installer.cs')
-    const exe = join(scratch, 'fake-installer.exe')
-    writeFileSync(
-      source,
-      'using System; using System.IO; class P { static int Main(string[] args) { File.WriteAllLines(Environment.GetEnvironmentVariable("TABLET_TEST_MARKER"), args); return 0; } }',
-    )
-    execFileSync(csc, ['/nologo', '/target:exe', `/out:${exe}`, source], { stdio: 'ignore' })
-    const payload = readFileSync(exe)
-    const asset = {
-      name: 'TabletControl-0.1.2-windows-x64-setup.exe',
-      size: payload.length,
-      digest: 'sha256:' + sha(payload),
-    }
-    const release = releaseFor('0.1.2', asset)
-    const marker = join(scratch, 'args.txt')
-    const previous = process.env.TABLET_TEST_MARKER
-    process.env.TABLET_TEST_MARKER = marker
-    t.after(() => {
-      if (previous === undefined) delete process.env.TABLET_TEST_MARKER
-      else process.env.TABLET_TEST_MARKER = previous
-    })
-    const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
-    t.after(() => {
-      if (parent.exitCode === null) parent.kill()
-    })
-    const update = createAppUpdate({
-      root,
-      platform: 'win32',
-      arch: 'x64',
-      execPath: 'C:\\Program Files\\TabletControl\\TabletControl.exe',
-      parentPid: parent.pid,
-      fetchImpl: async (url) => {
-        if (url === releaseApi) return new Response(JSON.stringify(release), { status: 200 })
-        if (url.endsWith('/' + asset.name)) return payloadResponse(payload)
-        return new Response('', { status: 404 })
-      },
-      tempRoot,
-      log() {},
-      quit: () => parent.kill(),
-    })
-    await update.check()
-    update.install()
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    assert.equal(existsSync(marker), false, '부모 앱이 아직 실행 중이면 설치하지 않는다.')
-    parent.kill()
-    await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').includes('--force-run'))
-    assert.deepEqual(readFileSync(marker, 'utf8').trim().split(/\r?\n/), ['/S', '--updated', '--force-run'])
-    assert.equal(update.snapshot().status, 'installing')
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-  },
-)
-
-test('Windows 설치 도우미를 시작하지 못하면 오류를 남기고 앱을 종료하지 않는다', async (t) => {
+test('Windows 업데이트를 Electron 종료 단계로 넘기지 못하면 오류를 남기고 앱을 종료하지 않는다', async (t) => {
   const { root, tempRoot } = fixture(t)
   const payload = Buffer.from('fake setup exe')
   const asset = {
@@ -425,32 +342,46 @@ test('Windows 설치 도우미를 시작하지 못하면 오류를 남기고 앱
     digest: 'sha256:' + sha(payload),
   }
   const release = releaseFor('0.1.2', asset)
+  const fetchImpl = async (url) => {
+    if (url === releaseApi) return new Response(JSON.stringify(release), { status: 200 })
+    if (url.endsWith('/' + asset.name)) return payloadResponse(payload)
+    return new Response('', { status: 404 })
+  }
   let quit = 0
-  const update = createAppUpdate({
+  const failed = createAppUpdate({
     root,
     platform: 'win32',
     arch: 'x64',
     execPath: 'C:\\Program Files\\TabletControl\\TabletControl.exe',
-    parentPid: 456,
-    fetchImpl: async (url) => {
-      if (url === releaseApi) return new Response(JSON.stringify(release), { status: 200 })
-      if (url.endsWith('/' + asset.name)) return payloadResponse(payload)
-      return new Response('', { status: 404 })
-    },
+    fetchImpl,
     tempRoot,
     log() {},
-    spawnImpl: () => {
-      const child = new EventEmitter()
-      child.unref = () => {}
-      queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })))
-      return child
+    stageUpdate: async () => {
+      throw Error('업데이트 설치를 준비하지 못했습니다.')
     },
     quit: () => quit++,
   })
-  await update.check()
-  update.install()
-  await waitFor(() => update.snapshot().status === 'error')
-  assert.match(update.snapshot().error, /설치 프로그램을 시작하지 못했습니다/)
+  await failed.check()
+  failed.install()
+  await waitFor(() => failed.snapshot().status === 'error')
+  assert.match(failed.snapshot().error, /설치를 준비하지 못했습니다/)
+  assert.equal(quit, 0)
+  assert.deepEqual(readdirSync(tempRoot), [])
+
+  const missing = createAppUpdate({
+    root,
+    platform: 'win32',
+    arch: 'x64',
+    execPath: 'C:\\Program Files\\TabletControl\\TabletControl.exe',
+    fetchImpl,
+    tempRoot,
+    log() {},
+    quit: () => quit++,
+  })
+  await missing.check()
+  missing.install()
+  await waitFor(() => missing.snapshot().status === 'error')
+  assert.match(missing.snapshot().error, /자동 업데이트를 설치할 수 없습니다/)
   assert.equal(quit, 0)
   assert.deepEqual(readdirSync(tempRoot), [])
 })
@@ -670,14 +601,4 @@ test('업데이트 API는 태블릿 포트의 게스트 세션에 상태를 노�
   assert.equal(session.role, 'guest')
   assert.equal('appUpdate' in session, false)
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/app-update`)).status, 401)
-})
-
-test('업데이트 도우미 스크립트는 Windows 경로를 안전하게 다룬다', () => {
-  const windows = windowsUpdateScript({
-    parentPid: 42,
-    installerName: 'TabletControl-0.1.2-windows-x64-setup.exe',
-  })
-  assert.match(windows, /set "TARGET=%~1"/)
-  assert.match(windows, /\/S --updated --force-run/)
-  assert.throws(() => windowsUpdateScript({ parentPid: 42, installerName: 'bad&name.exe' }))
 })

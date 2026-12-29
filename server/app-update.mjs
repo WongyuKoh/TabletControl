@@ -155,29 +155,6 @@ exit 0
 `
 }
 
-export function windowsUpdateScript({ parentPid, installerName }) {
-  if (!/^[A-Za-z0-9._-]+$/.test(installerName)) throw Error('업데이트 파일 이름을 확인하지 못했습니다.')
-  const lines = [
-    '@echo off',
-    'setlocal',
-    'set "PATH=%SystemRoot%\\System32;%SystemRoot%"',
-    'set "TARGET=%~1"',
-    ':wait',
-    'tasklist /FI "PID eq %TARGET%" /NH 2>nul | find "%TARGET%" >nul',
-    'if not errorlevel 1 (',
-    '  ping -n 2 127.0.0.1 >nul',
-    '  goto wait',
-    ')',
-    `start "" /wait "%~dp0${installerName}" /S --updated --force-run`,
-    `del /f /q "%~dp0${installerName}" >nul 2>nul`,
-    'cd /d "%SystemRoot%"',
-    'del /f /q "%~f0" >nul 2>nul',
-    'rmdir "%~dp0" >nul 2>nul',
-    'exit /b 0',
-  ]
-  return lines.join('\r\n') + '\r\n'
-}
-
 function macBundlePath(execPath) {
   let path
   try {
@@ -268,13 +245,13 @@ export function createAppUpdate({
   arch = process.arch,
   fetchImpl = fetch,
   execPath = process.execPath,
-  parentPid = platform === 'win32' ? process.pid : process.ppid,
+  parentPid = process.ppid,
   appPath,
   applyUpdate,
   spawnImpl = spawn,
   execFileImpl = execFileSync,
   tempRoot = tmpdir(),
-  comspec = process.env.ComSpec || 'cmd.exe',
+  stageUpdate,
   openCommand = '/usr/bin/open',
   quit,
   log = console.warn,
@@ -419,22 +396,9 @@ export function createAppUpdate({
       return
     }
     if (platform === 'win32') {
-      if (typeof parentPid !== 'number' || !Number.isSafeInteger(parentPid) || parentPid <= 0)
-        throw Error('앱의 업데이트 실행 위치를 확인하지 못했습니다.')
       if (!execPath || !/\.exe$/i.test(execPath)) throw Error('설치된 앱 위치를 확인하지 못했습니다.')
-      const installerName = context.asset.name
-      const script = join(context.workDir, 'update.cmd')
-      writeFileSync(script, windowsUpdateScript({ parentPid, installerName }), { mode: 0o600 })
-      try {
-        await spawnDetached(spawnImpl, comspec, ['/d', '/c', 'update.cmd', String(parentPid)], {
-          cwd: context.workDir,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        })
-      } catch {
-        throw Error('업데이트 설치 프로그램을 시작하지 못했습니다.')
-      }
+      if (typeof stageUpdate !== 'function') throw Error('이 앱에서는 자동 업데이트를 설치할 수 없습니다.')
+      await stageUpdate(context)
       return
     }
     throw Error('이 운영체제에서는 자동 업데이트를 사용할 수 없습니다.')

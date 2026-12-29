@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDisplayBridge, editorMinimum } from './displays.mjs'
+import { launchWindowsInstaller } from './update.mjs'
 import {
   isGuestResource,
   isSameWebOrigin,
@@ -18,7 +19,7 @@ const editor = new URL(`http://127.0.0.1:${port}/`)
 const safePreferences = { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false }
 const shuttingDown = new AbortController()
 const guests = new Set()
-let editorWindow, hostStart
+let editorWindow, hostStart, pendingUpdate
 let ready = false
 let quitAllowed = false
 
@@ -153,6 +154,9 @@ function startServer(windowBridge) {
       guestPort,
       checkForUpdates: app.isPackaged,
       quitForUpdate: () => app.quit(),
+      stageUpdate: (context) => {
+        pendingUpdate = context
+      },
     })
     if (host.port !== port || host.guestPort !== guestPort) {
       await host.stop()
@@ -229,6 +233,15 @@ async function shutdown() {
     console.error('TabletControl 앱 서버를 정상 종료하지 못했습니다.')
   } finally {
     await Promise.allSettled([...guests].map(disposeGuest))
+    if (pendingUpdate) {
+      const installer = pendingUpdate.archivePath
+      pendingUpdate = undefined
+      try {
+        await launchWindowsInstaller(installer)
+      } catch {
+        console.error('TabletControl 업데이트 설치 프로그램을 시작하지 못했습니다.')
+      }
+    }
     quitAllowed = true
     app.quit()
   }

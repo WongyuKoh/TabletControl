@@ -42,6 +42,7 @@ export async function startHost({
   dist = join(root, 'dist'),
   windowBridge,
   quitForUpdate,
+  stageUpdate,
   checkForUpdates = process.env.TABLET_DESKTOP_UPDATE === '1',
   arch = process.arch,
   log = console.log,
@@ -84,6 +85,7 @@ export async function startHost({
           quit:
             quitForUpdate ??
             (mac && !windowBridge ? () => process.stdout.write('TabletControl QuitForUpdate\n') : undefined),
+          stageUpdate,
           log,
         })
       : undefined
