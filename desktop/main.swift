@@ -167,6 +167,9 @@ enum EditorFilePicker {
           window.fileAccept = target instanceof HTMLInputElement && target.type === 'file' ? target.accept : ''
         }, true)
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    // 관리 화면이 일반 브라우저가 아닌 Mac 앱 창임을 구분해 자동 업데이트를 표시한다.
+    static let desktopPlatform = WKUserScript(source: "window.tabletControlPlatform = 'darwin'",
+                                               injectionTime: .atDocumentStart, forMainFrameOnly: true)
 
     static func panel(for webView: WKWebView, parameters: WKOpenPanelParameters,
                       frame: WKFrameInfo) async -> NSOpenPanel {
@@ -364,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         env["PORT"] = String(host)
         env["TABLET_PORT"] = String(guest)
         env["TABLET_DESKTOP"] = "1"
+        env["TABLET_DESKTOP_UPDATE"] = "1"
         env["NODE_OPTIONS"] = nil
         env["NODE_PATH"] = nil
         server.environment = env
@@ -392,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     if line == "TabletControl Mac  http://localhost:\(host)", !ready {
                         ready = true
                         sendSnapshot { self.openEditor() }
+                    } else if ready, line == "TabletControl QuitForUpdate" {
+                        DispatchQueue.main.async { NSApp.terminate(nil) }
                     } else if ready, let move = Move.parse(line) {
                         sendSnapshot(request: move.request, error: moveWindow(move))
                     }
@@ -414,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.title = "TabletControl"
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(EditorFilePicker.captureAccept)
+        config.userContentController.addUserScript(EditorFilePicker.desktopPlatform)
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "joinInvitation")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self

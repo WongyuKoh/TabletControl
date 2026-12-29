@@ -6,11 +6,11 @@ import type { History } from './history'
 
 type StoredHistory = Omit<History, 'current'> & { version: 1; device: Device }
 type StoredWork = Doc & { history?: StoredHistory; revision?: string }
-type SaveState = 'saving' | 'saved' | 'document' | 'failed'
+export type SaveState = 'saving' | 'saved' | 'document' | 'failed'
 
 declare global {
   interface Window {
-    tabletControlFlush?: () => Promise<void>
+    tabletControlFlush?: () => Promise<SaveState>
   }
 }
 
@@ -174,6 +174,7 @@ function writer(workKey: string) {
   let latest: StoredWork | undefined
   let pending: (() => Promise<SaveState>) | undefined
   let active: Promise<SaveState> | undefined
+  let last: SaveState = 'saved'
   // Start on the first change, then coalesce edits while a transaction is in flight.
   async function drain() {
     let state: SaveState = 'saved'
@@ -183,6 +184,7 @@ function writer(workKey: string) {
       state = await job()
     }
     active = undefined
+    last = state
     return state
   }
   return {
@@ -206,8 +208,11 @@ function writer(workKey: string) {
     async flush() {
       // On pagehide there may be no next task to drain the final queued change.
       // IndexedDB orders this transaction after the current one.
-      if (pending) void pending()
-      while (active) await active
+      while (pending || active) {
+        if (!active) active = drain()
+        await active
+      }
+      return last
     },
   }
 }

@@ -146,7 +146,14 @@ function startServer(windowBridge) {
   hostStart ??= (async () => {
     const root = app.isPackaged ? join(process.resourcesPath, 'app-runtime') : process.cwd()
     const { startHost } = await import(pathToFileURL(join(root, 'server/start.mjs')).href)
-    const host = await startHost({ desktop: true, windowBridge, port, guestPort })
+    const host = await startHost({
+      desktop: true,
+      windowBridge,
+      port,
+      guestPort,
+      checkForUpdates: app.isPackaged,
+      quitForUpdate: () => app.quit(),
+    })
     if (host.port !== port || host.guestPort !== guestPort) {
       await host.stop()
       throw new Error('데스크톱 서버 포트가 일치하지 않습니다.')

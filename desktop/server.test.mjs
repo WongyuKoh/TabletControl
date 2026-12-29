@@ -89,6 +89,39 @@ test('Mac 편집기에서 이미지 가져오기와 웹 첨부 각각의 파일 
   assert.equal(await picker('accept="image/*"'), 'false public.image')
 })
 
+const markerTest = String.raw`
+import AppKit
+import WebKit
+
+@main
+@MainActor
+final class Marker: NSObject, WKNavigationDelegate {
+    static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(EditorFilePicker.desktopPlatform)
+        let web = WKWebView(frame: .zero, configuration: config)
+        let delegate = Marker()
+        web.navigationDelegate = delegate
+        web.loadHTMLString("<p>marker</p>", baseURL: nil)
+        withExtendedLifetime((web, delegate)) { NSApp.run() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("window.tabletControlPlatform") { value, _ in
+            print(value as? String ?? "missing")
+            exit(0)
+        }
+    }
+}
+`
+
+test('Mac 관리 화면에 데스크톱 앱 표식을 주입해 일반 브라우저와 구분한다', async (t) => {
+  const run = await compileOffline(t, markerTest)
+  assert.equal(await run(), 'darwin')
+})
+
 const invitationTest = String.raw`
 import AppKit
 import WebKit

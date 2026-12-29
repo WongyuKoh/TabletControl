@@ -255,6 +255,7 @@ export function createHandler({
   guestPort,
   pairings,
   updates,
+  appUpdate,
   origin,
   lan = true,
   controllers = {},
@@ -294,6 +295,7 @@ export function createHandler({
       role: 'host',
       token: hostKey,
       ...(updates && { updates: updates.manifest }),
+      ...(appUpdate && { appUpdate: appUpdate.snapshot() }),
       urls: lan ? lanUrls(guestPort || req.socket.localPort, guestKey) : [],
       ...(guestPort ? { guestPort, origin: origin || '', pairKey: guestKey } : {}),
       ...(control.info ? { control: control.info } : {}),
@@ -368,6 +370,8 @@ export function createHandler({
         'POST /api/preview',
         'POST /api/session',
         'POST /api/updates/link',
+        'GET /api/app-update',
+        'POST /api/app-update',
         'PUT /api/frame',
         'DELETE /api/frame',
       ].includes(route),
@@ -399,6 +403,12 @@ export function createHandler({
       case 'GET /api/updates':
         if (!updates || (!host && !tabletPort)) throw new RequestError(404, '업데이트 정보가 없습니다.')
         return json(res, updates.manifest)
+      case 'GET /api/app-update':
+        if (!appUpdate) throw new RequestError(404, '업데이트 정보를 사용할 수 없습니다.')
+        return json(res, appUpdate.snapshot())
+      case 'POST /api/app-update':
+        if (!appUpdate) throw new RequestError(404, '업데이트 정보를 사용할 수 없습니다.')
+        return json(res, appUpdate.install())
       case 'POST /api/updates/tablet-link':
       case 'GET /api/updates/android.apk':
         if (!updates || !tabletPort || !isTablet)

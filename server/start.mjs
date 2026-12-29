@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { appWindow } from './app-window.mjs'
+import { createAppUpdate } from './app-update.mjs'
 import { createPairings } from './pairings.mjs'
 import { paste, pasteText, listPasteTargets } from './paste.mjs'
 import { defaultStorage } from './platform.mjs'
@@ -40,6 +41,9 @@ export async function startHost({
   root = projectRoot,
   dist = join(root, 'dist'),
   windowBridge,
+  quitForUpdate,
+  checkForUpdates = process.env.TABLET_DESKTOP_UPDATE === '1',
+  arch = process.arch,
   log = console.log,
   lan = bind !== '127.0.0.1',
 } = {}) {
@@ -71,10 +75,23 @@ export async function startHost({
   const pairings = createPairings(
     process.env.TABLET_PAIRING_DIR || join(storage, 'Pairings', port + '-' + guestPort),
   )
+  const appUpdate =
+    desktop && checkForUpdates
+      ? createAppUpdate({
+          root,
+          platform,
+          arch,
+          quit:
+            quitForUpdate ??
+            (mac && !windowBridge ? () => process.stdout.write('TabletControl QuitForUpdate\n') : undefined),
+          log,
+        })
+      : undefined
   const handler = createHandler({
     dist,
     pairings,
     updates: loadUpdates(root, desktop),
+    appUpdate,
     paste: (bytes, options) => paste(bytes, { ...options, platform }),
     pasteText: (text, options) => pasteText(text, { ...options, platform }),
     listPasteTargets: () => listPasteTargets({ platform }),
@@ -99,6 +116,7 @@ export async function startHost({
   function stop() {
     // Chrome이 쿠키와 사이트 데이터를 기록하고 프로필 잠금을 해제할 때까지 기다린다.
     if (!stopping) {
+      appUpdate?.stop()
       if (swiftInput) {
         process.stdin.unpipe(swiftInput)
         swiftInput.end()
@@ -113,12 +131,13 @@ export async function startHost({
     if (swiftInput) process.stdin.pipe(swiftInput)
     await listen(guest, guestPort, bind)
     await listen(host, port, '127.0.0.1')
+    if (appUpdate) void appUpdate.check()
     const name = mac ? 'Mac' : 'Windows'
     log(
       `TabletControl ${name}  http://localhost:${port}\n태블릿 전용 포트 ${guestPort}` +
         (pairings.size ? ' · 등록한 태블릿의 연결을 기다립니다.' : ` · ${name}에서 기기 연결을 켜세요.`),
     )
-    return { port, guestPort, handler, stop }
+    return { port, guestPort, handler, stop, appUpdate }
   } catch (error) {
     await stop()
     throw error

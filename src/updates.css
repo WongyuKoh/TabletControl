@@ -48,3 +48,6 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+.update-status {
+  font-variant-numeric: tabular-nums;
+}

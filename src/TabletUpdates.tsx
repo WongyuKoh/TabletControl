@@ -7,8 +7,14 @@ import './updates.css'
 declare global {
   interface Window {
     TabletControlUpdate?: { postMessage(action: 'check'): void }
+    tabletControlPlatform?: 'darwin' | 'win32'
   }
 }
+
+// WKWebView와 Electron preload가 관리 화면에만 주입한다. 일반 브라우저에서는 표시하지 않는다.
+export const desktopApp =
+  typeof window !== 'undefined' &&
+  (window.tabletControlPlatform === 'darwin' || window.tabletControlPlatform === 'win32')
 
 type Release = { versionCode: number; versionName: string }
 type Platform = 'android' | 'ipad'
@@ -63,6 +69,15 @@ export type Comparison = NonNullable<ReturnType<typeof comparison>>
 
 export type InstallLink = { path: string; expires: number }
 type IssueLink = (signal: AbortSignal) => Promise<InstallLink>
+
+export type DesktopUpdateState = {
+  currentVersion: string
+  latestVersion?: string
+  available: boolean
+  status: 'checking' | 'idle' | 'available' | 'downloading' | 'installing' | 'error'
+  progress?: number
+  error?: string
+}
 
 // The 1.0 WebView blocks both external navigation and APK downloads.
 // Prepare a short-lived file URL so the tap itself can copy it on unencrypted LANs.
@@ -274,6 +289,97 @@ export function UpdateDialog({
           )}
         </div>
       )}
+    </Modal>
+  )
+}
+
+export function DesktopUpdateDialog({
+  state,
+  close,
+  install,
+  saving,
+  failed,
+}: {
+  state: DesktopUpdateState
+  close: () => void
+  install: () => Promise<void>
+  saving: boolean
+  failed: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const active = state.status === 'downloading' || state.status === 'installing'
+  const percent =
+    state.progress === undefined ? undefined : Math.max(0, Math.min(100, Math.round(state.progress * 100)))
+  useEffect(() => {
+    if (state.status === 'error' || state.status === 'available') setBusy(false)
+  }, [state.status])
+  async function start() {
+    setBusy(true)
+    setError('')
+    try {
+      const saved = await window.tabletControlFlush?.()
+      if (saved === 'failed') {
+        setError('작업을 저장하지 못했습니다. 먼저 그림을 PNG로 저장하세요.')
+        setBusy(false)
+        return
+      }
+      await install()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '업데이트하지 못했습니다.')
+      setBusy(false)
+    }
+  }
+  const message = error || state.error
+  return (
+    <Modal title="TabletControl 업데이트" close={close} locked={active || busy}>
+      <p>새 버전이 있습니다. 업데이트를 누르면 자동으로 내려받아 설치하고 다시 시작합니다.</p>
+      <div className="versions">
+        <div>
+          <span>설치됨</span>
+          <strong>{state.currentVersion}</strong>
+        </div>
+        <ArrowRight size={18} aria-hidden="true" />
+        <div>
+          <span>새 버전</span>
+          <strong>{state.latestVersion}</strong>
+        </div>
+      </div>
+      {state.status === 'downloading' ? (
+        <p className="update-status" role="status">
+          업데이트를 다운로드하고 있습니다.{percent === undefined ? '' : ` ${percent}%`}
+        </p>
+      ) : state.status === 'installing' ? (
+        <p className="update-status" role="status">
+          업데이트를 설치하고 있습니다. 잠시 후 앱이 다시 시작됩니다.
+        </p>
+      ) : busy ? (
+        <p className="update-status" role="status">
+          업데이트를 준비하고 있습니다.
+        </p>
+      ) : message ? (
+        <p role="alert">{message}</p>
+      ) : failed ? (
+        <p role="alert">작업을 저장하지 못했습니다. 먼저 그림을 PNG로 저장하세요.</p>
+      ) : null}
+      <div className="update-actions">
+        {!active && (
+          <Button label="나중에" icon={X} onClick={close}>
+            나중에
+          </Button>
+        )}
+        {!active && (
+          <Button
+            label={message ? '다시 시도' : '업데이트'}
+            icon={Download}
+            className="primary"
+            disabled={busy || saving || failed}
+            onClick={() => void start()}
+          >
+            {message ? '다시 시도' : '업데이트'}
+          </Button>
+        )}
+      </div>
     </Modal>
   )
 }

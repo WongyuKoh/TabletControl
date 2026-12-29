@@ -162,11 +162,13 @@ export function Modal({
   close,
   children,
   action,
+  locked = false,
 }: {
   title: string
   close: () => void
   children: ReactNode
   action?: ReactNode
+  locked?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const press = useRef<{ id: number; outside: boolean } | undefined>(undefined)
@@ -188,7 +190,10 @@ export function Modal({
     <dialog
       ref={ref}
       aria-label={title}
-      onCancel={close}
+      onCancel={(event) => {
+        if (locked) event.preventDefault()
+        else close()
+      }}
       onPointerDownCapture={(e) => {
         cancelDismiss()
         const outside = outsideDialog(e)
@@ -199,7 +204,7 @@ export function Modal({
         if (!press.current?.outside || press.current.id !== e.pointerId) return
         press.current = undefined
         const eraserTip = e.pointerType === 'pen' && e.button === 5
-        if ((e.button !== 0 && !eraserTip) || !outsideDialog(e)) return
+        if (locked || (e.button !== 0 && !eraserTip) || !outsideDialog(e)) return
         // Keep the backdrop in place for the compatibility click so it can't hit
         // the canvas underneath. Some pen inputs end without sending that click.
         dismissTimer.current = window.setTimeout(() => {
@@ -232,7 +237,7 @@ export function Modal({
         <header>
           <h2>{title}</h2>
           {action}
-          <Button icon={X} label="닫기" onClick={close} />
+          <Button icon={X} label="닫기" onClick={close} disabled={locked} />
         </header>
         {children}
       </div>

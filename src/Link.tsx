@@ -36,6 +36,7 @@ import {
   installed,
   Installer,
   type Comparison,
+  type DesktopUpdateState,
   type InstallLink,
   type Releases,
 } from './TabletUpdates'
@@ -76,6 +77,7 @@ interface Session {
   origin: string
   enabled: boolean
   autoPaste: boolean
+  appUpdate?: DesktopUpdateState
 }
 const empty: Session = {
   role: 'guest',
@@ -250,6 +252,24 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
       .catch(() => {}) // An older Mac can still serve the editor.
     return () => controller.abort()
   }, [token, role, session.participant?.id, session.workspaceId])
+  useEffect(() => {
+    if (role !== 'host' || !session.desktop || !session.appUpdate) return
+    const status = session.appUpdate.status
+    if (status !== 'checking' && status !== 'downloading' && status !== 'installing') return
+    const controller = new AbortController()
+    const timer = window.setInterval(() => {
+      void request('app-update', token, 'GET', undefined, undefined, controller.signal)
+        .then((res) => res.json())
+        .then((appUpdate: DesktopUpdateState) => {
+          if (!controller.signal.aborted) setSession((prev) => ({ ...prev, appUpdate }))
+        })
+        .catch(() => {})
+    }, 800)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+    }
+  }, [role, token, session.desktop, session.appUpdate?.status])
   const activeToken = useRef(initialKey)
   const startup = useRef<AbortController | null>(null)
   if (token) activeToken.current = token
@@ -566,6 +586,12 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
       )
     if (nativeTablet) returnToScanner()
   }
+  async function installAppUpdate() {
+    if (role !== 'host' || !session.desktop || !session.appUpdate)
+      throw Error('이 앱에서는 자동 업데이트를 사용할 수 없습니다.')
+    const appUpdate: DesktopUpdateState = await (await request('app-update', token, 'POST')).json()
+    setSession((prev) => ({ ...prev, appUpdate }))
+  }
   return {
     session,
     version,
@@ -575,6 +601,8 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     shortcuts,
     saveShortcut,
     moveShortcut,
+    appUpdate: session.appUpdate,
+    installAppUpdate,
     projection,
     setOutput,
     lastControl,

@@ -73,7 +73,7 @@ import { Connection, reason, request, useLink, type TabletStartup, type WebSourc
 import { useLive, changeWebDevice } from './Live'
 import { shortcutKey } from './remoteKeyboard'
 import { Guide } from './Guide'
-import { UpdateDialog } from './TabletUpdates'
+import { DesktopUpdateDialog, UpdateDialog, desktopApp } from './TabletUpdates'
 import { DisplaySettings } from './DisplaySettings'
 import { ProjectionButton } from './Projection'
 import { sameLayer, sameWork, useWorkspace, workspaceLimit } from './useWorkspace'
@@ -88,7 +88,17 @@ function selectionFor(doc: Doc, preferred?: string) {
   return doc.pristine && !preferred ? undefined : activeId(doc.layers, preferred)
 }
 type Dialog =
-  'file' | 'connect' | 'text' | 'clear' | 'help' | 'team' | 'compose' | 'service' | 'crop' | 'update'
+  | 'file'
+  | 'connect'
+  | 'text'
+  | 'clear'
+  | 'help'
+  | 'team'
+  | 'compose'
+  | 'service'
+  | 'crop'
+  | 'update'
+  | 'app-update'
 
 export function App({ initial, warn, tablet }: { initial: History; warn?: string; tablet?: TabletStartup }) {
   const [history, setHistory] = useState(initial)
@@ -278,6 +288,7 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
   }, [device])
   const saveState = useAutosave(history, dirty.current, team.syncedLayer, tablet?.workKey)
   const offered = useRef(0)
+  const offeredAppUpdate = useRef('')
   useEffect(() => {
     if (!link.version?.newer) {
       if (dialog === 'update') setDialog(undefined)
@@ -288,6 +299,14 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
     offered.current = code
     setDialog('update')
   }, [link.version, workspace.loading, guideOpen, displayOpen, dialog])
+  useEffect(() => {
+    const update = link.appUpdate
+    if (!desktopApp || !update?.available || !update.latestVersion) return
+    if (offeredAppUpdate.current === update.latestVersion) return
+    if (workspace.loading || guideOpen || displayOpen || dialog) return
+    offeredAppUpdate.current = update.latestVersion
+    setDialog('app-update')
+  }, [link.appUpdate, workspace.loading, guideOpen, displayOpen, dialog])
   const saveError =
     saveState === 'failed'
       ? '자동 저장에 실패했습니다. PNG로 저장하세요.'
@@ -1204,6 +1223,15 @@ export function App({ initial, warn, tablet }: { initial: History; warn?: string
           info={link.version}
           issueLink={link.tabletInstaller}
           close={close}
+          saving={saveState === 'saving'}
+          failed={saveState === 'failed'}
+        />
+      )}
+      {dialog === 'app-update' && desktopApp && link.appUpdate?.available && (
+        <DesktopUpdateDialog
+          state={link.appUpdate}
+          close={close}
+          install={link.installAppUpdate}
           saving={saveState === 'saving'}
           failed={saveState === 'failed'}
         />
