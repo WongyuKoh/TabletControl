@@ -366,7 +366,12 @@ test('Windows 업데이트 설치 파일을 무인 모드로 실행하고 설치
   assert.equal(calls.length, 1)
   assert.match(calls[0].file, /TabletControl-0\.1\.2-windows-x64-setup\.exe$/)
   assert.deepEqual(calls[0].args, ['/S', '--updated', '--force-run'])
-  assert.deepEqual(calls[0].options, { detached: true, stdio: 'ignore', windowsHide: true })
+  assert.deepEqual(calls[0].options, {
+    cwd: 'C:\\Users\\Test\\AppData\\Local\\Temp\\tabletcontrol-update',
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
   assert.equal(unreferenced, true)
 })
 

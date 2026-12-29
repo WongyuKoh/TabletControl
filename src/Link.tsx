@@ -33,6 +33,7 @@ import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
 import {
   comparison,
+  desktopApp,
   installed,
   Installer,
   type Comparison,
@@ -253,7 +254,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     return () => controller.abort()
   }, [token, role, session.participant?.id, session.workspaceId])
   useEffect(() => {
-    if (role !== 'host' || !session.desktop || !session.appUpdate) return
+    if (!desktopApp || role !== 'host' || !session.desktop || !session.appUpdate) return
     const status = session.appUpdate.status
     if (status !== 'checking' && status !== 'downloading' && status !== 'installing') return
     const controller = new AbortController()
@@ -587,7 +588,7 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     if (nativeTablet) returnToScanner()
   }
   async function installAppUpdate() {
-    if (role !== 'host' || !session.desktop || !session.appUpdate)
+    if (!desktopApp || role !== 'host' || !session.desktop || !session.appUpdate)
       throw Error('이 앱에서는 자동 업데이트를 사용할 수 없습니다.')
     const appUpdate: DesktopUpdateState = await (await request('app-update', token, 'POST')).json()
     setSession((prev) => ({ ...prev, appUpdate }))

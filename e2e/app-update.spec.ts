@@ -121,7 +121,7 @@ test('작업 저장에 실패하면 업데이트를 시작하지 않고 저장 �
     await expect(dialog.getByRole('alert')).toContainText('작업을 저장하지 못했습니다.')
     expect(installs).toBe(0)
     await page.evaluate(() => {
-      delete window.tabletControlFlush
+      window.tabletControlFlush = async () => 'saved'
     })
     await dialog.getByRole('button', { name: '다시 시도', exact: true }).click()
     await expect.poll(() => installs).toBe(1)

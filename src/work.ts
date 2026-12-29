@@ -208,10 +208,8 @@ function writer(workKey: string) {
     async flush() {
       // On pagehide there may be no next task to drain the final queued change.
       // IndexedDB orders this transaction after the current one.
-      while (pending || active) {
-        if (!active) active = drain()
-        await active
-      }
+      if (pending) void pending()
+      while (active) await active
       return last
     },
   }

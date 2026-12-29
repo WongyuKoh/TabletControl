@@ -106,6 +106,9 @@ jobs:
       - name: Smoke test the packaged Windows app
         shell: powershell
         run: .\scripts\test-windows-package.ps1
+      - name: Verify that the Windows installer replaces and restarts the app
+        shell: powershell
+        run: .\scripts\test-windows-update.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-preview

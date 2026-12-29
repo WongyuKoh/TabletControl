@@ -311,22 +311,17 @@ export function DesktopUpdateDialog({
   const active = state.status === 'downloading' || state.status === 'installing'
   const percent =
     state.progress === undefined ? undefined : Math.max(0, Math.min(100, Math.round(state.progress * 100)))
-  useEffect(() => {
-    if (state.status === 'error' || state.status === 'available') setBusy(false)
-  }, [state.status])
   async function start() {
     setBusy(true)
     setError('')
     try {
       const saved = await window.tabletControlFlush?.()
-      if (saved === 'failed') {
-        setError('작업을 저장하지 못했습니다. 먼저 그림을 PNG로 저장하세요.')
-        setBusy(false)
-        return
-      }
+      if (saved !== 'saved' && saved !== 'document')
+        throw Error('작업을 저장하지 못했습니다. 먼저 그림을 PNG로 저장하세요.')
       await install()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '업데이트하지 못했습니다.')
+    } finally {
       setBusy(false)
     }
   }
@@ -364,7 +359,7 @@ export function DesktopUpdateDialog({
       ) : null}
       <div className="update-actions">
         {!active && (
-          <Button label="나중에" icon={X} onClick={close}>
+          <Button label="나중에" icon={X} onClick={close} disabled={busy}>
             나중에
           </Button>
         )}
