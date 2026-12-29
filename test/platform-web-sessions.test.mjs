@@ -122,7 +122,8 @@ test(
         return res.writeHead(204).end()
       }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html>
-      <textarea autofocus oninput="fetch('/paste?text=' + encodeURIComponent(this.value))"></textarea>`)
+      <textarea id="field" oninput="fetch('/paste?text=' + encodeURIComponent(this.value))"></textarea>
+      <script>document.getElementById('field').focus()</script>`)
     }).listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => server.close())
