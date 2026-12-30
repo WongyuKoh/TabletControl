@@ -17,7 +17,7 @@ Mac 또는 Windows PC에서 웹이나 앱을 열고, 다른 기기에서 화면�
 | Mac | `TabletControl-*-macOS-*.dmg` | DMG를 열고 `TabletControl.app`을 **Applications** 폴더로 끌어 놓습니다. Apple Silicon 빌드는 `arm64` 파일명입니다. macOS 14.2 이상이 필요합니다. ZIP은 압축 해제용 대체 파일입니다. |
 | Windows | `TabletControl-*-windows-x64-setup.exe` | EXE 설치 파일을 실행합니다. ZIP은 설치 없이 쓰는 포터블 대체 파일입니다. |
 
-릴리스에 해당 파일이 아직 없다면 [소스에서 실행하기](#소스에서-실행하기)를 참고하세요. 릴리스 설명에서 서명과 지원 범위를 확인하세요. 서명되지 않은 테스트 빌드는 macOS나 Windows가 차단할 수 있습니다. 공식 릴리스인지 확인하고 운영체제의 보안 기능은 끄지 마세요.
+릴리스 설명에서 서명과 지원 범위를 확인하세요. 서명되지 않은 테스트 빌드는 macOS나 Windows가 차단할 수 있습니다. 공식 릴리스인지 확인하고 운영체제의 보안 기능은 끄지 마세요.
 
 ## 2. iPad·갤럭시 탭·휴대폰 연결하기
 
@@ -41,7 +41,7 @@ Android APK는 신뢰하는 릴리스에서만 받으세요. Android가 다운�
 
 GitHub Pages의 **Mac·Windows 웹 사용**은 컴퓨터 내부의 호스트 편집기를 여는 안내입니다. **태블릿·다른 기기 연결**은 QR 또는 받은 주소를 확인한 후 해당 호스트로 이동합니다. GitHub Pages에서 편집기를 실행하거나 연결 키를 받지 않습니다.
 
-- 같은 Wi-Fi의 `http://192.168.…` 주소는 로컬 연결이며 암호화되지 않습니다. 다른 네트워크에서 사용하려면 [태블릿 포트의 HTTPS 연결](#인터넷으로-연결하기)을 설정합니다. 관리자 포트는 외부에 공개하지 마세요.
+- 같은 Wi-Fi의 `http://192.168.…` 주소는 로컬 연결이며 암호화되지 않습니다. 관리자 포트는 외부에 공개하지 마세요.
 - **웹 조작 대상 주소**(`http://localhost:3000` 또는 실제 HTTPS 웹사이트)와 **태블릿 연결 주소**는 서로 다릅니다. 조작 대상은 아래 안내처럼 **호스트 앱**에서 고릅니다.
 - 브라우저가 HTTP 주소 열기를 막거나 Pages 카메라가 동작하지 않으면 호스트의 QR을 **기본 카메라**로 스캔하거나 받은 연결 주소를 **Safari·Chrome 주소창**에서 직접 엽니다.
 
@@ -67,9 +67,8 @@ GitHub Pages의 **Mac·Windows 웹 사용**은 컴퓨터 내부의 호스트 편
 | 실행 방식 | 이 컴퓨터에서 여는 관리 화면 | 태블릿 연결 포트 |
 | --- | --- | --- |
 | Mac·Windows 데스크톱 앱 | 앱 창 또는 [브라우저로 열기](http://127.0.0.1:4175/) | `4176` |
-| 소스에서 `npm start` | `http://localhost:4173` | `4174` |
 
-앱 설치 없이 쓰려면 [소스에서 실행하기](#소스에서-실행하기)를 참고하세요. 호스트가 종료되면 브라우저에서도 연결이 끊깁니다. 관리 포트 `4173`, `4175`는 외부에 공개하지 마세요.
+호스트가 종료되면 브라우저에서도 연결이 끊깁니다. 관리 포트 `4175`는 외부에 공개하지 마세요.
 
 두 실행 방식의 기기 등록은 별개입니다. 앱 창과 브라우저는 작업을 저장하는 공간이 다릅니다. Windows 방화벽이 묻는 경우 신뢰하는 개인 네트워크의 연결만 허용하세요.
 
@@ -138,21 +137,7 @@ Mac 앱만 실행해도 참여자를 초대할 수 있습니다. 참여자는 **
 
 공동 편집은 한 번에 한 장을 공유합니다. 편집을 마친 획과 도형이 자동 동기화됩니다. 같은 사용자가 두 기기에서 동시에 수정하면 이전 버전으로 덮어쓰지 않도록 저장을 중지합니다. 이때 PNG로 보관한 뒤 공동 편집을 다시 여세요.
 
-## 소스에서 실행하기
-
-Node.js 22.12 이상과 npm이 필요합니다. 웹 조작과 캡처에는 호스트에 설치된 Google Chrome을 사용합니다. Mac에서 소스로 앱 창 조작을 빌드하려면 macOS 14.2 이상과 Xcode 명령줄 도구가 필요합니다.
-
-```sh
-npm ci
-npm start
-```
-
-1. 호스트에서 [TabletControl](http://localhost:4173)을 열고 **태블릿 연결 → 연결 시작**을 누릅니다. 처음 보이는 여행 웹사이트는 그려 볼 수 있는 예시입니다.
-2. 같은 개인 네트워크에 연결한 태블릿에서 호스트의 QR 코드를 스캔합니다. 주소가 여러 개면 태블릿과 같은 네트워크의 주소를 선택하세요.
-3. 호스트에서 편집 중인 작업이 태블릿에 열립니다. 외부 화면을 조작하려면 호스트의 **연결 관리**를 열어 **웹**에 개발 서버 주소를 넣고 **웹 조작 시작**을 누르세요. 이미 열어 둔 창은 **앱 · 데스크톱 → 창 목록 불러오기**에서 선택하고 **앱 조작 시작**을 누르세요. 입력할 때는 대상 창을 가리지 말고 맨 앞으로 가져오세요.
-4. 태블릿에서 원하는 장면까지 조작한 뒤 **화면 고정 후 편집**을 누릅니다. 왼쪽에서 도구를 고르고 오른쪽에서 속성과 레이어를 조절합니다. **화면 조작**을 누르면 실행 중인 화면으로 돌아갑니다.
-5. Mac에서 이미지를 받을 앱의 입력창을 클릭하고 태블릿의 첨부 버튼을 누릅니다. 이미지가 들어왔는지 확인하고 메시지를 입력합니다.
-6. 작업을 마치면 Mac에서 **조작 종료**를 누릅니다. 터미널에서 Ctrl+C로 서버를 종료하면 등록한 기기는 유지됩니다. 등록까지 모두 지우려면 종료 전에 **연결 해제**를 누르세요.
+## 작업하기
 
 ### 같은 작업을 편집하고 Mac 앱 창 옮기기
 
@@ -200,39 +185,15 @@ Mac이나 메인 태블릿에서 **화면 설정**을 열고 모니터를 고른
 | Android USB | Chrome의 USB 포트 전달을 설정하고 localhost로 접속 | 네트워크 없이 유선 연결 |
 | 유선 LAN | 두 기기가 통신할 수 있는 같은 유선망에서 호스트의 사설 IP 주소 선택 | 이더넷 어댑터를 사용하는 경우 |
 
-아래 인터넷·USB 예시는 `npm start`의 `4174`를 사용합니다. 데스크톱 앱에서 USB 포트 전달을 설정할 때는 앱의 태블릿 포트 `4176`을 사용하세요.
+데스크톱 앱에서 USB 포트 전달을 설정할 때는 앱의 태블릿 포트 `4176`을 사용하세요.
 
 일반 사설 IP의 HTTP 주소는 암호화되지 않습니다. 신뢰할 수 있는 개인 네트워크에서만 사용하세요. [설치형 웹 앱과 오프라인 실행에는 HTTPS 또는 localhost가 필요합니다.](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable#https_localhost_or_loopback_are_required) iPad와 Mac을 USB 케이블만으로 직접 연결하는 기능은 제공하지 않습니다.
-
-### 인터넷으로 연결하기
-
-두 기기에서 같은 Tailscale 네트워크에 로그인하고, Mac에서 Tailscale CLI를 준비합니다. 기본 서버가 실행 중이라면 먼저 종료합니다. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)를 사용해 태블릿 전용 포트만 공유합니다.
-
-```sh
-tailscale serve 4174
-```
-
-터미널에 표시되는 HTTPS 주소에서 끝의 슬래시를 빼고 아래 예시 주소를 바꿉니다. Serve를 켜 둔 채 프로젝트 폴더의 두 번째 터미널에서 실행합니다.
-
-```sh
-TABLET_BIND=127.0.0.1 TABLET_ORIGIN=https://my-mac.example.ts.net npm start
-```
-
-Windows PowerShell에서 소스로 실행할 때는 환경 변수를 다음과 같이 설정합니다.
-
-```powershell
-$env:TABLET_BIND = '127.0.0.1'
-$env:TABLET_ORIGIN = 'https://my-host.example.ts.net'
-npm start
-```
-
-호스트는 계속 [로컬 관리 화면](http://localhost:4173)을 사용합니다. QR 코드 옆에서 **인터넷 · HTTPS**를 선택합니다. 관리 포트 4173은 공유하지 마세요. 호스트와 태블릿은 같은 Tailscale 네트워크에 연결돼 있어야 합니다.
 
 ### 갤럭시 탭과 USB로 연결하기
 
 1. 데이터 전송용 USB 케이블로 연결하고 태블릿에서 신뢰하는 Mac에만 USB 디버깅을 허용합니다. 개발자 옵션이 보이지 않으면 [Android 개발자 옵션 설정 안내](https://developer.android.com/studio/debug/dev-options?hl=ko)를 확인하세요.
-2. Mac Chrome의 `chrome://inspect/#devices`에서 **Port forwarding**을 엽니다. 기기의 `4174`를 Mac의 `127.0.0.1:4174`에 연결하고 기능을 켭니다. [Chrome USB 포트 전달 안내](https://developer.chrome.com/docs/devtools/remote-debugging/local-server)
-3. Mac에서 연결을 시작하고 QR 코드 옆에서 **Android USB**를 선택합니다. 태블릿에서 [localhost:4174](http://localhost:4174)를 열고 앱 안에서 스캔합니다. 이 연결만 사용할 때는 `TABLET_BIND=127.0.0.1 npm start`로 LAN 수신을 끌 수 있습니다.
+2. Mac Chrome의 `chrome://inspect/#devices`에서 **Port forwarding**을 엽니다. 기기의 `4176`을 Mac의 `127.0.0.1:4176`에 연결하고 기능을 켭니다. [Chrome USB 포트 전달 안내](https://developer.chrome.com/docs/devtools/remote-debugging/local-server)
+3. Mac에서 연결을 시작하고 QR 코드 옆에서 **Android USB**를 선택합니다. 태블릿에서 [localhost:4176](http://localhost:4176)을 열고 앱 안에서 스캔합니다.
 4. 사용이 끝나면 포트 전달과 USB 디버깅을 끕니다.
 
 ### 홈 화면에 설치하기
@@ -329,7 +290,7 @@ npm start
 | Mac 공개 배포 | `TABLET_MAC_SIGN_IDENTITY`에 **Developer ID Application** 서명 이름을 지정하고 빌드하세요. Apple `notarytool`에 등록한 키체인 프로필을 `TABLET_MAC_NOTARY_PROFILE`로 지정한 후 `npm run desktop:mac:archive`와 `npm run desktop:mac:dmg`를 실행합니다. 승인과 티켓 첨부를 검증한 파일만 공개하세요. |
 | Windows x64 | Windows에서 `npm run desktop:windows:build`를 실행합니다. `release/windows/`에 ZIP과 설치 파일이 만들어집니다. 공개 전 신뢰된 코드 서명과 실제 설치를 확인하세요. |
 | 갤럭시 탭 APK | [배포용 Android 키를 설정](../mobile/android/#릴리스-apk)하고 `npm run tablet:android:release`를 실행합니다. 사용자가 계속 업데이트할 수 있도록 같은 키와 앱 ID를 유지하고 새 앱 빌드 번호를 올립니다. |
-| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 제품 소개(`./`), Mac·Windows 웹 사용(`./host/`), 다른 기기 연결(`./connect/`)을 빌드합니다. 편집기는 호스트가 제공합니다. 기존 `./landing/`은 제품 소개로 이동합니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
+| GitHub Pages | `npm run pages:build`는 `dist-pages/`에 제품 소개(`./`), Mac·Windows 웹 사용(`./host/`), 다른 기기 연결(`./connect/`)을 빌드합니다. 편집기는 호스트 앱이 제공합니다. 기존 `./landing/`은 제품 소개로 이동합니다. GitHub 저장소 **Settings → Pages → Source: GitHub Actions**를 선택하면 `main`에서 [Pages 워크플로](../.github/workflows/pages.yml)가 이 폴더를 배포합니다. |
 
 호스트에 설치 QR용 APK도 넣으려면 **배포 키로 서명한 APK와 검증 정보**를 만든 후 `TABLET_INCLUDE_ANDROID=1`로 Mac이나 Windows를 빌드하세요. APK를 포함하지 않은 버전에서는 GitHub Releases에서 별도로 설치합니다. 로컬 개발용 `npm run desktop:with-tablet`에는 디버그 APK가 들어가므로 공개 배포에 쓰지 않습니다.
 

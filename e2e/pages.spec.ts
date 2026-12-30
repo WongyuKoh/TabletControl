@@ -108,11 +108,6 @@ test('Mac·Windows 호스트는 실행 방식에 맞는 로컬 웹 편집기를 
     'href',
     'http://127.0.0.1:4175/',
   )
-  await expect(page.getByRole('link', { name: '소스로 실행한 편집기 열기' })).toHaveAttribute(
-    'href',
-    'http://localhost:4173/',
-  )
-  await expect(page.locator('pre')).toHaveText('npm ci npm start')
   await expect(page.locator('#connect-form')).toHaveCount(0)
 
   await page.setViewportSize({ width: 320, height: 850 })
