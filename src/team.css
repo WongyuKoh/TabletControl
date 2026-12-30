@@ -90,8 +90,41 @@
   line-height: 1.5;
 }
 .shortcut-row {
+  position: relative;
   gap: 6px;
   min-width: 0;
+}
+.shortcut-row .shortcut-grip {
+  width: 26px;
+  height: 100%;
+  min-height: 40px;
+  -webkit-touch-callout: none;
+}
+.shortcut-grip:enabled {
+  touch-action: none;
+  cursor: grab;
+}
+.shortcut-row[data-dragging] {
+  opacity: 0.55;
+}
+.shortcut-row[data-dragging] .shortcut-grip {
+  cursor: grabbing;
+  color: var(--lavender);
+}
+.shortcut-row[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 2px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--lavender);
+  pointer-events: none;
+}
+.shortcut-row[data-drop='before']::after {
+  top: -4px;
+}
+.shortcut-row[data-drop='after']::after {
+  bottom: -4px;
 }
 .shortcuts .action > span,
 .person-row span,

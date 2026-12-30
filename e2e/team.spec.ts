@@ -561,17 +561,30 @@ test('바로 연결 순서를 바꾸면 우선 항목이 바뀌고 다시 열어
   await expect(rows.nth(0).getByText('1순위')).toBeVisible()
   await expect(rows.nth(1).getByText('1순위')).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' }).click()
+  const grip = (name: string) => page.getByRole('button', { name: name + ' 순서 변경' })
+  const dragTo = async (name: string, target: number, edge: 'top' | 'bottom') => {
+    const handle = await grip(name).boundingBox()
+    const row = await rows.nth(target).boundingBox()
+    await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2)
+    await page.mouse.down()
+    const y = row!.y + row!.height * (edge === 'top' ? 0.25 : 0.75)
+    await page.mouse.move(row!.x + row!.width / 2, y, { steps: 8 })
+    await page.mouse.up()
+  }
+
+  await dragTo('https://first.example · 웹', 0, 'top')
   await expect(
     rows.nth(0).getByRole('button', { name: 'https://first.example · 웹 바로 연결' }),
   ).toBeVisible()
-  await expect(page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' })).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'https://second.example · 웹 아래로 이동' })).toBeDisabled()
-  await page.getByRole('button', { name: 'https://first.example · 웹 아래로 이동' }).click()
+  await expect(rows.nth(0).getByText('1순위')).toBeVisible()
+  await expect(rows.nth(1).getByText('1순위')).toHaveCount(0)
+
+  await dragTo('https://first.example · 웹', 1, 'bottom')
   await expect(
     rows.nth(0).getByRole('button', { name: 'https://second.example · 웹 바로 연결' }),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'https://first.example · 웹 위로 이동' }).click()
+  await grip('https://first.example · 웹').focus()
+  await page.keyboard.press('ArrowUp')
   await button(page, '닫기').click()
 
   await page.reload()

@@ -1,4 +1,11 @@
-import { useState, useEffect, useRef, useCallback, useId } from 'react'
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useId,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   MonitorUp,
@@ -11,8 +18,7 @@ import {
   Square,
   ChevronDown,
   Wifi,
-  ArrowDown,
-  ArrowUp,
+  GripVertical,
   MousePointer2,
   RefreshCw,
   AppWindow,
@@ -28,7 +34,7 @@ import { Button, Modal, Switch } from './controls'
 import { type Device, devices } from './example'
 import { Scanner } from './Scanner'
 import { InvitationTabs, invitationUrl } from './Invitation'
-import { surface, type Tool } from './model'
+import { clamp, surface, type Tool } from './model'
 import type { Output } from './DisplaySettings'
 import { useProjection } from './Projection'
 import {
@@ -216,11 +222,11 @@ export function useLink(notify: (s: string) => void, tablet?: TabletStartup) {
     localStorage.setItem('shortcuts', JSON.stringify(list))
     setShortcuts(list)
   }
-  function moveShortcut(index: number, direction: -1 | 1) {
-    const target = index + direction
-    if (target < 0 || target >= shortcuts.length) return
+  function moveShortcut(from: number, to: number) {
+    if (to < 0 || to >= shortcuts.length || to === from) return
     const list = [...shortcuts]
-    ;[list[index], list[target]] = [list[target], list[index]]
+    const [entry] = list.splice(from, 1)
+    list.splice(to, 0, entry)
     localStorage.setItem('shortcuts', JSON.stringify(list))
     setShortcuts(list)
   }
@@ -1379,10 +1385,96 @@ export function Connection({
   )
 }
 
+type ShortcutDrag = {
+  handle: HTMLButtonElement
+  pointerId: number
+  from: number
+  startY: number
+  y: number
+  active: boolean
+}
+
 export function Shortcuts({ link, start }: { link: Link; start: (choice: Shortcut) => void }) {
   const hintId = useId()
+  const list = useRef<HTMLDivElement>(null)
+  const drag = useRef<ShortcutDrag | null>(null)
+  const [preview, setPreview] = useState<{ from: number; to?: number }>()
+
+  function cancel() {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    if (d.handle.hasPointerCapture(d.pointerId)) d.handle.releasePointerCapture(d.pointerId)
+    setPreview(undefined)
+  }
+  useEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || !drag.current) return
+      e.preventDefault()
+      cancel()
+    }
+    window.addEventListener('keydown', escape, true)
+    window.addEventListener('blur', cancel)
+    return () => {
+      window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('blur', cancel)
+      cancel()
+    }
+  }, [])
+
+  // The rows stay in place until release. Crossing a neighbour's midpoint
+  // moves the drop line past it.
+  function target(d: ShortcutDrag) {
+    const rows = list.current?.querySelectorAll<HTMLElement>('.shortcut-row')
+    if (!rows?.length) return
+    let to = 0
+    rows.forEach((row, i) => {
+      if (i === d.from) return
+      const { top, height } = row.getBoundingClientRect()
+      if (d.y > top + height / 2) to++
+    })
+    return clamp(to, 0, rows.length - 1)
+  }
+
+  function begin(e: ReactPointerEvent<HTMLButtonElement>, from: number) {
+    if (drag.current || !e.isPrimary || e.button !== 0) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    drag.current = {
+      handle: e.currentTarget,
+      pointerId: e.pointerId,
+      from,
+      startY: e.clientY,
+      y: e.clientY,
+      active: false,
+    }
+  }
+
+  function track(e: ReactPointerEvent) {
+    const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
+    d.y = e.clientY
+    if (Math.abs(d.y - d.startY) >= 4) d.active = true
+    if (e.type === 'pointermove') {
+      if (!d.active) return
+      const to = target(d)
+      setPreview((prev) => (prev?.from === d.from && prev.to === to ? prev : { from: d.from, to }))
+      return
+    }
+    const to = e.type === 'pointerup' && d.active ? target(d) : undefined
+    cancel()
+    if (to !== undefined && to !== d.from) link.moveShortcut(d.from, to)
+  }
+
+  const events = {
+    onPointerMove: track,
+    onPointerUp: track,
+    onPointerCancel: track,
+    onLostPointerCapture: track,
+  }
+
   return (
-    <div className="shortcuts">
+    <div className="shortcuts" ref={list}>
       <div className="shortcut-heading">
         <strong>바로 연결</strong>
         <p className="shortcut-hint" id={hintId}>
@@ -1392,8 +1484,30 @@ export function Shortcuts({ link, start }: { link: Link; start: (choice: Shortcu
       {link.shortcuts.map((entry, i) => {
         const name = entry.kind === 'web' ? entry.url + ' · ' + devices[entry.device].title : entry.name
         const key = entry.kind === 'web' ? `web:${entry.device}:${entry.url}` : `mac:${entry.appId}`
+        const drop = preview?.to === i && i !== preview.from
         return (
-          <div className="row shortcut-row" key={key}>
+          <div
+            className="row shortcut-row"
+            key={key}
+            data-dragging={preview?.from === i || undefined}
+            data-drop={drop ? (i < preview.from ? 'before' : 'after') : undefined}
+          >
+            <Button
+              className="shortcut-grip"
+              icon={GripVertical}
+              label={name + ' 순서 변경'}
+              title="위아래로 끌거나 방향키로 순서 변경"
+              disabled={link.shortcuts.length < 2}
+              onPointerDown={(e) => begin(e, i)}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+                e.preventDefault()
+                link.moveShortcut(i, i + (e.key === 'ArrowUp' ? -1 : 1))
+              }}
+              {...events}
+            />
             <Button
               icon={entry.kind === 'web' ? Globe : AppWindow}
               label={name + ' 바로 연결'}
@@ -1403,18 +1517,6 @@ export function Shortcuts({ link, start }: { link: Link; start: (choice: Shortcu
               <span>{name}</span>
               {i === 0 && <small className="shortcut-rank">1순위</small>}
             </Button>
-            <Button
-              icon={ArrowUp}
-              label={name + ' 위로 이동'}
-              disabled={i === 0}
-              onClick={() => link.moveShortcut(i, -1)}
-            />
-            <Button
-              icon={ArrowDown}
-              label={name + ' 아래로 이동'}
-              disabled={i === link.shortcuts.length - 1}
-              onClick={() => link.moveShortcut(i, 1)}
-            />
             <Button
               icon={Trash2}
               label={name + ' 저장 삭제'}
