@@ -35,6 +35,7 @@ const staticTypes = new Map(
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
     '.ico': 'image/x-icon',
     '.woff': 'font/woff',
     '.woff2': 'font/woff2',
@@ -47,7 +48,25 @@ function json(res, body, status = 200) {
   res.writeHead(status).end(data)
 }
 
-async function serveStatic(dist, path, res, windows) {
+function parseByteRange(header, length) {
+  const range = /^bytes=[ \t]*(?:(\d+)-(\d*)|-(\d+))$/i.exec(header)
+  if (!range) return
+  const [, first, last, suffix] = range
+  const size = BigInt(length)
+  if (suffix !== undefined) {
+    const count = BigInt(suffix)
+    if (count === 0n) return null
+    return [count >= size ? 0 : length - Number(count), length - 1]
+  }
+
+  const start = BigInt(first)
+  const end = last ? BigInt(last) : size - 1n
+  if (last && end < start) return
+  if (start >= size) return null
+  return [Number(start), end >= size ? length - 1 : Number(end)]
+}
+
+async function serveStatic(dist, path, req, res, windows) {
   let name
   try {
     name = path === '/' ? 'index.html' : decodeURIComponent(path)
@@ -72,6 +91,26 @@ async function serveStatic(dist, path, res, windows) {
     if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep) || !(await stat(file)).isFile())
       throw missing
     const bytes = await readFile(file)
+    if (type === 'video/mp4') {
+      res.setHeader('Accept-Ranges', 'bytes')
+      const length = bytes.length
+      // If-Range를 검증할 ETag나 수정 시간이 없으면 전체 파일을 보낸다.
+      if (req.method === 'GET' && length > 0 && req.headers['if-range'] === undefined) {
+        const range = parseByteRange(req.headers.range, length)
+        if (range === null)
+          return res.writeHead(416, { 'Content-Range': `bytes */${length}`, 'Content-Length': 0 }).end()
+        if (range) {
+          const [start, end] = range
+          return res
+            .writeHead(206, {
+              'Content-Type': type,
+              'Content-Range': `bytes ${start}-${end}/${length}`,
+              'Content-Length': end - start + 1,
+            })
+            .end(bytes.subarray(start, end + 1))
+        }
+      }
+    }
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.length }).end(bytes)
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code)) throw missing
@@ -339,7 +378,7 @@ export function createHandler({
     if (!path.startsWith('/api/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD')
         throw new RequestError(405, '허용되지 않는 요청입니다.')
-      return serveStatic(dist, path, res, windows)
+      return serveStatic(dist, path, req, res, windows)
     }
     checkOrigin(req, req.socket.localPort === guestPort ? origin : undefined)
     const route = `${req.method} ${path}`

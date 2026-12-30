@@ -1,15 +1,17 @@
 import { tinyJpeg as jpeg } from './tiny-jpeg.mjs'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import os from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { createRelay } from '../server/relay.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const tablet = { host: '192.168.1.3' }
 
-async function start(t, paste = t.mock.fn(), listPasteTargets) {
+async function start(t, paste = t.mock.fn(), listPasteTargets, dist = import.meta.dirname) {
   t.mock.method(os, 'networkInterfaces', () => ({
     lan: ['192.168.1.3', '10.0.0.2', '172.16.0.1', '172.31.0.1', '172.32.0.1',
       '127.0.0.1', '203.0.113.2', '169.254.0.1'].map(address => ({ address, family: 'IPv4' })),
@@ -19,7 +21,7 @@ async function start(t, paste = t.mock.fn(), listPasteTargets) {
       { address: '::1', family: 'IPv6' },
     ],
   }))
-  const server = createRelay({ dist: import.meta.dirname, paste, listPasteTargets })
+  const server = createRelay({ dist, paste, listPasteTargets })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
@@ -258,9 +260,11 @@ test('화면 업로드가 겹쳐도 나중에 보낸 화면을 유지한다', as
 
 test('정적 파일은 지정한 디렉터리 안에서만 제공한다', async t => {
   const { call } = await start(t)
-  const file = await call('GET /relay.test.mjs?v=1')
+  const file = await call('GET /relay.test.mjs?v=1', { headers: { range: 'bytes=0-1' } })
   assert.equal(file.status, 200)
   assert.match(file.headers['content-type'], /^text\/javascript/)
+  assert.equal(file.headers['accept-ranges'], undefined)
+  assert.equal(file.headers['content-range'], undefined)
   assert.equal(file.headers['cache-control'], 'no-store')
   assert.equal(file.headers['cross-origin-resource-policy'], 'same-origin')
   assert.equal(file.headers['x-content-type-options'], 'nosniff')
@@ -271,6 +275,67 @@ test('정적 파일은 지정한 디렉터리 안에서만 제공한다', async 
     checkError(await call('GET /' + path), 404)
   }
   checkError(await call('GET /%zz.js'), 400)
+})
+
+test('정적 MP4는 전체와 단일 바이트 범위를 제공한다', async t => {
+  const dist = await mkdtemp(join(os.tmpdir(), 'tablet-guide-'))
+  t.after(() => rm(dist, { recursive: true, force: true }))
+  const guide = join(dist, 'guide')
+  const video = Buffer.from([0, 10, 20, 30, 40, 255])
+  await mkdir(guide)
+  await writeFile(join(guide, 'tour.mp4'), video)
+  const { call } = await start(t, undefined, undefined, dist)
+  const path = '/guide/tour.mp4'
+
+  for (const headers of [
+    {},
+    { range: 'items=0-1' },
+    { range: 'bytes=-' },
+    { range: 'bytes=4-2' },
+    { range: 'bytes=0-1,4-5' },
+    { range: 'bytes=0-1', 'if-range': '"old-etag"' },
+  ]) {
+    const full = await call(`GET ${path}`, { headers })
+    assert.equal(full.status, 200, headers.range)
+    assert.equal(full.headers['content-type'], 'video/mp4')
+    assert.equal(full.headers['content-length'], String(video.length))
+    assert.equal(full.headers['accept-ranges'], 'bytes')
+    assert.equal(full.headers['content-range'], undefined)
+    assert.deepEqual(full.bytes, video)
+  }
+
+  const head = await call(`HEAD ${path}`, { headers: { range: 'bytes=0-1' } })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers['content-length'], String(video.length))
+  assert.equal(head.headers['content-range'], undefined)
+  assert.equal(head.bytes.length, 0)
+
+  for (const [range, start, end] of [
+    ['bytes=0-1', 0, 1],
+    ['Bytes= 2-', 2, 5],
+    ['bytes=-2', 4, 5],
+    ['bytes=5-90071992547409930', 5, 5],
+    ['bytes=-90071992547409930', 0, 5],
+  ]) {
+    const part = await call(`GET ${path}`, { headers: { range } })
+    assert.equal(part.status, 206, range)
+    assert.equal(part.headers['content-type'], 'video/mp4')
+    assert.equal(part.headers['accept-ranges'], 'bytes')
+    assert.equal(part.headers['content-range'], `bytes ${start}-${end}/${video.length}`)
+    assert.equal(part.headers['content-length'], String(end - start + 1))
+    assert.equal(part.headers['cache-control'], 'no-store')
+    assert.match(part.headers['content-security-policy'], /media-src 'self'/)
+    assert.deepEqual(part.bytes, video.subarray(start, end + 1))
+  }
+
+  for (const range of ['bytes=6-8', 'bytes=90071992547409930-', 'bytes=-0']) {
+    const invalid = await call(`GET ${path}`, { headers: { range } })
+    assert.equal(invalid.status, 416, range)
+    assert.equal(invalid.headers['content-range'], `bytes */${video.length}`)
+    assert.equal(invalid.headers['content-length'], '0')
+    assert.equal(invalid.bytes.length, 0)
+  }
+  checkError(await call('GET /guide/%2e%2e/guide/tour.mp4', { headers: { range: 'bytes=0-1' } }), 404)
 })
 
 test('붙여넣을 앱은 Mac에서만 선택하고, 대상이 바뀐 뒤 이전 첨부는 거부한다', async (t) => {
