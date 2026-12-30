@@ -1,6 +1,6 @@
 # TabletControl
 
-Mac·Windows의 웹·앱 화면을 브라우저에서 조작하고, 원하는 장면에 펜으로 수정안을 그립니다. 태블릿 없이도 쓸 수 있습니다.
+Mac·Windows의 웹·앱 화면을 브라우저에서 조작하고, 원하는 장면에 펜으로 수정안을 그립니다.
 
 **[Mac·Windows 웹 사용](https://wongyukoh.github.io/TabletControl/host/)** · **[태블릿·다른 기기 연결](https://wongyukoh.github.io/TabletControl/connect/)** · [제품 소개](https://wongyukoh.github.io/TabletControl/) · [상세 사용법](docs/guide.md)
 
